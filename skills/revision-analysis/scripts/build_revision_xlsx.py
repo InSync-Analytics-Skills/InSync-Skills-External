@@ -31,7 +31,7 @@ from jscompat import (js_str, js_to_fixed, js_parse_float, js_number, js_keys,
                       js_cmp_sort, js_stdio, _js_read_json, _truthy, UNDEFINED)
 from revision_common import hu_fixed, money_fmt, STRICT_CHECKS
 
-VERSION = '2.5.10'
+VERSION = '2.5.11'
 U = UNDEFINED
 
 

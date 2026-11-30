@@ -33,7 +33,7 @@ from jscompat import (UNDEFINED as U, js_stdio, js_str, js_number, js_to_fixed,
 import revision_common
 from revision_common import hu_fixed, money_fmt
 
-VERSION = '2.5.10'
+VERSION = '2.5.11'
 
 
 def _isnum(v):
@@ -490,7 +490,7 @@ def main():
     if os.path.exists(sk):
         txt = _read(sk).decode("utf-8", "replace").replace("\r\n", "\n")
         fm = O(grp(R(r"^---\n([\s\S]*?)\n---").search(txt), 1), "")
-        stamps["SKILL.md metadata.version"] = grp(R(r"""^\s+version:\s*["']?([^\s"']+)""", "m").search(fm), 1)
+        stamps["SKILL.md version"] = grp(R(r"""^\s*version:\s*["']?([^\s"']+)""", "m").search(fm), 1)
     for f in ["prepare_revisions.py", "build_revision_xlsx.py", "ingest_raw.py", "revision_common.py"]:
         p = os.path.join(root, "scripts", f)
         if os.path.exists(p):

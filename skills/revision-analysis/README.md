@@ -1,6 +1,6 @@
 # Consensus Revision Analysis
 
-*Version 2.5.10*
+*Version 2.5.11*
 
 ## What this skill does
 

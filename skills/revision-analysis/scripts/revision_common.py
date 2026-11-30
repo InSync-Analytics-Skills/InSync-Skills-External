@@ -9,7 +9,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from jscompat import js_to_fixed
 
-VERSION = "2.5.10"
+VERSION = "2.5.11"
 
 STRICT_DEFAULT = True
 _env = os.environ.get("REV_STRICT")
