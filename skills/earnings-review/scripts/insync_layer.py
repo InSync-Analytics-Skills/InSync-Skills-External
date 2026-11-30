@@ -10,7 +10,7 @@ Everything the review takes from InSync estimates and tagging, from saved raw pa
 InSync is the ONLY consensus source. Used by build_dataset.py and refresh_insync.py."""
 import json, os, glob, re, datetime as _dt
 from forward_consensus import pick_forward_consensus, drop_notes
-from erlib import parse_value, fix_suffix, payload_rows, classify, currency_of, load_json
+from erlib import parse_value, parse_value_ccy, fix_suffix, payload_rows, classify, currency_of, load_json
 import periods as PER
 
 TAG_RANK = ["driver_kpi", "earnings_flash_kpi", "company_kpi", "industry_kpi"]
@@ -220,7 +220,7 @@ def build(RAW, mm, period, nxt, fy_period, frozen, fy_lab, fy_next_lab, missing,
                     warn(f"forward {pfx}_{sfx} not comparable: pre-print on {pre_c or 'none'}, post-print on {post_c or 'none'} for {per} (different or missing line items): not shown")
     L["forward"] = fwd
     L["post_print_thin"] = bool(post_of.thin)
-    L["kpi_universe"] = kpi_universe(RAW)
+    L["kpi_universe"] = kpi_universe(RAW, period, warn)
     L["valuation_history"] = valuation_history(RAW, warn)
     L["probe_coverage"] = cov
     return L
@@ -236,19 +236,106 @@ def _kpi_rows(files):
                 else: st += list(x.values())[::-1]
             elif isinstance(x, list): st += x[::-1]
     return out
-def kpi_universe(RAW):
+def kpi_universe(RAW, period=None, warn=None):
     t1 = _kpi_rows(sorted(glob.glob(os.path.join(RAW, "insync_search_lineitem_topkpi*.json"))))
+    extra = {}
     if t1: rows, prov = t1, "mcp_top_kpi"
     else:
         t2 = [r for r in _kpi_rows(sorted(glob.glob(os.path.join(RAW, "insync_search_lineitem_kpi_tiers*.json")))) if any(t in r["tags"] for t in TAG_RANK + ["top_kpi"])]
         if t2: rows, prov = t2, "mcp_kpi_tier"
         else:
-            t3 = _kpi_rows(sorted(glob.glob(os.path.join(RAW, "insync_kpi_discovery*.json"))))
-            rows, prov = t3, ("mcp_discovery" if t3 else None)
+            res = kpi_ranked(RAW, period)
+            rows = [{"name": c["name"], "ltcode": c["ltcode"], "tags": c.get("tags") or ""} for c in res["kpis"]]
+            prov = "kpi_rank" if rows else None
+            extra = {"basis": res["basis"], "sector": res["sector"], "warnings": res["warnings"]}
+            if rows and warn:
+                for w_ in res["warnings"]: warn(w_)
     seen, uniq = set(), []
     for r in rows:
         if r["ltcode"] not in seen: seen.add(r["ltcode"]); uniq.append(r)
-    return {"provenance": prov, "kpis": uniq, "primary_pick": pick_primary(uniq)}
+    pick = pick_primary(uniq)
+    if prov == "kpi_rank":
+        top = next((c for c in res["kpis"] if c.get("cons_q")), res["kpis"][0])
+        pick = {"name": top["name"], "ltcode": top["ltcode"], "tag": "kpi_rank"}
+    return dict({"provenance": prov, "kpis": uniq, "primary_pick": pick}, **extra)
+
+KPI_SEARCH = ("insync_search_lineitem_kpi_tiers*.json", "insync_search_lineitem_kw*.json")
+KPI_PROBE_EST = ("insync_kpi_probe_est*.json", "insync_estimates_pre*.json")
+KPI_PROBE_ACT = ("insync_kpi_probe_act*.json", "insync_actuals*.json")
+
+def _identity(RAW):
+    f = os.path.join(RAW, "insync_search_tickerid.json")
+    rs = payload_rows(load_json(f)) if os.path.exists(f) else []
+    r = next((x for x in rs if x.get("insync_subindustry") or x.get("industry")), {})
+    return str(r.get("industry") or ""), str(r.get("insync_subindustry") or "")
+
+def kpi_candidates(RAW, period=None):
+    """Candidates for kpi_rank.py, built only from saved InSync replies: the untagged search rows (and, for a sector company,
+    the sector list's codes), with consensus, size, source and period count read from the saved probe rows."""
+    import kpi_rank
+    ind, sub = _identity(RAW)
+    sector = kpi_rank.detect_sector(ind, sub)
+    rows = []
+    for pat in KPI_SEARCH: rows += _kpi_rows(sorted(glob.glob(os.path.join(RAW, pat))))
+    est = [r for pat in KPI_PROBE_EST for r in load(RAW, pat)]
+    act = [r for pat in KPI_PROBE_ACT for r in load(RAW, pat)]
+    names = {r.get("LTCODE"): r.get("LINEITEM") for r in est + act if r.get("LINEITEM")}
+    asked = set(r.get("LTCODE") for r in est + act)
+    for f in sorted(glob.glob(os.path.join(RAW, "insync_kpi_probe_*.json"))):
+        j = load_json(f); req = j.get("request") if isinstance(j, dict) else None
+        calls = req.get("tool_calls") if isinstance(req, dict) else None
+        calls = calls if isinstance(calls, list) else ([calls] if isinstance(calls, dict) else [req])
+        for c_ in calls:
+            a_ = (c_.get("tool_arguments", c_) if isinstance(c_, dict) else None) or {}
+            m_ = a_.get("metrics") if isinstance(a_.get("metrics"), list) else str(a_.get("ltcode") or "").split(",")
+            asked |= {str(x).strip() for x in m_ if str(x).strip()}
+    cands, seen = [], set()
+    for r in rows + [{"ltcode": c, "name": names.get(c) or c, "tags": ""} for c in kpi_rank.sector_codes(sector)]:
+        if r["ltcode"] in seen: continue
+        seen.add(r["ltcode"]); c = r["ltcode"]
+        e = [x for x in est if x.get("LTCODE") == c and classify(x.get("VALUE")) == "ok"]
+        a = [x for x in act if x.get("LTCODE") == c and classify(x.get("VALUE")) == "ok"]
+        eq = [x for x in e if period and pk(x.get("FISCALPERIOD")) == period]
+        best = max(eq or e, key=lambda x: (_d(x.get("UPDATEDATE")), str(x.get("FISCALPERIOD"))), default=None)
+        src = next((x.get("SOURCE_DERIVED") for x in a if x.get("SOURCE_DERIVED")), None)
+        cands.append({"ltcode": c, "name": r["name"], "tags": r.get("tags") or "", "has_consensus": bool(e), "has_data": bool(e or a),
+                      "value": parse_value_ccy(best.get("VALUE"))[0] if best else None, "source": src, "cons_q": bool(eq),
+                      "periods": len({pk(x.get("FISCALPERIOD")) for x in e + a}), "probed": c in asked})
+    return cands, ind, sub, sector
+
+def _kpi_probe_rows(RAW):
+    """The KPI probe rows, marked actual / estimate, for kpi_rank's currency-twin step."""
+    return ([dict(r, _kind="estimate") for pat in KPI_PROBE_EST for r in load(RAW, pat) if isinstance(r, dict)]
+            + [dict(r, _kind="actual") for pat in KPI_PROBE_ACT for r in load(RAW, pat) if isinstance(r, dict)])
+
+def kpi_ranked(RAW, period=None):
+    import kpi_rank
+    cands, ind, sub, _ = kpi_candidates(RAW, period)
+    return kpi_rank.rank_kpis(cands, ind, sub, kpi_rank.reporting_currency(
+        load(RAW, "insync_actuals*.json") + load(RAW, "insync_estimates_pre*.json")), rows=_kpi_probe_rows(RAW))
+
+def kpi_cli(argv):
+    """python scripts/insync_layer.py kpi <workdir> [--period 3Q26]: tagged -> nothing to do; untagged -> the codes still to
+    probe (data-collection.md section 2), then the ranked KPI list the review takes from the top."""
+    import kpi_rank
+    RAW = os.path.join(argv[0], "raw"); period = pk(argv[argv.index("--period") + 1]) if "--period" in argv else None
+    ku = kpi_universe(RAW, period)
+    if ku["provenance"] in ("mcp_top_kpi", "mcp_kpi_tier"):
+        print(f"tagged ({ku['provenance']}): the current KPI method applies; kpi_rank is not used"); return 0
+    cands, ind, sub, sector = kpi_candidates(RAW, period)
+    if not cands:
+        print("no untagged candidates: save the unfiltered search (and keyword searches) to raw/ first (data-collection.md section 2)"); return 1
+    todo = [c["ltcode"] for c in cands if c["ltcode"] not in kpi_rank.SPINE and not c["probed"]]
+    if todo:
+        print(f"sector: {sector or 'none'}; probe these codes (one call per line, printed period, save each WITH its request as raw/insync_kpi_probe_est_<n>.json):")
+        for grp in kpi_rank.probe_groups(todo, {c["ltcode"]: c.get("name") for c in cands}):
+            for i in range(0, len(grp), 50): print(",".join(grp[i:i + 50]))
+        return 0
+    res = kpi_rank.rank_kpis(cands, ind, sub, kpi_rank.reporting_currency(
+        load(RAW, "insync_actuals*.json") + load(RAW, "insync_estimates_pre*.json")), rows=_kpi_probe_rows(RAW))
+    print(json.dumps({"basis": res["basis"], "sector": res["sector"], "warnings": res["warnings"],
+                      "kpis": [{k: c.get(k) for k in ("ltcode", "name", "value", "cons_q")} for c in res["kpis"]]}, indent=1, ensure_ascii=False))
+    return 0
 def pick_primary(kpis):
     for t in TAG_RANK:
         c = [(j, r) for j, r in enumerate(kpis) if t in str(r.get("tags", "")).split("|")]
@@ -328,7 +415,7 @@ def payload_errors(RAW, tid):
     errs, foreign, issues = [], {}, []
     for f in sorted(glob.glob(os.path.join(RAW, "insync_*.json"))):
         fn = os.path.basename(f)
-        if fn.startswith(("insync_search_tickerid", "insync_search_lineitem", "insync_prices")): continue
+        if fn.startswith(("insync_search_tickerid", "insync_search_lineitem", "insync_prices", "insync_short_interest")): continue
         for r in payload_rows(load_json(f)):
             t = r.get("TICKER_ID")
             if t is not None and str(t) != str(tid): foreign[fn] = foreign.get(fn, 0) + 1
@@ -378,3 +465,8 @@ def reported_check(RAW, act_rows, period, headline_codes, today, confirm_stale="
     if later and not confirm_stale:
         return 3, f"a later period has already reported ({', '.join(seen)}); the database may lag. Ask the user which quarter to review; rerun with --confirm-stale \"<reason>\" only if they chose {period}"
     return 0, ""
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:2] == ["kpi"] and len(sys.argv) > 2: sys.exit(kpi_cli(sys.argv[2:]))
+    print("usage: python scripts/insync_layer.py kpi <workdir> [--period 3Q26]"); sys.exit(2)

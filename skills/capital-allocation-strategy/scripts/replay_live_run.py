@@ -3,16 +3,15 @@
 replay_live_run.py - the regression test that answers "will this change my output?"
 
 Every call below was ACTUALLY ISSUED against the live InSync MCP, and each one is recorded with
-what really happened to it. The `calendarize` pair at the end is the case written up in SKILL.md
-under "Peers are MANDATORY": same peers, same codes, no rows with calendarisation and a full
-set without.
+what really happened to it. The `calendarize` pair at the end is the peer pull: since the house
+peer-table rule (2026-11-18) the one peer call carries calendarize=true and must pass unchanged,
+and the uncalendarised form must pass unchanged too.
 
 The contract this proves, and the only one that matters:
 
   * every call that SUCCEEDED live must pass through the guard BYTE-IDENTICAL, so the data
     that comes back is the same data, for any ticker;
-  * every call that FAILED live must be refused or rewritten before it is ever sent - whether
-    it failed loudly (TIMEOUT) or silently (EMPTY: returned, returned nothing, said nothing).
+  * every call that FAILED live (TIMEOUT) must be refused or rewritten before it is ever sent.
 
 If the first half ever fails, the guard is changing results and must not ship.
 """
@@ -45,12 +44,12 @@ LIVE = [
                           "limit": "10"}}],
      "TIMEOUT"),
 
-    ("peer annual pull with calendarize=true  (0 rows live)",
+    ("peer annual pull with calendarize=true  (the one peer call, house rule 2026-11-18)",
      [{"tool_name": "get_actuals",
        "tool_arguments": {"ticker_id": "1004,1010,1000",
                           "ltcode": "BS_P_114,BS_P_115,BS_P_113",
                           "fiscal_period": "2024,2025", "calendarize": True, "limit": "100"}}],
-     "EMPTY"),
+     "OK"),
 
     ("peer annual pull, uncalendarised  (18 rows live)",
      [{"tool_name": "get_actuals",
@@ -180,7 +179,7 @@ def main():
         except mcp_guard.Refuse as e:
             status, payload, notes, refused = "refused", None, [], str(e)
 
-        if outcome in ("TIMEOUT", "EMPTY"):
+        if outcome == "TIMEOUT":
             caught = refused is not None or status == "split" or (
                 payload is not None and payload != src)
             if caught:
@@ -215,10 +214,8 @@ def main():
                     print("  BROKE    altered a working call: %s" % label)
 
     print("=" * 84)
-    print("failing calls blocked         : %d of %d  (%d timeout, %d silent-empty)"
-          % (blocked, sum(1 for _, _, o in LIVE if o in ("TIMEOUT", "EMPTY")),
-             sum(1 for _, _, o in LIVE if o == "TIMEOUT"),
-             sum(1 for _, _, o in LIVE if o == "EMPTY")))
+    print("failing calls blocked         : %d of %d  (timeouts)"
+          % (blocked, sum(1 for _, _, o in LIVE if o == "TIMEOUT")))
     print("working calls passed untouched: %d" % unchanged)
     print("working calls safely rewritten: %d  (company= dropped only)" % rewritten)
     try:

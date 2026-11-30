@@ -351,6 +351,15 @@
     "evsales": "number"
    },
    "val_sector_key": "string",
+   "short_interest": {
+    "asof": "string | null",
+    "days_to_cover": "number | null",
+    "pct_float": "number | null",
+    "change_pct": "number | null",
+    "region": "string | null",
+    "us": "boolean | null",
+    "src": "string"
+   },
    "warnings": [
     "string"
    ]

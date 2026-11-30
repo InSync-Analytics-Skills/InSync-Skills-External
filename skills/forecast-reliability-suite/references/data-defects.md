@@ -96,9 +96,10 @@ happened is published. Two free checks:
 - **Broker-depth inversion.** The headline metric carries the deeper panel; a headline line whose
   panel has under half the secondary line's broker count (e.g. 4 against 20) is backwards.
 
-On either signal: STOP and report the crossing, naming the crossed quarters. Do not auto-swap: name both codes, both panel depths
-and both surprises, and let a human confirm which series belongs to which line before the report is
-built.
+On either signal: do not auto-swap and do not stop the report. Withhold the crossed quarters from
+the surprise stats (leave both metrics' consensus for those quarters out, so they count as missing)
+and add a `data_flags` line naming the crossed quarters, both codes, both panel depths and both
+labelled surprises. Deliver the rest of the report.
 
 ## 4. Reporting what you resolved
 

@@ -734,12 +734,12 @@ def main(argv):
     ok(S('which this builder DERIVES', bc3), 'B8: a ratio in the raw peers block is REFUSED, not preferred over the derivation')
     ok(S('def explode_peers\\(PR\\)', bc3) and S('plan\\["peers"\\], raw\\["peers"\\] = explode_peers', bc3),
        'B8: peers round-trips through explode, so --verify covers section 8')
-    ok(S('def build_reaction_rows\\(P, R\\)', bc3)
+    ok(S('def build_reaction_rows\\(P, R, gaps=None\\)', bc3)
        and S('e\\["m1"\\] = r4\\(pct_change\\(d1, pre\\)\\)', bc3)
        and S('e\\["r0"\\] = r4\\(e\\["m0"\\] - pct_change\\(sday, spre\\)\\)', bc3),
        'B8: r0, m1, m5 and r5 are derived from closes, not read as raw inputs')
-    ok(S('and cannot be derived\\. Supply the ', bc3),
-       'B8: a half-supplied reaction row refuses by name rather than rendering a dash')
+    ok(S('absent and not derivable from the closes', bc3),
+       'B8: a half-supplied reaction row is dashed and named in warnings, never refused (missing data never stops a run)')
     ok(S('elif kind\\[0\\] == "growth":', bc3), 'B8: the tile from-spec has a growth accessor, so a Y/Y tile need not be typed')
     if FX:
         ok(os.path.exists(P(HERE, 'fixtures', 'test_reaction_closes.py')),
@@ -818,13 +818,13 @@ def main(argv):
     ok(len(re.findall('setScale\\(', rp2)) == 1 and S("setScale\\(G\\(M, 'money_scale'\\)\\)", rp2),
        'B1: the renderer arms the scale once, from meta, beside the currency symbol')
     ok(S("cl = G\\(M, 'ccy_label'\\)", rp2) and S('scaleLabel\\(\\) if nn\\(cl\\) else cl', rp2),
-       'B1: the masthead Figures field derives from the scale, so it cannot assert the wrong one')
+       'B1: the masthead Figures field comes from scaleLabel() (the report unit unless a table header says otherwise), so it cannot assert the wrong unit')
     ok(S('def row_fmt\\(f, vals\\)', bc2) and S('fmt_value\\(v, row_fmt\\(f, rv\\), ccy\\)', bc2),
-       'B1/R3: a tile derived through a `from` spec formats at its source row\'s unit')
+       'B1/R3: a tile derived through a `from` spec formats through fmt_value (the report unit, the row exception included)')
     ok(S("MONEY_SCALE = \\['B', 'M'\\]", cc2),
        'B1: check_contract validates a supplied scale')
     ok(S("no two values in one row print the same string at the row's unit", cc2),
-       'B1: check_contract FAILS a collapsed money column, the symptom no other gate can see')
+       'B1: check_contract NOTES a collapsed money column (a collision at the printed unit is the house format, so a note, not a fail)')
     ok(S('def pct_change\\(cur, base\\)', bc2) and S('def pct_change\\(cur, base\\)', cp2),
        'B2: builder and audit each hold their own pct_change, so the audit imports nothing')
     ok(S('\\(cur - base\\) / abs\\(base\\) \\* 100', bc2) and S('\\(cur - base\\) / abs\\(base\\) \\* 100', cp2),
@@ -840,7 +840,7 @@ def main(argv):
        and S('SKILL\\.md rule 11', pcm),
        'B2: SKILL.md states the percentage-change identity as non-negotiable rule 11, and '
        + 'the contract cross-references it')
-    pfm = re.search('PF = \\{[\\s\\S]*?\\n        \\}', rp2)
+    pfm = re.search('PF = \\{[\\s\\S]*?\\n {8,12}\\}', rp2)
     pf = pfm.group(0) if pfm else ''
     names = ['money', 'mult', 'pct1', 'pct100', 'pctchg', 'ratio', 'raw']
     missing = [n for n in names if not S("'" + n + "'\\s*:[\\s\\S]*?'c': (DK|GN) if js_ge\\(v, 0\\) else RD", pf)]

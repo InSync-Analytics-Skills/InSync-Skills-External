@@ -27,8 +27,8 @@ than either sibling, and that surface has its own measured failures:
                                               it sees several tickers. Verified on a KRW reporter:
                                               revenue is KRW140.0000T single-ticker
                                               and $100.0000B in a five-ticker batch. compute
-                                              refuses a mixed-basis run (exit 3), but by then
-                                              the fetch is already spent.
+                                              blanks a figure it cannot put back at InSync's
+                                              stamped rate, so the fetch is wasted.
   E4  latest{enabled:true} + updatedate_*      NON-DETERMINISTIC, which is worse than a hard
                                               error: row counts vary wildly across tickers
                                               and across repeats of one window. Zero
@@ -96,7 +96,6 @@ EPP_STATE = os.environ.get("MCP_GUARD_EPP_STATE") or os.path.join(os.getcwd(), "
 
 LIMIT_CAP = {"search_lineitem": 20, "get_estimates": 100, "get_actuals": 100}
 VALUE_CALLS = ("get_estimates", "get_actuals")
-DERIVED_BATCH_MAX = 4
 TRANSCRIPT_HINT = "transcript"
 
 
@@ -163,8 +162,8 @@ def _epp_rules(calls, notes):
                 "%s: %d ticker_ids in one call. The MCP converts the WHOLE response to USD when "
                 "it sees several tickers, so a KRW actual lands beside a USD estimate in the same "
                 "printed row (verified on a KRW reporter: KRW140.0000T single-ticker, $100.0000B in a "
-                "five-ticker batch). compute refuses a mixed-basis run, but the fetch is already "
-                "spent. One ticker per call." % (name, len(_tickers(a))))
+                "five-ticker batch). compute can only put a figure back at InSync's stamped rate, and "
+                "the fetch is already spent. One ticker per call." % (name, len(_tickers(a))))
 
         if name == "get_estimates":
             latest = a.get("latest")
@@ -214,7 +213,7 @@ def _epp_rules(calls, notes):
         out.append({"tool_name": name, "tool_arguments": a})
 
     if split_later:
-        rebuilt, moved = [], {}
+        moved = {}
         for idx, proved, unproved in split_later:
             base = out[idx]
             good = dict(base["tool_arguments"]); good["ltcode"] = ",".join(proved)

@@ -1,6 +1,6 @@
 # Earnings Preview Portal
 
-**Version 9.0.8**
+**Version 9.0.25**
 
 Builds a buy-side **Earnings Preview** for a quarter a company has **not yet reported** —
 what the setup looks like going into the print, and where the risk sits versus what the
@@ -134,6 +134,8 @@ references/
   check_invariants.py                 Step 5 — invariant check on computed.json
   check_masthead.py                   Step 6 — masthead geometry on a rendered PDF
   polarity.py, jscompat.py            shared helpers
+  money_unit.py                       shared: the house unit rule (company unit, row letters, formats)
+  kpi_rank.py                         shared: the KPI rule for companies InSync has not tagged
 ```
 
 ---

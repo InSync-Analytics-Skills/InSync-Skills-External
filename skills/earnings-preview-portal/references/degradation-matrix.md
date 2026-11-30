@@ -5,7 +5,7 @@ call. The document degrades and says so; it never refuses and never invents.
 
 | Condition | Behaviour |
 |---|---|
-| No `top_kpi` universe | segment fallback, then financials-only. NEVER a refusal; Step 0 governs. |
+| No `top_kpi` universe | `kpi_rank.py` rule (sector list, else segment ranking), then financials-only. NEVER a refusal; Step 0 governs. |
 | Company gives no guidance | guide columns and cells are conditional — an all-dash guide column is dropped entirely. A column opens only where a cell can actually be filled. |
 | Missing adjusted metric | GAAP with an asterisk. |
 | Mis-scaled consensus vintage | null + WARN (sanity band 0.4–2.5× actual). |

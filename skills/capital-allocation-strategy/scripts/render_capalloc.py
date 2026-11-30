@@ -54,23 +54,6 @@ def _resolve_logo():
 LOGO = _resolve_logo()
 
 
-def _logo_aspect(path):
-    try:
-        with open(path, "rb") as f:
-            head = f.read(33)
-        if head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR":
-            w = int.from_bytes(head[16:20], "big")
-            h = int.from_bytes(head[20:24], "big")
-            if h:
-                return w / h
-    except Exception:
-        pass
-    return 1.0
-
-
-LOGO_ASPECT = _logo_aspect(LOGO)
-LOGO_IS_LOCKUP = LOGO_ASPECT > 2.5
-
 _QC_FULL_SET = 9
 
 def _BRAND_JSON_PATH():
@@ -105,7 +88,6 @@ def _hex_str(key, fallback):
 
 
 ORANGE = _hex_rgb("orange", "E8850C")
-GOLD = _hex_rgb("orange", "E8850C")
 NAVY = _hex_rgb("navy", "232526")
 SLATE = _hex_rgb("slate", "3D4550")
 DARK = _hex_rgb("ink", "1A1A1A")
@@ -113,7 +95,6 @@ GREY = _hex_rgb("grayMid", "5A5A5A")
 LIGHT = _hex_str("headerBg", "EDEDED")
 ROWALT = _hex_str("rowAlt", "F5F0E8")
 PANEL = _hex_str("calloutBg", "F6F3EE")
-BAND = _hex_str("bandFill", "F0E9D8")
 ACCENT = _hex_str("orange", "E8850C")
 RULE = _hex_str("headerRule", "BBBBBB")
 HAIR = _hex_str("rowRule", "EEEEEE")
@@ -138,20 +119,6 @@ def _dir_color(text, invert=False):
     return GOOD if favourable else BAD
 
 DASH = "—"
-
-
-def _score_band(v):
-    try:
-        v = float(v)
-    except (TypeError, ValueError):
-        return ("n/a", "n/a")
-    if v >= 8:
-        return ("8.0-10.0", "8.0-10.0")
-    if v >= 6.5:
-        return ("6.5-7.9", "6.5-7.9")
-    if v >= 5:
-        return ("5.0-6.4", "5.0-6.4")
-    return ("below 5.0", "below 5.0")
 
 
 def _score_color(v):
@@ -300,13 +267,6 @@ def _fixed_layout(table):
 _FLOW_ROWS = 8
 
 
-def _page_break(doc):
-    from docx.enum.text import WD_BREAK
-    p = doc.add_paragraph()
-    p.paragraph_format.space_after = Pt(0)
-    p.add_run().add_break(WD_BREAK.PAGE)
-
-
 def _tight_cell_margins(table, top=0, bottom=0):
     tblPr = table._tbl.tblPr
     for old in tblPr.findall(qn("w:tblCellMar")):
@@ -330,21 +290,6 @@ def _keep_together(table):
             for cell in row.cells:
                 for p in cell.paragraphs:
                     p.paragraph_format.keep_with_next = True
-
-
-def _cell_lines(cell, lines, size=7.5, fill=None, bold_first_token=False, space=1):
-    cell.text = ""
-    if fill:
-        _shade(cell, fill)
-    for i, ln in enumerate(lines):
-        p = cell.paragraphs[0] if i == 0 else cell.add_paragraph()
-        p.paragraph_format.space_after = Pt(space); p.paragraph_format.space_before = Pt(space)
-        if bold_first_token and "  " in ln:
-            head, rest = ln.split("  ", 1)
-            r = p.add_run(head + "  "); r.bold = True; r.font.name = SANS; r.font.size = Pt(size); r.font.color.rgb = DARK
-            r2 = p.add_run(rest); r2.font.name = SANS; r2.font.size = Pt(size); r2.font.color.rgb = DARK
-        else:
-            r = p.add_run(ln); r.font.name = SANS; r.font.size = Pt(size); r.font.color.rgb = DARK
 
 
 PAGE_MARGIN_IN = 0.50
@@ -538,21 +483,6 @@ def bullet(doc, text, size=9.5, lead=None):
     return p
 
 
-def kv_line(doc, label, value, vcolor=DARK, bold_value=False):
-    p = doc.add_paragraph()
-    p.paragraph_format.space_after = Pt(2)
-    r1 = p.add_run(label + ": ")
-    r1.bold = True
-    r1.font.name = SANS
-    r1.font.size = Pt(9.5)
-    r2 = p.add_run(str(value))
-    r2.bold = bold_value
-    r2.font.name = SANS
-    r2.font.size = Pt(9.5)
-    r2.font.color.rgb = vcolor
-    return p
-
-
 def subhead(doc, text, color=None):
     p = doc.add_paragraph()
     p.paragraph_format.space_before = Pt(3)
@@ -607,6 +537,7 @@ def dtable(doc, headers, rows, widths, hsize=8, rsize=8, right_from=1, direction
     _set_borders(t)
     _fixed_layout(t)
     _win = [_as_in(w) for w in widths]
+    rows, headers = _resolve_money(rows, _win, rsize, headers=headers)
     _set_grid(t, _win)
     for i, h in enumerate(headers):
         _cell(t.rows[0].cells[i], h, bold=True, size=hsize, fill=LIGHT,
@@ -624,50 +555,6 @@ def dtable(doc, headers, rows, widths, hsize=8, rsize=8, right_from=1, direction
     for rr in t.rows:
         for j, w in enumerate(_win):
             rr.cells[j].width = Inches(w)
-    _keep_together(t)
-    return t
-
-
-def panel(doc, label, rows):
-    t = doc.add_table(rows=0, cols=1); _pin_plain(t, 1)
-    _set_outer_borders(t, color=BAND, sz=6)
-    head = t.add_row().cells[0]
-    _shade(head, PANEL)
-    hp = head.paragraphs[0]; hp.paragraph_format.space_after = Pt(2)
-    r = hp.add_run(label.upper()); r.bold = True; r.font.name = SANS; r.font.size = Pt(8); r.font.color.rgb = ORANGE
-    for lab, val in rows:
-        p = head.add_paragraph(); p.paragraph_format.space_after = Pt(1)
-        if lab:
-            rl = p.add_run(lab + ": "); rl.bold = True; rl.font.name = SANS; rl.font.size = Pt(9); rl.font.color.rgb = DARK
-        rv = p.add_run(val); rv.font.name = SANS; rv.font.size = Pt(9); rv.font.color.rgb = DARK
-    t.rows[0].cells[0].width = Inches(7.2)
-    return t
-
-
-def stat_strip(doc, items, value_size=15, label_size=7.5, top="med", bottom="med"):
-    n = len(items)
-    t = doc.add_table(rows=1, cols=n)
-    t.alignment = WD_TABLE_ALIGNMENT.CENTER
-    _fixed_layout(t)
-    _set_grid(t, _fit([1] * n))
-    edge_spec = {"med": ("single", 6, RULE), "thin": ("single", 4, HAIR), "none": ("none", 0, "0")}
-    tbl = t._tbl; borders = OxmlElement("w:tblBorders")
-    spec = {"top": edge_spec[top], "bottom": edge_spec[bottom],
-            "insideV": ("none", 0, "0"), "left": ("none", 0, "0"),
-            "right": ("none", 0, "0"), "insideH": ("none", 0, "0")}
-    for edge, (val, sz, col) in spec.items():
-        el = OxmlElement(f"w:{edge}"); el.set(qn("w:val"), val)
-        el.set(qn("w:sz"), str(sz)); el.set(qn("w:space"), "0"); el.set(qn("w:color"), col)
-        borders.append(el)
-    tbl.tblPr.append(borders)
-    for i, (val, lab) in enumerate(items):
-        c = t.rows[0].cells[i]; c.text = ""
-        p = c.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        p.paragraph_format.space_before = Pt(4); p.paragraph_format.space_after = Pt(0)
-        r = p.add_run(val); r.bold = True; r.font.name = SANS; r.font.size = Pt(value_size); r.font.color.rgb = NAVY
-        p2 = c.add_paragraph(); p2.alignment = WD_ALIGN_PARAGRAPH.CENTER
-        p2.paragraph_format.space_before = Pt(1); p2.paragraph_format.space_after = Pt(4)
-        r2 = p2.add_run(lab); r2.font.name = SANS; r2.font.size = Pt(label_size); r2.font.color.rgb = GREY
     _keep_together(t)
     return t
 
@@ -724,20 +611,6 @@ def focal_takeaways(doc, obs):
         rt = p.add_run(_clean(txt)); rt.font.name = SANS; rt.font.size = Pt(9.5); rt.font.color.rgb = DARK
     _keep_together(t)
     return t
-
-
-def style_badge(doc, style_text, detail):
-    subhead(doc, "Allocation style")
-    t = doc.add_table(rows=1, cols=1); _fixed_layout(t); _set_grid(t, _fit([1], 3.1 / 7.1))
-    _set_outer_borders(t, color=_hex_str("navy", "232526"), sz=6)
-    c = t.rows[0].cells[0]; _shade(c, _hex_str("navy", "232526")); c.text = ""
-    p = c.paragraphs[0]; p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    p.paragraph_format.space_before = Pt(2); p.paragraph_format.space_after = Pt(2)
-    r = p.add_run(style_text.upper()); r.bold = True; r.font.name = SANS; r.font.size = Pt(10.5)
-    r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
-    _keep_together(t)
-    if detail:
-        body(doc, detail, size=8.5, italic=True, color=SLATE, space=3)
 
 
 def callout(doc, label, text):
@@ -941,7 +814,7 @@ def _split_two(text, budget_pt):
     return (best[1], best[2]) if best else (text, "")
 
 
-def title_band(doc, meta, subtitle=""):
+def title_band(doc, meta):
     period = f"FY{meta.get('period_first','')}-FY{meta.get('period_latest','')}"
     company = str(meta.get("company_name", "") or "")
     ticker = str(meta.get("ticker", "") or "")
@@ -1100,16 +973,248 @@ def _methodology_dims(C=None):
     return out
 
 
-METHODOLOGY_DIMS = _methodology_dims()
-
-
 def _score_txt(v, suffix="/10"):
     return "Withheld" if v is None else f"{v}{suffix}"
 
 
 
-_NUM_RX = re.compile(r"[-\u2212]?\d[\d,]*\.?\d*\s*(?:%|x|pp|B|M|bn|m)?", re.I)
+_NUM_RX = re.compile(r"[-\u2212]?\d[\d,]*\.?\d*\s*(?:%|x|pp|bn|tn|B|M|T|m|k)?(?![a-z])", re.I)
 
+
+_UNITS = ("k", "M", "B", "T")
+_REPORT_UNIT = {"u": "M"}
+_MAX_INT_DIGITS = 9
+
+
+def _common_letter(letters):
+    """The most common letter; a tie goes to the smaller unit (k < M < B < T)."""
+    ls = [l for l in letters if l in _UNITS]
+    if not ls:
+        return None
+    best = max(ls.count(l) for l in set(ls))
+    return min((l for l in set(ls) if ls.count(l) == best), key=_UNITS.index)
+
+
+_MONEY_TXT = re.compile(r"^([+\-−]?)(.*?)\s*(\d[\d,]*(?:\.\d+)?)([kMBT])$")
+
+
+def _money_label(mark, u):
+    """The unit as a header or row label carries it: " ($M)", " (CHF M)", " (₩B)"."""
+    mark = str(mark or "").strip()
+    return " (%s%s%s)" % (mark, " " if len(mark) > 1 else "", u)
+
+
+class _Money:
+    """A money cell waiting for its column's unit: units = {"M", "B", "T"} strings with the mark.
+    lead = "~" / "≈" kept in front of the figure; post = text after it in the same cell (not
+    measured). pre = text before it: the figure then sits inside a text cell and keeps its mark
+    and unit there (it is not a table money cell)."""
+
+    def __init__(self, units, pre="", post="", lead=""):
+        self.units, self.pre, self.post, self.lead = units, pre, post, lead
+
+    @property
+    def inline(self):
+        return bool(self.pre)
+
+    def text(self, u):
+        return self.pre + self.lead + self.units[u] + self.post
+
+    def _parts(self, u):
+        return _MONEY_TXT.match(str(self.units[u]).strip())
+
+    def mark(self, u="M"):
+        m = self._parts(u)
+        return m.group(2).strip() if m else None
+
+    def figure(self, u):
+        """The plain number as a table prints it: true minus, no mark, no unit."""
+        m = self._parts(u)
+        if not m:
+            return self.lead + self.units[u]
+        return self.lead + ("−" if m.group(1) in ("-", "−") else m.group(1)) + m.group(3)
+
+    def plain(self, u):
+        return self.figure(u) + self.post
+
+    def _num(self, u):
+        m = self._parts(u) if u in self.units else None
+        return float(m.group(3).replace(",", "")) if m else None
+
+    def letter(self):
+        """The figure's own letter, the way InSync picks one by size (T, B, M or k)."""
+        for u in ("T", "B", "M", "k"):
+            n = self._num(u)
+            if n is not None and n >= 1:
+                return u
+        return "k" if "k" in self.units else "M"
+
+    def fits(self, u):
+        """False when a non-zero figure prints 0 in unit u or needs more than 9 digits."""
+        n = self._num(u)
+        if n is None:
+            return True
+        tiny = next((self._num(k) for k in _UNITS if self._num(k) is not None), None)
+        return not (n == 0 and tiny) and len(str(int(n))) <= _MAX_INT_DIGITS
+
+    def __str__(self):
+        return self.text("M")
+
+
+class _ByUnit:
+    """A non-money cell whose text follows the unit a money column in the same row prints in
+    (a share worked from the printed amounts): units = {"M", "B", "T"} strings, src = that
+    column's index."""
+
+    def __init__(self, units, src=None, fallback="n/a"):
+        self.units, self.src, self.fallback = units or {}, src, fallback
+
+    def get(self, u):
+        return self.units.get(u, self.fallback)
+
+    def __str__(self):
+        return str(self.get("M"))
+
+
+def _money(units, pre="", post="", fallback="n/a", lead=""):
+    return (_Money(units, pre, post, lead) if isinstance(units, dict) and "M" in units
+            else fallback)
+
+
+def _mc(d, key, fallback="n/a"):
+    """The money field `key` of a computed block as a _Money when it carries units."""
+    d = d or {}
+    return _money(d.get(key + "_units"), fallback=d.get(key, fallback))
+
+
+def _has_fig(v):
+    """A cell carrying a figure that is not a table money cell (a %, x, count, per-share
+    amount, a share that follows the units, or money inside text)."""
+    if isinstance(v, _Money):
+        return v.inline
+    if isinstance(v, _ByUnit):
+        return True
+    return bool(re.search(r"\d", str(v if v is not None else "")))
+
+
+def _report_unit(C):
+    """The report's money unit: the most common letter of the money figures in every
+    "<field>_units" dict of the computed report (a two-period row counts prior and current, a
+    quarter row each amount; zeros and n/a are not counted; market cap, a box, is not counted).
+    Each figure's letter is the one InSync gives by size, read from its finest unit (k when
+    compute wrote one, else M). Tie -> the smaller; "M" when there is no money figure."""
+    letters = []
+    _steps = {"k": (1e9, 1e6, 1e3, 1), "M": (1e6, 1e3, 1, 1e-3)}
+
+    def walk(o, key=""):
+        if "market_cap" in str(key):
+            return
+        if isinstance(o, dict):
+            if all(u in o for u in ("M", "B", "T")):
+                base = "k" if "k" in o else "M"
+                m = o[base]
+                figs = [m] if isinstance(m, str) else (
+                    [v for k, v in m.items() if k != "chg"] if isinstance(m, dict) else [])
+                for f in figs:
+                    mm = _MONEY_TXT.match(str(f).strip())
+                    a = float(mm.group(3).replace(",", "")) if (mm and mm.group(4) == base) else 0
+                    if a:
+                        letters.append(next((u for u, t in zip("TBMk", _steps[base]) if a >= t), "k"))
+                return
+            for k, v in o.items():
+                walk(v, k)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v, key)
+    walk(C)
+    return _common_letter(letters) or "M"
+
+
+def _resolve_money(rows, widths_in=None, size=None, groups=None, headers=None, boxes=False):
+    """Rows with every _Money cell printed in the report unit (_REPORT_UNIT). A table
+    (boxes=False) prints plain numbers and writes the unit once in the first header
+    ("Quarter ($M unless stated)"); a row whose money would print 0 or need more than 9 digits
+    in that unit, or is in another currency, prints in its own most common letter, named on the
+    row label. boxes=True keeps the mark and letter in each cell (standalone boxes), the same
+    exception applying to each box on its own. Returns rows, or (rows, headers) when headers
+    are given. widths_in, size and groups are kept for the callers and not used."""
+    rows = [list(r) for r in rows]
+    hdr = list(headers) if headers is not None else None
+    U = _REPORT_UNIT["u"]
+    tmarks = [v.mark(U) for r in rows for v in r if isinstance(v, _Money) and not v.inline]
+    tmark = max(set(tmarks), key=tmarks.count) if tmarks else None
+    used = False
+    for r in rows:
+        own, tag = None, None
+        if not boxes:
+            tbl = [v for v in r if isinstance(v, _Money) and not v.inline]
+            if tbl and not all(v.fits(U) and v.mark(U) == tmark for v in tbl):
+                own = _common_letter([v.letter() for v in tbl])
+                tag = tbl[0].mark(own)
+        for j, v in enumerate(r):
+            if isinstance(v, _Money):
+                if boxes or v.inline:
+                    r[j] = v.text(U if v.fits(U) else v.letter())
+                    continue
+                used = used or own is None
+                r[j] = v.plain(own or U)
+            elif isinstance(v, _ByUnit):
+                r[j] = v.get(own or U)
+        if own and r:
+            r[0] = str(r[0]) + _money_label(tag, own)
+    if hdr is None:
+        return rows
+    if used and hdr:
+        hdr[0] = (str(hdr[0]) + " " + _money_label(tmark, U).strip()[:-1] + " unless stated)").strip()
+    return rows, hdr
+
+
+_TYPED_RX = re.compile(
+    r"^\s*(?P<lead>[~≈])?\s*(?P<s1>[+\-−])?\s*"
+    r"(?P<mark>[A-Z]{1,3}\$|\$|[€£¥₹₩₪₺₽]|[A-Z]{3}(?=\s?[\d.]))?"
+    r"\s*(?P<s2>[+\-−])?\s*(?P<num>\d[\d,]*(?:\.\d+)?|\.\d+)\s*"
+    r"(?P<suf>trillion|billion|million|thousand|tn|bn|mn|mm|[KkMmBbTt])?\.?"
+    r"\s*(?P<tail>\([^()]*\))?\s*$")
+_TYPED_MULT = {"k": 1e-3, "thousand": 1e-3, "m": 1.0, "mn": 1.0, "mm": 1.0, "million": 1.0,
+               "b": 1e3, "bn": 1e3, "billion": 1e3, "t": 1e6, "tn": 1e6, "trillion": 1e6}
+_LOOKS_MONEY = re.compile(
+    r"[$€£¥₹₩₪₺₽]|\b[A-Z]{3}\s?\d|"
+    r"\d\s*(?:[KkMBT]|bn|tn|mn|million|billion|trillion)\b")
+_RENDER_WARNINGS = []
+
+
+def _typed_money(text, cur, where):
+    """A model-typed money cell as a _Money in the report currency, or the text unchanged
+    (with a run warning when it looks like money but cannot be read as one amount)."""
+    if text is None or isinstance(text, _Money):
+        return text
+    s = str(text).strip()
+    m = _TYPED_RX.match(s.replace(" ", " "))
+    ok = bool(m) and not (m.group("s1") and m.group("s2"))
+    if ok:
+        mark, suf = m.group("mark"), (m.group("suf") or "")
+        if mark and not suf:
+            ok = False
+        elif mark and not CC._same_cur(mark.strip(), cur):
+            ok = False
+        elif not mark and suf and suf.lower() not in _TYPED_MULT:
+            ok = False
+    if not ok:
+        if _LOOKS_MONEY.search(s):
+            _RENDER_WARNINGS.append(
+                "ADVISORY: the model-typed amount %r (%s) could not be read as one %s amount, so "
+                "it prints as typed beside the table's figures. Supply a single amount such as "
+                "\"~$4.2B\" or a plain number in millions." % (s[:60], where, cur))
+        return text
+    try:
+        val = float(m.group("num").replace(",", "")) * _TYPED_MULT.get(
+            (m.group("suf") or "m").lower(), 1.0)
+    except ValueError:
+        return text
+    if (m.group("s1") or m.group("s2") or "") in ("-", "−"):
+        val = -val
+    return _Money(CC.money_units(val, cur), lead=m.group("lead") or "",
+                  post=(" " + m.group("tail")) if m.group("tail") else "")
 
 
 def _as_dict(v):
@@ -1124,20 +1229,40 @@ def _norm_fig(v):
     return re.sub(r"[\s,$+\-\u2212]", "", str(v)).lower()
 
 
+_MAG_M = {"k": 1e-3, "m": 1.0, "b": 1e3, "bn": 1e3, "t": 1e6, "tn": 1e6}
+
+
+def _fig_key(tok):
+    """A figure compared by VALUE: money in any of k / M / B / T as ("$", millions, half a unit of
+    its last printed digit), so prose "$22.97B" matches a table "$22,970M"; anything else as
+    its normalised text."""
+    n = _norm_fig(tok)
+    m = re.fullmatch(r"(\d*\.?\d+)(bn|tn|b|m|t|k)", n)
+    if not m:
+        return ("s", n)
+    dec = len(m.group(1).split(".")[1]) if "." in m.group(1) else 0
+    mult = _MAG_M[m.group(2)]
+    return ("$", float(m.group(1)) * mult, 0.5 * 10 ** -dec * mult)
+
+
+def _fig_seen(k, seen):
+    if k[0] == "s":
+        return k in seen
+    return any(s[0] == "$" and abs(s[1] - k[1]) <= max(s[2], k[2]) + 1e-9 for s in seen)
+
+
 def _drop_restatements(text, table_values):
     if not text:
         return text
-    def _norm(v):
-        return re.sub(r"[\s,$+\-\u2212]", "", str(v)).lower()
-
-    seen = {_norm(v) for v in table_values if v not in (None, "")}
+    seen = {_fig_key(n) for v in table_values if v not in (None, "")
+            for n in (_NUM_RX.findall(str(v)) or [str(v)])}
     if not seen:
         return text
     kept = []
     for sent in re.split(r"(?<=[.;])\s+", str(text)):
-        nums = [_norm(n) for n in _NUM_RX.findall(sent)]
-        nums = [n for n in nums if any(c.isdigit() for c in n)]
-        if len(nums) >= 2 and all(n in seen for n in nums):
+        nums = [_fig_key(n) for n in _NUM_RX.findall(sent)]
+        nums = [n for n in nums if n[0] == "$" or any(c.isdigit() for c in n[1])]
+        if len(nums) >= 2 and all(_fig_seen(n, seen) for n in nums):
             continue
         kept.append(sent)
     return " ".join(kept).strip()
@@ -1149,21 +1274,6 @@ def _sharechg(s):
     return str(s).strip()
 
 
-def _reduction(s):
-    return _sharechg(s)
-
-
-def _reduction_legacy(s):
-    if s is None:
-        return "n/a"
-    s = str(s).strip()
-    if s.startswith(("-", "\u2212")):
-        return s[1:]
-    if s.startswith("+"):
-        return s[1:] + " (increase)"
-    return s
-
-
 _MATERIALITY_WORDING = {
     "cumulative operating cash flow": ("Acquisition spend as % of operating cash flow",
                                        "Cumulative OCF"),
@@ -1173,7 +1283,9 @@ _MATERIALITY_WORDING = {
 
 
 def render(m, out_path):
+    del _RENDER_WARNINGS[:]
     C = m["computed"]
+    _REPORT_UNIT["u"] = _report_unit(C)
     N = m.get("narrative", {})
     S = m.get("sector", {})
     meta = C["meta"]
@@ -1196,7 +1308,7 @@ def render(m, out_path):
     mq = C.get("monitor", {})
     if mq.get("available") and mq.get("quarters"):
         meta["latest_quarter"] = mq["quarters"][-1].get("label", "")
-    title_band(doc, meta, subtitle=S.get("label", ""))
+    title_band(doc, meta)
 
     peers = [x.get("name", "") for x in C["peers"].get("rows", [])] if C["peers"].get("available") else []
     _vs = "versus stated strategy and peers" if peers else "versus stated strategy"
@@ -1219,8 +1331,6 @@ def render(m, out_path):
         return (f"not applicable ({_fin_noun})"
                 if (_fin_noun and str(v).strip().lower().startswith("n/a")) else v)
 
-    nscored = sum(1 for k in weights if weights.get(k))
-
     heading(doc, "Executive summary", 1)
 
     _hv = str(N.get("headline_verdict", "") or "").strip()
@@ -1229,6 +1339,14 @@ def render(m, out_path):
         _hp.paragraph_format.space_before = Pt(1); _hp.paragraph_format.space_after = Pt(3)
         _hr = _hp.add_run(_clean(f"{meta.get('ticker','')}: {_hv}"))
         _hr.bold = True; _hr.font.name = SANS; _hr.font.size = Pt(10.5); _hr.font.color.rgb = NAVY
+
+    _corr_x = (C.get("data_coverage") or {}).get("corroboration_conflicts") or []
+    if _corr_x:
+        ctrl_note(doc, "Data note.",
+                  "The goodwill and intangibles movement is not fully explained by reported "
+                  "acquisitions: %s. Part of the acquisition spend may sit outside the cash "
+                  "allocation bridge, so the bridge can understate acquisitions."
+                  % "; ".join(str(x) for x in _corr_x), size=8)
 
     if vc.get("sector_dashboard"):
         kpi_boxes(doc, list(vc["sector_dashboard"]))
@@ -1266,10 +1384,12 @@ def render(m, out_path):
     if _fin_sector and str(_lev_val).lower().startswith("n/a"):
         _lev_val = "not applicable (bank)"
     msr = [("Share price", ms.get("price", "n/a"), "Dividend yield", dv.get("dividend_yield", "n/a")),
-           ("Market cap", meta.get("market_cap", "n/a"), "Buyback yield", b.get("buyback_yield", "n/a")),
+           ("Market cap", _mc(meta, "market_cap"), "Buyback yield", b.get("buyback_yield", "n/a")),
            (_yld_label, _yv, _lev_label, _lev_val)]
+    _msw = _fit([1.55, 1.75, 1.95, 1.85])
+    msr = _resolve_money(msr, _msw, 8.5, boxes=True)
     mt = doc.add_table(rows=len(msr), cols=4)
-    _fixed_layout(mt); _set_grid(mt, _fit([1.55, 1.75, 1.95, 1.85]))
+    _fixed_layout(mt); _set_grid(mt, _msw)
     tbl = mt._tbl; bd = OxmlElement("w:tblBorders")
     for edge, val, sz, col in (("top", "none", 0, "0"), ("bottom", "single", 8, ACCENT),
                                ("insideH", "single", 4, HAIR), ("left", "none", 0, "0"),
@@ -1324,24 +1444,31 @@ def render(m, out_path):
         callout(doc, "Overall conclusion", _concl)
 
     heading(doc, "Allocation mix and classification", 2)
+
+    def _clm(k):
+        return _money((cl.get("amt_units") or {}).get(k), fallback=cl.get(k, "n/a"))
+
+    def _clp(k):
+        _pu = (cl.get("pct_units") or {}).get(k)
+        return _ByUnit(_pu, 1, fallback=cl[k]) if isinstance(_pu, dict) else cl[k]
     _amt = dtable(doc, ["Use of capital (%s)" % cl.get("period_basis", "cumulative"),
                         "Amount", "Share of capital deployed"], [
         ["Reinvestment (capital expenditure only; acquisition line not reported)"
          if str((C.get("m_and_a") or {}).get("acq_total_5y", "n/a")).lower().startswith("n/a")
          else "Reinvestment (capital expenditure and acquisitions)",
-         _na_sec(cl.get("reinvestment_amt", "n/a")), _na_sec(cl["reinvestment_pct"])],
+         _na_sec(_clm("reinvestment_amt")), _na_sec(_clp("reinvestment_pct"))],
         ["      of which: capital expenditure",
-         _na_sec(cl.get("capex_amt", "n/a")), ""],
+         _na_sec(_clm("capex_amt")), ""],
         ["      of which: acquisitions",
-         _na_sec(cl.get("acquisition_amt", "n/a")), _na_sec(cl["acquisition_pct"])],
+         _na_sec(_clm("acquisition_amt")), _na_sec(_clp("acquisition_pct"))],
         ["Shareholder returns (buybacks and dividends)",
-         cl.get("shareholder_return_amt", "n/a"), cl["shareholder_return_pct"]],
-        ["      of which: buybacks", cl.get("buyback_amt", "n/a"), ""],
-        ["      of which: dividends", cl.get("dividend_amt", "n/a"), ""],
-        ["Debt reduction", cl.get("debt_reduction_amt", "n/a"), cl["debt_reduction_pct"]],
+         _clm("shareholder_return_amt"), _clp("shareholder_return_pct")],
+        ["      of which: buybacks", _clm("buyback_amt"), ""],
+        ["      of which: dividends", _clm("dividend_amt"), ""],
+        ["Debt reduction", _clm("debt_reduction_amt"), _clp("debt_reduction_pct")],
         ["Total capital deployed, cumulative (excl. unreported acquisitions)"
          if str((C.get("m_and_a") or {}).get("acq_total_5y","n/a")).lower().startswith("n/a")
-         else "Total capital deployed, cumulative", cl.get("total_deployed_amt", "n/a"),
+         else "Total capital deployed, cumulative", _clm("total_deployed_amt"),
          cl.get("total_deployed_pct", "100.0%")],
     ], [Inches(w) for w in _fit([3.5, 1.5, 2.2])], right_from=1)
     if _amt is not None:
@@ -1371,20 +1498,23 @@ def render(m, out_path):
     _ocf_negative = (not _ocf_missing) and _ocf_raw is not None and _ocf_raw < 0
 
     def _pofo(x):
-        return (f"{_fx(CC.pct_of(x, _ocf_raw), 1)}%"
+        return (_ByUnit(CC.pct_units(x, _ocf_raw), 1)
                 if not (_ocf_missing or _ocf_negative) else "n/a")
 
     def _usd(v):
-        return CC.fmt_usd(v, cur) if v is not None else "n/a"
+        return _money(CC.money_units(v, cur)) if v is not None else "n/a"
+
+    def _snm(d):
+        return _money((d or {}).get("units"), fallback=(d or {}).get("value", "n/a"))
 
     if _fin_regime or _ocf_missing:
         _noun = ("bank" if _skey_dep == "Banks"
                  else "insurance" if _skey_dep == "Insurance" else None)
         subhead(doc, f"FY{sn['period']} capital deployed")
         dtable(doc, ["FY deployment", "Value", "Basis"], [
-            ["Total capital deployed, latest FY", sn["total_deployed"]["value"],
+            ["Total capital deployed, latest FY", _snm(sn["total_deployed"]),
              "Cash uses, latest fiscal year"],
-            ["Capital expenditure", _na_sec(C["capex"]["capex_latest"]), "Latest fiscal year"],
+            ["Capital expenditure", _na_sec(_mc(C["capex"], "capex_latest")), "Latest fiscal year"],
             ["Retained capital",
              ("Not available under the current %s data framework." % _noun) if _noun
              else "Not available: operating cash flow is not reported for the period.",
@@ -1399,10 +1529,10 @@ def render(m, out_path):
         retained = _ocf_raw - dep_raw
         subhead(doc, f"FY{sn['period']} deployment against cash generated")
         _dep_rows = [
-            ["Operating cash flow", sn["operating_cash_flow"]["value"], "100.0%"],
+            ["Operating cash flow", _snm(sn["operating_cash_flow"]), "100.0%"],
             ["Total cash uses, latest FY%s" % (" (including cash build)"
                                                if sn.get("cash_built") else ""),
-             sn["total_deployed"]["value"], _pofo(dep_raw)],
+             _snm(sn["total_deployed"]), _pofo(dep_raw)],
         ]
         _USE_LABEL = {"Capex": "Capital expenditure", "Buybacks": "Buybacks",
                       "Dividends": "Dividends", "M&A": "Acquisitions",
@@ -1410,7 +1540,7 @@ def render(m, out_path):
         for _u in sn.get("rows", []):
             if _u.get("raw"):
                 _dep_rows.append(["   of which: " + _USE_LABEL.get(_u["use"], _u["use"]),
-                                  _u["value"], _pofo(_u["raw"])])
+                                  _snm(_u), _pofo(_u["raw"])])
         dtable(doc, ["FY deployment", "Value", "% of operating cash flow"], _dep_rows + [
             [("Funding gap (capital deployed less operating cash flow)"
               if (retained is not None and retained < 0) else
@@ -1445,23 +1575,51 @@ def render(m, out_path):
             _hdrs.append("Capex / OCF")
             _keys = _keys + ("reinv",)
         t = doc.add_table(rows=1, cols=len(_hdrs)); _set_borders(t); _pin_plain(t, len(_hdrs))
+        _qw = _fit([1.0, 1.5, 1.2, 1.2, 1.2, 1.1][:len(_hdrs)])
+        _qrows = []
+        for q in mon["quarters"][-6:]:
+            _qu = q.get("units") or {}
+            _qrows.append([q["label"]] + [
+                (_money({u: (_qu.get(u) or {}).get(k) for u in _UNITS if u in _qu}, fallback=q[k])
+                 if (k in ("ocf", "capex", "bb", "div") and _qu
+                     and (_qu.get("M") or {}).get(k) not in (None, "n/a")) else q[k])
+                for k in _keys])
+        _qrows, _hdrs = _resolve_money(_qrows, _qw, 8, headers=_hdrs)
         for i, h in enumerate(_hdrs):
             _cell(t.rows[0].cells[i], h, bold=True, size=8, fill=LIGHT, align="left" if i == 0 else "right")
-        for q in mon["quarters"][-6:]:
+        for _qr in _qrows:
             c = t.add_row().cells
-            _cell(c[0], q["label"], size=8)
-            for j, k in enumerate(_keys, start=1):
-                _cell(c[j], q[k], size=8, align="right")
-        _set_grid(t, _fit([1.0, 1.5, 1.2, 1.2, 1.2, 1.1][:len(_hdrs)]))
+            _cell(c[0], _qr[0], size=8)
+            for j, v in enumerate(_qr[1:], start=1):
+                _cell(c[j], v, size=8, align="right")
+        _set_grid(t, _qw)
 
         if mon.get("ocf_ratio_note"):
             body(doc, mon["ocf_ratio_note"], size=8, italic=True, color=SLATE, space=1)
         note(doc, N.get("quarterly_commentary", ""))
         subhead(doc, f"Twelve-month comparison (prior LTM {mon['prior_label']} vs current LTM {mon['ltm_label']})")
         t = doc.add_table(rows=1, cols=4); _set_borders(t); _pin_plain(t, 4)
-        for i, h in enumerate(["Use of operating cash flow", "Prior LTM", "Current LTM", "Change"]):
-            _cell(t.rows[0].cells[i], h, bold=True, size=8.5, fill=LIGHT, align="left" if i == 0 else "right")
+        _lw = _fit([2.8, 1.5, 1.5, 1.4])
+        _lrows = []
         for row in mon["rows"]:
+            _ru = row.get("units") or {}
+            _cells = [row.get("metric", "")]
+            for k in ("prior", "ltm", "chg"):
+                _byu = {u: (_ru.get(u) or {}).get(k) for u in _UNITS if u in _ru}
+                if not _ru or _byu["M"] in (None, "n/a"):
+                    _cells.append(row[k])
+                elif str(_byu["M"]).rstrip().endswith(("k", "M", "B", "T")):
+                    _cells.append(_money(_byu, fallback=row[k]))
+                else:
+                    _cells.append(_ByUnit(_byu, 1, fallback=row[k]))
+            _lrows.append(_cells)
+        _lrows, _lh = _resolve_money(_lrows, [0] + _lw[1:], 8.5, groups=[[1, 2, 3]],
+                                     headers=["Use of operating cash flow", "Prior LTM",
+                                              "Current LTM", "Change"])
+        for i, h in enumerate(_lh):
+            _cell(t.rows[0].cells[i], h, bold=True, size=8.5, fill=LIGHT, align="left" if i == 0 else "right")
+        for _src, _lr in zip(mon["rows"], _lrows):
+            row = dict(_src, metric=_lr[0], prior=_lr[1], ltm=_lr[2], chg=_lr[3])
             c = t.add_row().cells
             _cell(c[0], row["metric"], size=8.5)
             _cell(c[1], row["prior"], size=8.5, align="right")
@@ -1473,7 +1631,7 @@ def render(m, out_path):
                 _cell_dir(c[3], row["chg"], invert=True)
             else:
                 _cell(c[3], row["chg"], size=8.5, align="right")
-        _set_grid(t, _fit([2.8, 1.5, 1.5, 1.4]))
+        _set_grid(t, _lw)
         note(doc, N.get("shift_commentary", ""))
 
     heading(doc, "Shareholder returns", 4)
@@ -1499,22 +1657,24 @@ def render(m, out_path):
         return dtable(doc, _h, _r, _w, right_from=1)
     subhead(doc, "Buybacks")
     if not HAS_PEERS:
-        body(doc, "Peer comparison not performed: no validated peer set was supplied for this "
-                  "report, so peer-median columns are omitted rather than shown empty.",
+        body(doc, "No comparable peer data in InSync, so peer-median columns are omitted "
+                  "rather than shown empty.",
              size=8, italic=True, color=SLATE, space=1)
 
     _bb_nil = bool(b.get("nil_corroborated_by_share_count"))
-    _bb_latest = "None reported" if _bb_nil else b.get("latest", "n/a")
+    _bb_latest = "None reported" if _bb_nil else _mc(b, "latest")
     _bb_yield = DASH if _bb_nil else b["buyback_yield"]
     _bb_avgpx = DASH if _bb_nil else b["avg_rep_vs_current"]
     _pcols(["Buybacks", "Value", "Period / denominator", "Peer median"], [
-        ["Repurchases, cumulative", b["total_5y"], period, DASH],
+        ["Repurchases, cumulative", _mc(b, "total_5y"), period, DASH],
         ["Repurchases, latest", _bb_latest, f"FY{meta.get('period_latest', '')}", DASH],
         ["Buyback yield", _bb_yield, f"FY{meta.get('period_latest', '')} repurchases / market cap", _pm_pct("buyback_yield")],
         ["Share count change", _sharechg(b["share_count_change"]),
          (b.get("share_count_period") or period), _pm_pct("share_count_change")],
         ["Average repurchase price vs current", _bb_avgpx, "Weighted average vs current price", DASH],
-    ] + ([["Remaining authorisation", N["buyback_authorization"], "As disclosed", DASH]] if N.get("buyback_authorization") else []),
+    ] + ([["Remaining authorisation",
+           _typed_money(N["buyback_authorization"], cur, "remaining buyback authorisation"),
+           "As disclosed", DASH]] if N.get("buyback_authorization") else []),
         [Inches(w) for w in _fit([2.5, 1.3, 2.4, 1.0])])
     note(doc, N.get("buyback_commentary", ""))
 
@@ -1557,7 +1717,7 @@ def render(m, out_path):
         subhead(doc, "Capital expenditure" if primary else "Maintenance capital expenditure")
         if primary:
             rows = [
-                ["Capex", cx["capex_latest"], f"FY{sn['period']}", DASH],
+                ["Capex", _mc(cx, "capex_latest"), f"FY{sn['period']}", DASH],
                 ["Capex growth (CAGR)", cx["capex_5y_cagr"], period, DASH],
                 ["Capex intensity", cx["capex_intensity"], "Capex / revenue", _pm_pct("capex_intensity")],
                 ["Reinvestment rate", cx["reinvestment_rate"], "Capex / operating cash flow", DASH],
@@ -1575,7 +1735,7 @@ def render(m, out_path):
                       "is covered above.", size=8.5, italic=True)
         else:
             dtable(doc, ["Maintenance capex", "Value", "Period / denominator"], [
-                ["Capex (maintenance)", cx["capex_latest"], f"FY{sn['period']}"],
+                ["Capex (maintenance)", _mc(cx, "capex_latest"), f"FY{sn['period']}"],
                 ["Capex intensity", cx["capex_intensity"], "Capex / revenue (immaterial)"],
             ], [Inches(w) for w in _fit([2.6, 1.4, 3.2])], right_from=1)
         if C.get("capex", {}).get("framework"):
@@ -1610,8 +1770,12 @@ def render(m, out_path):
                 ("Goodwill created", "goodwill_created"),
                 ("Share-count impact", "share_count_impact"),
                 ("Net-debt impact", "net_debt_impact")]
+        _NOT_MONEY = ("shares_issued", "share_count_impact")
         for d in deals[:2]:
-            rows = [[lab, str(d.get(k) or "Not disclosed in available sources")]
+            rows = [[lab, (str(d.get(k)) if k in _NOT_MONEY else
+                           _typed_money(str(d.get(k)), cur, "%s, %s" % (
+                               d.get("name") or "transaction", lab.lower())))
+                     if d.get(k) else "Not disclosed in available sources"]
                     for lab, k in _FLD]
             rows.append(["Source and filing date",
                          str(d.get("source") or "Not stated")])
@@ -1628,16 +1792,20 @@ def render(m, out_path):
         _mat_label, _mat_prefix = _MATERIALITY_WORDING[ma.get("materiality_basis",
                                                               "cumulative operating cash flow")]
         acq_rows = [
-            ["Acquisition spend, cumulative", ma["acq_total_5y"], period],
+            ["Acquisition spend, cumulative", _mc(ma, "acq_total_5y"), period],
             [_mat_label, ma["acq_pct_of_ocf"],
-             ("%s %s" % (_mat_prefix, ma.get("cumulative_ocf"))
+             (_money(ma.get("cumulative_ocf_units"), pre=_mat_prefix + " ",
+                     fallback="%s %s" % (_mat_prefix, ma.get("cumulative_ocf")))
               if ma.get("cumulative_ocf") and not str(ma.get("cumulative_ocf")).startswith("n/a")
               else "Cumulative")],
             ["Acquisition spend as % of capital deployed", cl["acquisition_pct"], "Cumulative"],
         ]
         _deals_all = [d for d in mna_n.get("major_transactions", []) if isinstance(d, dict)]
         for d in _deals_all[:3]:
-            acq_rows.append([d.get("name", ""), d.get("value", ""), d.get("period", "")])
+            acq_rows.append([d.get("name", ""),
+                             _typed_money(d.get("value", ""), cur,
+                                          "deal value, %s" % (d.get("name") or "transaction")),
+                             d.get("period", "")])
         if len(_deals_all) > 3:
             acq_rows.append(["%d further named transaction%s not shown"
                              % (len(_deals_all) - 3, "" if len(_deals_all) - 3 == 1 else "s"),
@@ -1691,20 +1859,25 @@ def render(m, out_path):
     _lrq = ("Latest reported half-year" if re.fullmatch(r"[12]H\d{2}", _lq, re.I)
             else "Latest reported quarter")
     _bs_rows = [
-        ["Total debt", bs.get("total_debt", "n/a"), _lrq, DASH],
+        ["Total debt", _mc(bs, "total_debt"), _lrq, DASH],
         ["Cash, equivalents and marketable securities" if bs.get("cash_includes_investments")
-         else "Cash and equivalents", bs["cash"], _lrq, DASH],
+         else "Cash and equivalents", _mc(bs, "cash"), _lrq, DASH],
     ]
     _ndb = bs.get("net_debt_bridge") or []
     if _ndb:
-        dtable(doc, ["Net debt bridge", "Amount"], [[a, b] for a, b in _ndb],
+        _ndu = bs.get("net_debt_bridge_units") or []
+        if len(_ndu) != len(_ndb):
+            _ndu = [None] * len(_ndb)
+        dtable(doc, ["Net debt bridge", "Amount"],
+               [[a, _money((u or [None])[0], post=(u or [None, ""])[1], fallback=b_)]
+                for (a, b_), u in zip(_ndb, _ndu)],
                [Inches(w) for w in _fit([3.9, 2.4])], right_from=1)
         if bs.get("net_debt_formula"):
             body(doc, "Formula as applied: " + bs["net_debt_formula"], size=7.5, italic=True,
                  color=SLATE, space=1)
     if bs.get("short_term_investments") and not bs.get("net_debt_via_investments"):
         _bs_rows.append(["Memo: " + bs.get("short_term_investments_label", "short-term investments"),
-                         bs["short_term_investments"],
+                         _mc(bs, "short_term_investments"),
                          _lrq + " (not netted in net debt%s)"
                          % ("" if bs.get("short_term_investments_liquid")
                             else "; not a liquid balance"), DASH])
@@ -1713,7 +1886,7 @@ def render(m, out_path):
         .rstrip(".").replace("Total debt less cash and equivalents, as reported by the source",
                              "total debt less cash"))
     _finl = C.get("meta", {}).get("sector_key") in ("Banks", "Insurance")
-    _bs_rows += [["Net debt", bs["net_debt"], _nd_denom, DASH]]
+    _bs_rows += [["Net debt", _mc(bs, "net_debt"), _nd_denom, DASH]]
     _is_bank = C.get("meta", {}).get("sector_key") == "Banks"
     _is_ins = C.get("meta", {}).get("sector_key") == "Insurance"
     if _is_bank:
@@ -1763,16 +1936,26 @@ def render(m, out_path):
     rows = _as_list(fo.get("rows"))
     if rows:
         t = doc.add_table(rows=1, cols=5); _set_borders(t); _pin_plain(t, 5)
-        for i, h in enumerate(["Item", "Company guidance", "FY1E consensus", "FY2E consensus", "Basis note"]):
+        _fw = _fit([1.3, 1.6, 1.0, 1.0, 2.3])
+        _PER_SHARE = re.compile(r"\beps\b|\bdps\b|per share|earnings per", re.I)
+        _frows, _fh = _resolve_money(
+            [[str(r.get("item", "")) + str(r.get("unit_label") or ""),
+              (DASH if r.get("guided") in (None, "") else
+               r["guided"] if _PER_SHARE.search(str(r.get("item", ""))) else
+               _typed_money(r["guided"], cur, "company guidance, %s" % r.get("item", "item")))]
+             + [_money((r.get("units") or {}).get(k), fallback=r.get(k, DASH)) for k in ("fy1", "fy2")]
+             for r in rows], [0] + _fw[1:4], 8, groups=[[1], [2], [3]],
+            headers=["Item", "Company guidance", "FY1E consensus", "FY2E consensus"])
+        for i, h in enumerate(_fh + ["Basis note"]):
             _cell(t.rows[0].cells[i], h, bold=True, size=8, fill=LIGHT, align="left" if i in (0, 4) else "right")
-        for r in rows:
+        for r, (_it, _g, _f1, _f2) in zip(rows, _frows):
             c = t.add_row().cells
-            _cell(c[0], r.get("item", ""), size=8)
-            _cell(c[1], r.get("guided", DASH), size=8, align="right")
-            _cell(c[2], r.get("fy1", DASH), size=8, align="right")
-            _cell(c[3], r.get("fy2", DASH), size=8, align="right")
+            _cell(c[0], _it, size=8)
+            _cell(c[1], _g, size=8, align="right")
+            _cell(c[2], _f1, size=8, align="right")
+            _cell(c[3], _f2, size=8, align="right")
             _cell(c[4], r.get("basis", r.get("read", "")), size=7.5)
-        _set_grid(t, _fit([1.3, 1.6, 1.0, 1.0, 2.3]))
+        _set_grid(t, _fw)
         body(doc, "Guided and consensus bases differ; direction, not level, is comparable.",
              size=7.5, italic=True, color=SLATE, space=1)
     else:
@@ -1861,8 +2044,10 @@ def render(m, out_path):
             body(doc, "Basis: yields on current market cap; reinvestment = capex / OCF; capital returned / FCF cumulative "
                       "over the window. Applied identically to company and peers.",
                  size=7.5, italic=True, color=SLATE, space=1)
+        for _bn in pr.get("basis_notes") or []:
+            body(doc, _bn, size=7.5, italic=True, color=SLATE, space=1)
     else:
-        body(doc, pr.get("note", "No peer data supplied."), italic=True, color=SLATE)
+        body(doc, pr.get("note") or "No comparable peer data in InSync.", italic=True, color=SLATE)
     note(doc, N.get("peer_commentary", ""), max_bullets=2)
 
     heading(doc, "Outcome metrics", 9)
@@ -1892,8 +2077,13 @@ def render(m, out_path):
             bullet(doc, _clean("; ".join(_con)), size=8.5, lead="Key constraints:")
     vc = C["value_creation"]
     if vc.get("sector_outcome"):
+        _sou = vc.get("sector_outcome_units") or []
+        _so_rows = [[(_money(((_sou[i] if i < len(_sou) else None) or {}).get(str(j))
+                             or ((_sou[i] if i < len(_sou) else None) or {}).get(j), fallback=v)
+                      if isinstance((_sou[i] if i < len(_sou) else None), dict) else v)
+                     for j, v in enumerate(r)] for i, r in enumerate(vc["sector_outcome"])]
         dtable(doc, ["Outcome metric", "Value", "Period / denominator", "Reference point"],
-               vc["sector_outcome"], [Inches(w) for w in _fit([2.6, 1.1, 1.7, 1.8])], right_from=1)
+               _so_rows, [Inches(w) for w in _fit([2.6, 1.1, 1.7, 1.8])], right_from=1)
         if vc.get("sector_notes"):
             body(doc, vc["sector_notes"], size=8, italic=True, color=SLATE, space=1)
     else:
@@ -1907,14 +2097,19 @@ def render(m, out_path):
             ["Share count change", _sharechg(vc["share_count_change"]),
              (vc.get("share_count_period") or period),
              (f"Peer median {_pm_pct('share_count_change')}" if HAS_PEERS else period)],
-            ["Capital returned", vc["capital_returned_period"], period,
-             ((f"{vc['capital_return_pct_fcf']} of cumulative FCF "
-               f"{vc.get('cumulative_fcf') or ''}").strip()
+            ["Capital returned", _mc(vc, "capital_returned_period"), period,
+             (_money(vc.get("cumulative_fcf_units"),
+                     pre=f"{vc['capital_return_pct_fcf']} of cumulative FCF ",
+                     fallback=(f"{vc['capital_return_pct_fcf']} of cumulative FCF "
+                               f"{vc.get('cumulative_fcf') or ''}").strip())
               if not str(vc.get("capital_return_pct_fcf", "n/a")).lower().startswith("n/a")
-              else (f"Cumulative FCF {vc.get('cumulative_fcf')}; a share-of-FCF ratio is not "
-                    f"published against a negative total"
+              else (_money(vc.get("cumulative_fcf_units"), pre="Cumulative FCF ",
+                           post="; a share-of-FCF ratio is not published against a negative total",
+                           fallback=f"Cumulative FCF {vc.get('cumulative_fcf')}; a share-of-FCF "
+                                    f"ratio is not published against a negative total")
                     if str(vc.get("cumulative_fcf") or "").startswith(("-", "\u2212"))
-                    else f"Cumulative FCF {vc.get('cumulative_fcf') or DASH}"))],
+                    else _money(vc.get("cumulative_fcf_units"), pre="Cumulative FCF ",
+                                fallback=f"Cumulative FCF {vc.get('cumulative_fcf') or DASH}")))],
         ], [Inches(w) for w in _fit([2.6, 1.1, 1.7, 1.8])], right_from=1,
             direction=_outcome_direction)
     _rs = vc.get("return_series") or []
@@ -2196,7 +2391,6 @@ def render(m, out_path):
         if key in _wadj:
             label = label + " (provisional)"
         v = comp.get(key)
-        _, br = _score_band(v)
         c = t.add_row().cells
         _cell(c[0], label, size=8.5)
         _cell(c[1], ev.get(key, ""), size=8)
@@ -2242,7 +2436,7 @@ def render(m, out_path):
     _seen = {r[1] for r in _method_dims}
     _method_dims += [r for r in _sector_dims if r[1] not in _seen]
     _mrows = []
-    for label, key, measured, thresholds in _method_dims:
+    for label, key, _, thresholds in _method_dims:
         w = weights.get(key)
         if not w:
             continue
@@ -2283,6 +2477,8 @@ def render(m, out_path):
             ctrl_note(doc, "Withheld data.", str(_w).split(":", 1)[1].strip(), size=7)
         elif str(_w).startswith("DISCLOSURE: the acquisitions line is a net inflow"):
             ctrl_note(doc, "Divestiture proceeds.", str(_w).split(":", 1)[1].strip(), size=7)
+        elif str(_w).startswith("DISCLOSURE: sector template - "):
+            ctrl_note(doc, "Sector template.", str(_w).split(" - ", 1)[1].strip(), size=7)
     _DATA_CURRENCY_PREFIXES = ("ADVISORY: the newest quarter in the data ends",
                                "ADVISORY: no earnings calendar was supplied")
     for _w in (C.get("warnings") or []):
@@ -2308,7 +2504,6 @@ def render(m, out_path):
                    + ((_val.get("total") or 0) - (_val.get("passed") or 0)),
                    (C.get("qc", {}).get("total") or 0) + (_val.get("total") or 0)))
         + ("Score withheld - see the Scorecard section for the reason."
-           % () if False else "Score withheld - see the Scorecard section for the reason."
            if (C.get("publication") or {}).get("withheld")
            else ("Descriptive score: provisional (effective coverage %s)."
                  % (C.get("score_coverage") or {}).get("retained_coverage", "n/a")
@@ -2333,6 +2528,7 @@ def render(m, out_path):
             _keep_together(tbl)
 
     doc.save(out_path)
+    m["render_warnings"] = list(_RENDER_WARNINGS)
     return out_path
 
 

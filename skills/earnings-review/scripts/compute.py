@@ -8,7 +8,7 @@ the one the data were reported in.
 Usage: python compute.py <workdir>"""
 import json, sys, os, math
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from erlib import parse_growth_words, guide_qualifier, QUAL_WORD, ccy_symbol, envelope, guarded
+from erlib import parse_growth_words, guide_qualifier, QUAL_WORD, ccy_symbol, envelope, guarded, short_interest_parts, is_us_region
 import periods as PER
 from version import VERSION
 from decimal import Decimal, ROUND_HALF_UP
@@ -61,11 +61,20 @@ def main():
         if x is None: return "—"
         s = f"{q(abs(x), 0)} bps"; return (("\u2212" if x < 0 else "+") + s) if nz(s) else s
     def mk(mx, k_): return "bt" if mx >= 1e6 else ("bn" if mx >= 1e3 else ("bm" if k_ == "bn" else "m"))
-    SH = {"bn": (1e3, 2), "mbn": (1e3, 2), "bt": (1e6, 2), "cm": (1e6, 2), "cb": (1e9, 2), "pct1": (1, 1), "num1": (1, 1), "int": (1, 0), "k": (1, 0), "knum": (1, 0), "days": (1, 0)}
+    SH = {"cm": (1e6, 2), "cb": (1e9, 2), "pct1": (1, 1), "num1": (1, 1), "int": (1, 0), "k": (1, 0), "knum": (1, 0), "days": (1, 0)}
     MONEY = {"bn": 1e3, "mbn": 1e3, "bt": 1e3, "bm": 1e3, "m": 1e3, "k": 1e6, "knum": 1e6, "usd2": 1.0, "usd3": 1.0}
+    MONEY_F = ("bn", "mbn", "bt", "bm")
+    UI = {}; CUR = {"mid": None}
     def shown(x, k_):
         if x is None: return None
-        dv, dp = SH.get(k_, (1, 2)); return float(q(x / dv, dp)) * dv
+        ui = UI.get(CUR["mid"])
+        if ui and k_ == ui["k"]:
+            dv = UFULL[ui["letter"]] / ui["scale"]; dp = 0 if (ui["kind"] == "m" and ui["letter"] in ("K", "M")) else 2
+        elif k_ in MONEY_F:
+            dv = UFULL[UNIT] / 1e6; dp = 0 if UNIT in ("K", "M") else 2
+        else:
+            dv, dp = SH.get(k_, (1, 2))
+        return float(q(x / dv, dp)) * dv
     def small(x, k_): return x is not None and k_ in MONEY and abs(x) < MONEY[k_]
     def rpct(a_, b_, ka, kb=None):
         kb = kb or ka
@@ -91,7 +100,66 @@ def main():
         if k == "num1" and m.get("unit") in ("m", "b"): return "num2"
         return "usd2" if k == "usd3" else k
 
-    out = {"version": VERSION, "metrics": {}, "tokens": {}, "warnings": WARN, "large_surprise": []}
+    UFULL = {"": 1.0, "K": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
+    _UO = ("", "K", "M", "B", "T")
+    def vletter(x): a = abs(x or 0.0); return "T" if a >= 1e12 else "B" if a >= 1e9 else "M" if a >= 1e6 else "K" if a >= 1e3 else ""
+    def mcl(ls):
+        cnt = {}
+        for l_ in ls: cnt[l_] = cnt.get(l_, 0) + 1
+        if not cnt: return ""
+        top = max(cnt.values()); return min((l_ for l_, c_ in cnt.items() if c_ == top), key=_UO.index)
+    def k_of(m):
+        cons_ = m.get("consensus") if (m.get("consensus") or {}).get("mean") is not None else None
+        return row_fmt(m, [x for x in ((cons_ or {}).get("mean"), (m.get("consensus_next") or {}).get("mean")) if x is not None]
+                       + list(m.get("guide_prior") or []) + list(m.get("guide_new") or []))
+    def ukind(m, k_):
+        if m.get("kind", "level") != "level": return None, 1.0
+        if k_ in MONEY_F or (k_ == "m" and m.get("unit") == "m"): return "m", 1e6
+        if k_ == "usd2": return "ps", 1.0
+        if k_ == "k": return "ps", 1e3
+        if m.get("unit") == "count" and k_ in ("int", "cm", "cb", "num1"): return "n", 1.0
+        return None, 1.0
+    _sc = cfg.get("scorecard") or {}; _ev = cfg.get("evolution") or {}; _gu = cfg.get("guidance") or {}
+    SC_IDS = {x for b_ in _sc.get("bands", []) for x in b_.get("rows", [])}
+    EV_IDS = {r_["id"] for b_ in _ev.get("bands", []) for r_ in b_.get("rows", [])}
+    GU_IDS = set(_gu.get("rows", [])) | ({_gu["revenue_row"]["id"]} if _gu.get("revenue_row") else set()) | ({_gu["eps_row"]} if _gu.get("eps_row") else set())
+    def printed(mid_, m):
+        xs = []; act_ = m["values"][i] if m.get("values") else None; cm_ = (m.get("consensus") or {}).get("mean")
+        if mid_ in SC_IDS or mid_ in GU_IDS:
+            if not m.get("actual_text"): xs.append(act_)
+            xs.append(cm_)
+            if not m.get("guide_prior_text"): xs += list(m.get("guide_prior") or [])
+        if mid_ in GU_IDS:
+            if not m.get("guide_new_text"): xs += list(m.get("guide_new") or [])
+            xs.append((m.get("consensus_next") or {}).get("mean"))
+        if mid_ in EV_IDS: xs += list(m.get("values") or [])
+        return [x for x in xs if isinstance(x, (int, float)) and not isinstance(x, bool)]
+    _info, _seen = {}, []
+    for mid_, m in M.items():
+        k_ = k_of(m); kind_, scale_ = ukind(m, k_)
+        if kind_ is None: continue
+        xs = [x * scale_ for x in printed(mid_, m)]
+        _info[mid_] = (k_, kind_, scale_, xs)
+        if kind_ == "m": _seen += [vletter(x) for x in xs if vletter(x)]
+    _FYU = d.get("fy_guide"); _FYU = [_FYU] if isinstance(_FYU, dict) else (_FYU or [])
+    for FY in _FYU:
+        if FY.get("fmt", "int") in ("bn", "m", "mbn", "bm", "bt"):
+            _seen += [vletter(x * 1e6) for x in list(FY.get("prior") or []) + list(FY.get("new") or []) + [FY.get("consensus_next")]
+                      if isinstance(x, (int, float)) and vletter(x * 1e6)]
+    _seen += [vletter(x * 1e6) for x in ((d.get("valuation") or {}).get("market_cap_m"), (d.get("valuation") or {}).get("ev_m"))
+              if isinstance(x, (int, float)) and vletter(x * 1e6)]
+    UNIT = mcl(_seen) or "M"
+    def _own(xs): return mcl([vletter(x) for x in xs if x and vletter(x)])
+    for mid_, (k_, kind_, scale_, xs) in _info.items():
+        if kind_ == "m":
+            dv, dp = UFULL[UNIT], (0 if UNIT in ("K", "M") else 2)
+            out_ = any(x and (abs(x) / dv >= 1e9 or float(q(abs(x) / dv, dp)) == 0) for x in xs)
+            letter = (_own(xs) or UNIT) if out_ else UNIT
+        else:
+            letter = mcl([vletter(x) for x in xs])
+        UI[mid_] = {"k": k_, "kind": kind_, "scale": scale_, "letter": letter}
+
+    out = {"version": VERSION, "metrics": {}, "tokens": {}, "warnings": WARN, "large_surprise": [], "money_unit": UNIT}
     T = out["tokens"]
     T["period.seq_label"] = PER.seq_label(cad) or "sequential"
 
@@ -103,6 +171,7 @@ def main():
         cons = m.get("consensus"); gp = m.get("guide_prior"); gn = m.get("guide_new"); cn = m.get("consensus_next")
         if cons and cons.get("mean") is None: WARN.append(f"{mid_}: consensus present without a mean; treated as no consensus"); cons = None
         k = row_fmt(m, [x for x in ((cons or {}).get("mean"), (cn or {}).get("mean")) if x is not None] + list(gp or []) + list(gn or []))
+        CUR["mid"] = mid_
         cur = P[i]; ya = PER.prior_year_of(cur)
         SC = m.get("stated_yoy"); sc_yago = None
         if SC and full.get(cur) is not None:
@@ -132,7 +201,9 @@ def main():
              "new_mid_vs_actual": None if (not gn or act is None) else chg(mid(gn), act),
              "new_mid_vs_yago_next": None if (not gn or ya_next is None) else chg(mid(gn), ya_next),
              "new_mid_vs_cons_next": None if (not gn or not cn) else chg(mid(gn), cn["mean"]),
-             "vs_guide_low": None if (act is None or not gp) else rdif(act, gp[0], k), "row_fmt": k, "yoy_native_used": any(usen)}
+             "vs_guide_low": None if (act is None or not gp) else rdif(act, gp[0], k), "row_fmt": k, "yoy_native_used": any(usen),
+             "table_values": [full.get(p) for p in P]}
+        if mid_ in UI: r.update(table_unit=UI[mid_]["letter"], unit_kind=UI[mid_]["kind"], unit_scale=UI[mid_]["scale"])
         better = m.get("better"); band = m.get("inline_band", 1.0 if kind == "level" else 10.0)
         if surprise is None or not cons: verdict = "Not comparable"
         elif better not in ("higher", "lower"): verdict = "UNDECLARED"; WARN.append(f"POLARITY UNDECLARED: {mid_} ({m.get('resolved_code')}) is graded but has no declared direction")
@@ -182,8 +253,13 @@ def main():
             T[f"{mid_}.v.{plabel}"] = fmt(full.get(plabel), k if plabel != cur else ka)
             T[f"{mid_}.yoy.{plabel}"] = ("n.m." if (kind == "level" and not usen[j] and crosses(full.get(plabel), full.get(PER.prior_year_of(plabel)))) else delta(yoy_display[j]))
 
+    CUR["mid"] = None
     def sv(mid_, x):
-        k_ = out["metrics"][mid_]["row_fmt"]; return x if (x is None or M[mid_].get("kind") == "rate" or small(x, k_)) else shown(x, k_)
+        k_ = out["metrics"][mid_]["row_fmt"]
+        if x is None or M[mid_].get("kind") == "rate" or small(x, k_): return x
+        CUR["mid"] = mid_
+        try: return shown(x, k_)
+        finally: CUR["mid"] = None
     def v(mid_, j): return sv(mid_, M[mid_]["values"][j])
     def b(mid_, j): return sv(mid_, M[mid_]["base"][j])
     def vp(mid_, label):
@@ -218,7 +294,19 @@ def main():
         dtv = R.get(key)
         if dtv is None:
             if key == "day2_date": continue
-            envelope("compute", f"reaction.{key} is not set: fill it from the release timing (data-collection §8) and rerun")
+            rel = str((d.get("release") or {}).get("date") or "")[:10]
+            base = rel if key == "pre_date" else str(R.get("pre_date") or rel)[:10]
+            if not base:
+                status = "missing"; WARN.append(f"REACTION NOT SHOWN: reaction.{key} is not set and no release date is known to default it from"); continue
+            if key == "pre_date": dtv = base
+            else:
+                later = [x for x in dates if x > base]
+                if not later:
+                    status = "pending"; R["day2_date"] = None; R["timing_assumed"] = True
+                    WARN.append(f"REACTION PENDING: reaction.post_date not set and no close after {base} in InSync yet; rerun once it is"); continue
+                dtv = later[0]
+            R[key] = dtv; R["timing_assumed"] = True
+            WARN.append(f"REACTION TIMING ASSUMED: reaction.{key} was not set; defaulted to the after-close convention (pre = release-day close, post = next session): {dtv}. Disclosed in Source")
         if dtv not in ix:
             cand = [x for x in dates if (x < dtv if side < 0 else x > dtv)]
             if not cand:
@@ -248,11 +336,12 @@ def main():
         rx["vol_reaction_x"] = None if (not avg or pv is None) else pv / avg
         rx["vol_day2_x"] = None if (not avg or dv2 is None) else dv2 / avg
     if R.get("buyback_avg_price") and rx["current_price"]: rx["price_vs_buyback"] = pct(rx["current_price"], R["buyback_avg_price"])
+    rx["timing_assumed"] = bool(R.get("timing_assumed"))
     out["reaction"] = rx
     fp = lambda x: "—" if x is None else f"{PS}{q(x, 2):,.2f}"
     pend = lambda t: "pending" if status == "pending" else t
     T.update({"reaction.pre_price": fp(rx["pre_price"]), "reaction.post_price": pend(fp(rx["post_price"])), "reaction.current_price": fp(rx["current_price"]),
-              "reaction.status": status, "reaction.chg": pend(pcn(rx["chg"])), "reaction.index_chg": pcn(rx["index_chg"]), "reaction.day2": pcn(rx["day2"]), "reaction.index_day2": pcn(rx["index_day2"]),
+              "reaction.status": status, "reaction.timing_assumed": "yes" if rx["timing_assumed"] else "", "reaction.chg": pend(pcn(rx["chg"])), "reaction.index_chg": pcn(rx["index_chg"]), "reaction.day2": pcn(rx["day2"]), "reaction.index_day2": pcn(rx["index_day2"]),
               "reaction.since": pcn(rx["since"]), "reaction.index_since": pcn(rx["index_since"]),
               "reaction.vol_reaction_x": "—" if rx.get("vol_reaction_x") is None else f"{q(rx['vol_reaction_x'], 2)}", "reaction.vol_day2_x": "—" if rx.get("vol_day2_x") is None else f"{q(rx['vol_day2_x'], 2)}",
               "reaction.vs_buyback": "—" if rx.get("price_vs_buyback") is None else f"{q(abs(rx['price_vs_buyback']), 1)}", "reaction.index": idx})
@@ -269,6 +358,7 @@ def main():
         if len(xs) < nper or sum(xs) <= 0: return None, None
         return (sum(xs), sum(xs)), "trailing reported EPS"
     pe_v = VL.get("pe_adj_ntm"); px_ = rx.get("current_price"); band, eb = eps_proxy()
+    if not px_: px_ = next((x for x in reversed((R.get("closes") or {}).get(sym) or []) if x), None)
     out["valuation_check"] = None
     if pe_v is not None and px_ and band and (d["reaction"].get("price_currency") or d["company"].get("reporting_currency")) == d["company"].get("reporting_currency", "USD"):
         lo_, hi_ = px_ / band[1], px_ / band[0]
@@ -280,7 +370,10 @@ def main():
             for k_ in ("market_cap_m", "ev_m", "pe_adj_ntm", "ev_ebitda_adj_ntm", "pb"): VL[k_] = None
             VL["history"] = None
     T.update({"val.mcap": fmt(VL.get("market_cap_m"), mk(abs(VL.get("market_cap_m") or 0), "bn")), "val.ev": fmt(VL.get("ev_m"), mk(abs(VL.get("ev_m") or 0), "bn")),
-              "val.pe_ntm": fmt(VL.get("pe_adj_ntm"), "x"), "val.ev_ebitda_ntm": fmt(VL.get("ev_ebitda_adj_ntm"), "x"), "val.pb": fmt(VL.get("pb"), "x")})
+              "val.pe_ntm": "n/a" if (out["valuation_check"] or {}).get("ok") is False else fmt(VL.get("pe_adj_ntm"), "x"), "val.ev_ebitda_ntm": fmt(VL.get("ev_ebitda_adj_ntm"), "x"), "val.pb": fmt(VL.get("pb"), "x")})
+    SI_ = d.get("short_interest") or {"status": "not_fetched", "us": is_us_region(d["company"].get("region"))}
+    SIP = short_interest_parts(SI_); out["short_interest"] = dict(SI_, printed=SIP["text"])
+    T.update({"si.text": SIP["text"], "si.days": SIP["days"], "si.pct": SIP["pct"], "si.date": SIP["date"], "si.chg": SIP["chg"]})
     VK = {"P/E_Adj_Ratio": "pe", "P/E_Ratio": "pe_gaap", "EV/EBITDA_Adj": "ev_ebitda", "EV/EBITDA": "ev_ebitda_gaap", "P/B_Ratio": "pb", "EV/Sales": "ev_sales"}
     out["valuation_history"] = {}
     for mname, h in (VL.get("history") or {}).items():

@@ -5,9 +5,12 @@ Referenced from SKILL.md.
 The card's multiple slots are the SECTOR LENS SET: `meta.metricset.multiples`, resolved by
 `resolve_metricset.py` from `assets/valuation_rules.json` against the ticker's InSync
 subindustry. Up to three lenses, in the rule's own ranked order, then **Dividend Yield** and
-(when positive and not already listed) **FCF Yield (NTM)** appended, so no card loses a line
+(when positive and not already listed) **FCF Yield** appended, so no card loses a line
 it used to carry. Each lens resolves out of the `get_valuation` NTM index, keeps the
 adjusted-first / GAAP-sibling fallback per metric, and records `basis`.
+Row names carry no "NTM": every multiple and yield on the card is NTM, and one line under
+the card says "Note: All valuation ratios are NTM.", naming the only exceptions (a P / B lens
+is LTM; a calculated Net Debt / FY0 EBITDA (calc.) uses FY0).
 
 > **The lens OWNS the basis, and every reported multiple is marked.** (1) The lens set is the
 > single owner of adjusted-vs-reported for its concept: `ntm_pe`, `ntm_ev_ebitda`, `pe_summary`
@@ -22,9 +25,10 @@ adjusted-first / GAAP-sibling fallback per metric, and records `basis`.
 > code does not carry it - a REIT's FFO arrives in the FCF series - so INV-2 can check the
 > label against declared intent instead of trusting convention. A lens InSync does
 not carry for the ticker is **dropped, not dashed** — the same rule as an all-dash guide
-column — and the omission is warned. `Net Debt / EBITDA` joins the left column when net debt
-is positive and a positive FY0 EBITDA exists (omitted for a net-cash issuer and for any
-financial, which has no EBITDA).
+column — and the omission is warned. `Net Debt / EBITDA` (InSync's NTM ratio) joins the left column when net
+debt is positive: InSync's own NTM `Net_Debt_EBITDA_Ratio` as returned; only when InSync has no
+ratio is it calculated from net debt and FY0 EBITDA and marked "(calc.)". Omitted for a net-cash
+issuer and for any financial, which has no EBITDA.
 
 **Why the lens set drives the card.** Fixed slots throw the resolver's sector lens away:
 **a REIT** would print a GAAP P/E (a REIT's GAAP EPS is suppressed by real-estate
@@ -53,3 +57,13 @@ document carrying a minor-unit row, and whenever the recomputed figure is itself
 series, so the P/E must sit on the same basis as the EPS row and the 1-year comparisons beside
 it. A NEGATIVE FCF Yield renders `NM` (an artefact of negative free cash flow, not a valuation
 signal). When fetching, always request BOTH `P/E_Ratio` and `P/E_Adj_Ratio`.
+
+**Short interest (one full-width row under the card).** From the saved `get_short_interest`
+reply (`mcp.market.short_interest`, FINRA, US listings only, twice a month), latest row only:
+`Short Interest  3.0 days / 3.79% of float (as of Oct 30, 2026)  ·  −9.0% vs prior report  ·
++12.3% over 3 months`. Days to cover 1 dp, % of float 2 dp, `CHANGE_PCT` signed 1 dp, all as
+InSync returns them (never recomputed). The 3-month trend is the latest `SHORT_INTEREST` vs the
+oldest row in the window, skipped when any row's `NOTES` mentions a split. The % is dropped (days
+only) when the company region is not US (an ADR: InSync's % is on ordinary shares) or the % is
+null. No rows, an error, or no saved reply: `n/a`, or `n/a (US listings only)` for a non-US
+company. Never a refusal. Prose says shares are "held short", never "sold short" / "shorted".

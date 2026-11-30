@@ -17,7 +17,7 @@ import sys, os, json, base64, subprocess, re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-VERSION = "7.13.6"
+VERSION = "7.13.24"
 
 BROKER_FLOOR = 1
 
@@ -25,7 +25,6 @@ FIRM_NAME        = "InSync Analytics"
 BRAND_ORANGE_WORD = "InSync"
 BRAND_INK_WORD    = " Analytics"
 SUFFIX_TEMPLATE   = " ({TICKER}) - {PERIOD}"
-PERIOD_FORMAT     = "short"
 LOGO_FILE         = "insync-logo-mark.png"
 MARK_PX_W, MARK_PX_H = 59, 46
 DARK="#1A1A1A"; ORANGE="#E8850C"; GREEN="#1E7A34"; RED="#B02A1F"; GREY="#6E6E6E"
@@ -74,6 +73,8 @@ def _unit_dp(u):
     return MONEY_DP if (m and (m.group(1) or m.group(2))) else None
 
 def row_dp(vals, u):
+    _e = _eff(u)
+    if _e: return _letter_dp(*_e)
     if u == "#": return 0
     dp = _unit_dp(u)
     if dp is not None and str(u).startswith("%") and max([abs(x) for x in vals if x is not None] or [0]) < 5:
@@ -122,9 +123,13 @@ def shared_results_dp(cfg):
     for k in dup: out.pop(k, None)
     return out
 
-def dp_quantizer(dp):
+def dp_quantizer(dp, u=None):
     if dp is None:
         return lambda v: v
+    _e = _eff(u)
+    if _e:
+        _sc, _div = _uscale(u), UNIT_DIV[_e[0]]
+        return lambda v: None if v is None else house_round(v * _sc / _div, dp) * _div / _sc
     return lambda v: house_round(v, dp)
 
 MONEY_DP = 2
@@ -207,9 +212,198 @@ def _retired_unit(u):
             "74.85%% on one margin row and 65.9%% on the next is a note whose rounding the "
             "reader has to reverse-engineer." % (u, repl, why))
 
+_MU = [None]
+_MT = []
+_MSENT, _MEND = "\u2063", "\u2064"
+_MCODE = re.compile(_MSENT + "([^" + _MEND + "]*)" + _MEND)
+UNIT_DIV = {"": 1.0, "K": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
+_UNIT_ORDER = ("", "K", "M", "B", "T")
+_COUNT_SCALE = {"#": 1.0, "#K": 1e3, "#M": 1e6, "#B": 1e9}
+
+def _strip_m(s):
+    return _MCODE.sub("", str(s)).replace(_MSENT, "").replace(_MEND, "")
+
+def value_letter(v):
+    a = abs(v or 0.0)
+    return "T" if a >= 1e12 else "B" if a >= 1e9 else "M" if a >= 1e6 else "K" if a >= 1e3 else ""
+
+def most_common_letter(letters):
+    c = {}
+    for x in letters:
+        x = str(x or "").upper()
+        c[x] = c.get(x, 0) + 1
+    if not c:
+        return ""
+    top = max(c.values())
+    return min((k for k, n in c.items() if n == top),
+               key=lambda k: _UNIT_ORDER.index(k) if k in _UNIT_ORDER else 0)
+
+def _ukind(u):
+    """'m' aggregate money, 'ps' per-share / per-unit money, 'n' count, None otherwise."""
+    u = str(u or "")
+    if u in _COUNT_SCALE: return "n"
+    if u.startswith("%"): return None
+    m = _UNIT_RE.match(u)
+    if not (m and (m.group(1) or m.group(2))): return None
+    if m.group(2) and m.group(1) not in _SUBUNITS: return "m"
+    return "ps" if not m.group(2) else None
+
+def _usym(u):
+    if _ukind(u) == "n": return ""
+    m = _UNIT_RE.match(str(u or ""))
+    return (m.group(1) or "$") if m else ""
+
+def _uscale(u):
+    if u in _COUNT_SCALE: return _COUNT_SCALE[u]
+    m = _UNIT_RE.match(str(u or ""))
+    return _MAG_SCALE[(m.group(2) or "") if m else ""]
+
+def _agg_money(u):
+    return (_usym(u), _uscale(u)) if _ukind(u) == "m" else None
+
+def _shown_letter(letter):
+    return "k" if letter == "K" else letter
+
+def _disp_sym(sym):
+    return (sym.upper() + " ") if (len(sym) == 3 and sym.isalpha()) else sym
+
+def unit_tag(sym, letter, money=False):
+    sym = str(sym or "").strip()
+    if money:
+        return "(%s%s)" % (_disp_sym(sym), _shown_letter(letter))
+    parts = [p for p in (sym, _shown_letter(letter)) if p]
+    return "(%s)" % " ".join(parts) if parts else ""
+
+def _letter_dp(letter, kind):
+    return 0 if (kind == "m" and letter in ("K", "M")) else 2
+
+def _eff(u):
+    """(letter, kind) a cell of token u prints in inside the current table build, or None when
+    it keeps its own format (outside a table build, in the probe, %, x, 2d, bn, another currency)."""
+    mu = _MU[0]
+    if mu is None or mu.get("letter") is None:
+        return None
+    kind = _ukind(u)
+    if kind is None:
+        return None
+    row = mu.get("row")
+    if row and row["kind"] == kind and row["sym"] == _usym(u):
+        return row["letter"], kind
+    if kind == "m" and _usym(u) == mu["sym"]:
+        return mu["letter"], kind
+    return None
+
+def _needs_own_unit(full, letter):
+    div, dp = UNIT_DIV[letter], _letter_dp(letter, "m")
+    for x in full:
+        if not x:
+            continue
+        if abs(x) / div >= 1e9 or house_round(abs(x) / div, dp) == 0:
+            return True
+    return False
+
+_SHARE_PRICE = re.compile(r"(?i)^\s*(?:current\s+|share\s+|stock\s+|last\s+|closing\s+)?price\b(?!\s*(?:per\b|/))"
+                          r"|52[- ]?week|\btarget price\b")
+
+def _row_unit(pairs, label=""):
+    """Start a table row. `pairs` = the row's (value, u) figures. Decides the unit the row's cells
+    print in and returns the row-name tag ("" when the row prints in the table's unit)."""
+    mu = _MU[0]
+    if mu is None:
+        return ""
+    mu["row"] = None
+    if mu.get("letter") is None or _SHARE_PRICE.search(str(label or "")):
+        return ""
+    pairs = [(v, u) for v, u in pairs if isinstance(v, (int, float)) and not isinstance(v, bool)
+             and _ukind(u)]
+    if not pairs or len({(_ukind(u), _usym(u)) for _v, u in pairs}) != 1:
+        return ""
+    kind, sym = _ukind(pairs[0][1]), _usym(pairs[0][1])
+    full = [float(v) * _uscale(u) for v, u in pairs]
+    if kind == "m":
+        if sym == mu["sym"] and not _needs_own_unit(full, mu["letter"]):
+            return ""
+        own = most_common_letter(value_letter(x) for x in full if x) or mu["letter"]
+        if sym == mu["sym"] and own == mu["letter"]:
+            return ""
+        mu["row"] = {"kind": kind, "letter": own, "sym": sym}
+        return unit_tag(sym, own, money=True)
+    letter = most_common_letter(value_letter(x) for x in full)
+    mu["row"] = {"kind": kind, "letter": letter, "sym": sym}
+    return unit_tag(sym if kind == "ps" else "", letter)
+
+def _mu_text(v, u, dp):
+    letter, kind = _eff(u)
+    full = v * _uscale(u)
+    body = house_fmt(abs(full) / UNIT_DIV[letter], _letter_dp(letter, kind) if dp is None else dp, sep=True)
+    code = _MSENT + (letter or "U") + ":" + kind + _MEND
+    return (("−" + body) if (v < 0 and any(ch in "123456789" for ch in body)) else body) + code
+
+def _unit_head(text):
+    mu = _MU[0]
+    return (str(text) + " " + mu["label"]) if (mu is not None and mu.get("label")) else str(text)
+
+def _mark_money_cells(html_tbl):
+    def _td(m):
+        code = _MCODE.search(m.group(2))
+        if not code:
+            return m.group(0)
+        letter, _, kind = code.group(1).partition(":")
+        return '<td%s data-m="%s" data-mk="%s">%s</td>' % (m.group(1), letter, kind, _strip_m(m.group(2)))
+    return _strip_m(re.sub(r"<td([^>]*)>(.*?)</td>", _td, html_tbl, flags=re.S))
+
+def _quiet(build):
+    import io
+    buf, old = io.StringIO(), sys.stderr
+    sys.stderr = buf
+    try:
+        return build(), buf.getvalue()
+    except BaseException:
+        old.write(buf.getvalue())
+        raise
+    finally:
+        sys.stderr = old
+
+def _money_table(build):
+    _MT.append(build)
+    return "\x00MT%d\x00" % (len(_MT) - 1)
+
+def _resolve_money_tables(html):
+    probes = []
+    for build in _MT:
+        probe = {"letter": None, "sym": None, "seen": []}
+        _MU[0] = probe
+        try:
+            _quiet(build)
+        finally:
+            _MU[0] = None
+        probes.append(probe)
+    seen = [s for p in probes for s in p["seen"]]
+    syms = {}
+    for s, _l in seen:
+        syms[s] = syms.get(s, 0) + 1
+    sym = max(syms, key=syms.get) if syms else None
+    letter = most_common_letter(l for s, l in seen if s == sym) if sym else "M"
+    label = "(%s%s unless stated)" % (_disp_sym(sym), _shown_letter(letter)) if sym else ""
+    out = {}
+    for i, (build, probe) in enumerate(zip(_MT, probes)):
+        mu = {"letter": letter, "sym": sym, "row": None,
+              "label": label if any(s == sym for s, _l in probe["seen"]) else ""}
+        _MU[0] = mu
+        try:
+            out[i] = _mark_money_cells(build())
+        finally:
+            _MU[0] = None
+    return re.sub("\x00MT(\\d+)\x00", lambda m: out[int(m.group(1))], html)
+
 def fmtVal(v,u,dp=None):
     if v is None: return "&mdash;"
     if u in RETIRED_UNITS: raise SystemExit(_retired_unit(u))
+    if _MU[0] is not None:
+        if _MU[0].get("letter") is None and _ukind(u) == "m":
+            _MU[0]["seen"].append((_usym(u), value_letter(v * _uscale(u))))
+        if _eff(u):
+            return _mu_text(v, u, dp)
     if u=="%":  return house_fmt(v,PCT_DP if dp is None else dp)+"%"
     if u=="x":  return house_fmt(v,2 if dp is None else dp)+"x"
     if u=="2d": return house_fmt(v,2 if dp is None else dp)
@@ -237,7 +431,7 @@ def deltaCons(a,c,u,inv=False,dp=None):
     if a is None or c is None: return ("&mdash;",0)
     dtxt,raw,is_ratio=change(a,c,u,None,dp)
     if not is_ratio and not str(u).startswith("%"):
-        sign=0 if _SPCT_ZERO.match(dtxt) else (1 if raw>0 else (-1 if raw<0 else 0))
+        sign=0 if _SPCT_ZERO.match(_strip_m(dtxt)) else (1 if raw>0 else (-1 if raw<0 else 0))
     else:
         thr=0.15 if str(u).startswith("%") else 0.5
         rr=house_round(raw,PCT_DP)
@@ -318,25 +512,32 @@ def _cell_text(c):
         if c.get("v") is None and c.get("lo") is None and c.get("hi") is None:
             return str(c.get("note") or "").strip() or SUPPRESSED_CELL
         if "lo" in c or "hi" in c:
-            body = fmtVal(c.get("lo"), u) + " to " + fmtVal(c.get("hi"), u)
+            _rdp = (row_dp((c.get("lo"), c.get("hi")), u)
+                    if _eff(u) else None)
+            body = fmtVal(c.get("lo"), u, _rdp) + " to " + fmtVal(c.get("hi"), u, _rdp)
         else:
             body = fmtVal(c.get("v"), u)
         n = str(c.get("note") or "").strip()
         return (body + " " + n) if n else body
     return str(c)
 
-def _cell_figures(c):
-    return _FIGURE_RE.findall(_cell_text(c))
-
 def tbl(head,rows,w,delta_cols=None,inv_rows=(),noinv_rows=()):
     if (not w) or len(w)!=len(head): w=[1]*len(head)
-    h="".join(f'<th class="{ "l" if i==0 else "r" }">{esc(c)}</th>' for i,c in enumerate(head))
+    h="".join(f'<th class="{ "l" if i==0 else "r" }">{esc(_unit_head(c) if i==0 else c)}</th>'
+              for i,c in enumerate(head))
     body=""; z=_Zebra()
     for i,r in enumerate(rows):
         tds=""; inv = i in inv_rows
         dc = delta_cols[i] if isinstance(delta_cols, list) else delta_cols
+        _pairs=[]
+        for _c in list(r)[1:]:
+            _c = _peer_cell(_c)
+            if isinstance(_c, dict) and _c.get("u"):
+                _pairs += [(_c.get(k), _c.get("u")) for k in ("v", "lo", "hi")]
+        _tag=_row_unit(_pairs, _cell_text(r[0]) if len(r) else "")
         for j,c in enumerate(r):
             c = _cell_text(c)
+            if j==0 and _tag: c = str(c) + " " + _tag
             cell=esc(c); cls="l" if j==0 else "r"
             s=str(c)
             decorate = (j>0) if dc is None else (j in dc)
@@ -381,7 +582,6 @@ def _cadence(q):
 def _seq_head(q):
     return _SEQ_HEADS.get(_cadence(q), "Prior Period")
 
-def _fmt_pct(d):  return _spct(d)
 def _fmt_pp(d):   return _spp(d)
 
 def kpiHistoryTable(kt, inv=(), noinv=(), shared_dp=None):
@@ -390,17 +590,18 @@ def kpiHistoryTable(kt, inv=(), noinv=(), shared_dp=None):
     if ya_idx is None and not all(r.get("yoy") for r in rows):
         sys.stderr.write(
             "WARN kpiHistoryTable: no year-ago period for %r inside the window %r, so Y/Y "
-            "falls back to each row's explicit 'yoy' and prints n/a where none is supplied. "
+            "falls back to each row's explicit 'yoy' and prints a dash where none is supplied. "
             "Expected the same period one year back (2Q26->2Q25, 1H26->1H25, 2026->2025); "
             "widen the window or supply 'yoy' per row.\n" % (qs[-1], list(qs)))
     head=["KPI"]+[str(q)+" [A]" for q in qs]+["Y/Y"]
     orows=[]
     for r in rows:
         u=r.get("u","2d"); kind=r.get("kind","level"); vals=r["vals"]
-        _sh=(shared_dp or {}).get(_ct_key(r["name"]))
+        _tag=_row_unit([] if kind=="growth" else [(v,u) for v in vals], r["name"])
+        _sh=(None if _eff(u) else (shared_dp or {}).get(_ct_key(r["name"])))
         _rd=(PCT_DP if kind=="growth" else _sh[1] if (_sh is not None and _sh[0]==u and _sh[1] is not None)
              else row_dp(vals,u))
-        cells=[r["name"]]
+        cells=[r["name"] + (" " + _tag if _tag else "")]
         for v in vals:
             if v is None: cells.append("n/a"); continue
             if kind=="growth":
@@ -411,12 +612,15 @@ def kpiHistoryTable(kt, inv=(), noinv=(), shared_dp=None):
         if yy is None and ya_idx is not None:
             f=vals[ya_idx]; l=vals[-1]
             if f is not None and l is not None:
-                l,f=_r1(l,f,u,dp_quantizer(_rd))
+                l,f=_r1(l,f,u,dp_quantizer(_rd,u))
                 if kind in ("rate","growth") or str(u).startswith("%"):
                     yy=_fmt_pp(_xdiff(l,f))
                 else:
                     yy=change(l,f,u)[0]
-        cells.append(yy if yy else "n/a")
+        if not yy:
+            sys.stderr.write("WARN kpiHistoryTable: row %r has no Y/Y (no year-ago value), so the "
+                             "Y/Y cell prints a dash.\n" % (r["name"],))
+        cells.append(yy if yy else SUPPRESSED_CELL)
         orows.append(cells)
     n=len(qs); w=kt.get("w")
     if (not w) or len(w)!=(n+2): w=[3000]+[1150]*n+[1300]
@@ -635,13 +839,15 @@ def normalise_snapshot(cfg):
     out = []
     for row in rows:
         label, actual, chg, ref, raw = _snap_cells(row)
+        _tag = _row_unit([])
         if raw is not None and raw.get("a") is not None:
-            _sh = _shared.get(_ct_key(raw.get("name") or label))
+            _tag = _row_unit([(raw.get("a"), raw.get("u"))], label)
+            _sh = None if _eff(raw.get("u")) else _shared.get(_ct_key(raw.get("name") or label))
             _sdp = (_sh[1] if (_sh is not None and _sh[0] == raw.get("u") and _sh[1] is not None)
                     else row_dp((raw.get("a"), raw.get("py")), raw.get("u")))
             actual = fmtVal(raw.get("a"), raw.get("u"), _sdp)
             if raw.get("py") is not None:
-                chg = change(*_r1(raw.get("a"), raw.get("py"), raw.get("u"), dp_quantizer(_sdp)),
+                chg = change(*_r1(raw.get("a"), raw.get("py"), raw.get("u"), dp_quantizer(_sdp, raw.get("u"))),
                              raw.get("u"), None, _sdp)[0]
         elif ref:
             src = results.get(str(ref))
@@ -649,8 +855,10 @@ def normalise_snapshot(cfg):
                 raise SystemExit("SNAPSHOT REF FAIL: snapshot row %r references Results row %r, "
                                  "which does not exist. The ref must name a row in `results`."
                                  % (label, ref))
-            _sdp = _dpm.get(str(ref))
-            _sq = dp_quantizer(_sdp)
+            _tag = _row_unit([(src.get("a"), src.get("u")), (src.get("c"), src.get("u"))], src.get("name"))
+            _sdp = (row_dp((src.get("a"), src.get("c"), src.get("py"), src.get("pq")), src.get("u"))
+                    if _eff(src.get("u")) else _dpm.get(str(ref)))
+            _sq = dp_quantizer(_sdp, src.get("u"))
             actual = fmtVal(_sq(src.get("a")), src.get("u"), _sdp)
             chg = change(*_r1(src.get("a"), src.get("py"), src.get("u"), _sq), src.get("u"), None, _sdp)[0]
         elif chg and _SNAP_NUMERIC.match(str(chg)):
@@ -661,21 +869,23 @@ def normalise_snapshot(cfg):
                 "computes both cells from the same figures Section 4 uses. A literal is legal "
                 "only for a non-numeric market note (\"Jul 30 session\", \"Sep 4 close\")."
                 % (label, chg))
-        out.append([label, actual, chg])
+        out.append([label, actual, chg] + ([None, _tag] if _tag else []))
     return out
 
 def eventSnapshot(snap, results=None, cfg=None):
     W=snap.get("w")
     if (not W) or len(W)!=3: W=[4400,2500,2500]
-    head=('<tr><th class="l">Metric</th><th class="r">Actual</th>'
+    head=('<tr><th class="l">' + esc(_unit_head("Metric")) + '</th><th class="r">Actual</th>'
           '<th class="r">Change (Y/Y)</th></tr>')
     _inv = {str(x).strip().lower() for x in (snap.get("inv") or [])}
     body=""; z=_Zebra()
     for r in snap["rows"]:
         label,actual,chg=(list(r)+["",""])[:3]
+        _utag=list(r)[4] if len(list(r))>4 else ""
         _base = re.sub(r"\s*\([^)]*\)\s*$", "", str(label)).strip().lower()
         mm=re.match(r"^(.*?)\s*(\([^)]*\))\s*$", str(label))
         lab=(esc(mm.group(1).rstrip())+' <span class="tag">'+esc(mm.group(2))+'</span>') if mm else esc(str(label))
+        if _utag: lab+=' <span class="tag">'+esc(_utag)+'</span>'
         _ref = list(r)[3] if len(list(r)) > 3 and list(r)[3] else None
         _flip = _base in _inv
         if not _flip and cfg is not None:
@@ -704,7 +914,8 @@ def resultsTable(sections, inv=(), seq_head="Q/Q", cfg=None, ltcodes=None):
         cols=["Metric","Actual [A]","Y/Y",seq_head]
         CW=[4200,1800,1500,1340]
     ncol=len(cols)
-    h="".join(f'<th class="{ "l" if i==0 else "r" }">{c}</th>' for i,c in enumerate(cols))
+    h="".join(f'<th class="{ "l" if i==0 else "r" }">{esc(_unit_head(c)) if i==0 else c}</th>'
+              for i,c in enumerate(cols))
     body=""; z=_Zebra()
     _DPM = results_dp_map(cfg) if cfg is not None else {}
     for sec in sections:
@@ -715,8 +926,9 @@ def resultsTable(sections, inv=(), seq_head="Q/Q", cfg=None, ltcodes=None):
             if not _inv and cfg is not None:
                 _inv = _row_is_inverted(cfg, r.get("name"), _lt)
             _u  = r.get("u")
-            _dp = _DPM.get(r.get("name"))
-            _q  = dp_quantizer(_dp)
+            _tag = _row_unit([(r.get("a"), _u), (r.get("c"), _u)], r.get("name"))
+            _dp = row_dp((r.get("a"), r.get("c"), r.get("py"), r.get("pq")), _u) if _eff(_u) else _DPM.get(r.get("name"))
+            _q  = dp_quantizer(_dp, _u)
             _a, _c   = _q(r.get("a")), _q(r.get("c"))
             _yp = yoy(*_r1(r.get("a"), r.get("py"), _u, _q), _u)
             _yq = yoy(*_r1(r.get("a"), r.get("pq"), _u, _q), _u)
@@ -727,9 +939,13 @@ def resultsTable(sections, inv=(), seq_head="Q/Q", cfg=None, ltcodes=None):
             _tr = z.tr()
             if _lt:
                 _tr = _tr[:-1] + f' data-lt="{esc(_lt)}">' if _tr.endswith(">") else _tr
+            if (graded and r.get("a") is not None and r.get("c") is not None
+                    and _small_base(r.get("c"), _u)):
+                _fs = _MAG_SCALE[_UNIT_RE.match(_u).group(2) or ""]
+                _tr = _tr[:-1] + ' data-ac="%r %r">' % (float(r["a"]) * _fs, float(r["c"]) * _fs)
             if graded:
                 body+=(_tr+
-                  f'<td class="l">{esc(r["name"])}{_GROWTH_MARK if r.get("kind")=="growth" else ""}</td>'
+                  f'<td class="l">{esc(r["name"])}{(" " + esc(_tag)) if _tag else ""}{_GROWTH_MARK if r.get("kind")=="growth" else ""}</td>'
                   f'<td class="r"><b>{fmtVal(_a,_u,_dp)}</b></td>'
                   f'<td class="r">{fmtVal(_c,_u,_dp)}</td>'
                   f'<td class="r sm">{_yp}</td>'
@@ -738,7 +954,7 @@ def resultsTable(sections, inv=(), seq_head="Q/Q", cfg=None, ltcodes=None):
                   f'<td class="r">{dirs}</td></tr>')
             else:
                 body+=(_tr+
-                  f'<td class="l">{esc(r["name"])}{_GROWTH_MARK if r.get("kind")=="growth" else ""}</td>'
+                  f'<td class="l">{esc(r["name"])}{(" " + esc(_tag)) if _tag else ""}{_GROWTH_MARK if r.get("kind")=="growth" else ""}</td>'
                   f'<td class="r"><b>{fmtVal(_a,_u,_dp)}</b></td>'
                   f'<td class="r sm">{_yp}</td>'
                   f'<td class="r sm">{_yq}</td></tr>')
@@ -755,12 +971,13 @@ def _revision_inverted(cfg, r):
     return bool(_reads_lower_is_better(name, _canon_metric))
 
 def revisionsTable(rows, cfg=None):
-    W=[3540,2100,2100,2100]; head=["Item","Before [E]","After [E]","Change"]
+    W=[3540,2100,2100,2100]; head=[_unit_head("Item"),"Before [E]","After [E]","Change"]
     h="".join(f'<th class="{ "l" if i==0 else "r" }">{esc(c)}</th>' for i,c in enumerate(head))
     body=""; z=_Zebra()
     for r in rows:
+        _tag=_row_unit([(r["before"],r.get("u")),(r["after"],r.get("u"))], r.get("name"))
         _rd=row_dp((r["before"],r["after"]),r.get("u"))
-        _af,_bf=_r1(r["after"],r["before"],r.get("u"),dp_quantizer(_rd))
+        _af,_bf=_r1(r["after"],r["before"],r.get("u"),dp_quantizer(_rd,r.get("u")))
         up=(_af-_bf)>0
         if r.get("u")=="%":
             d=_xdiff(_af,_bf); chg=_spp(d)
@@ -769,7 +986,7 @@ def revisionsTable(rows, cfg=None):
         good = up != _revision_inverted(cfg, r)
         arrow="&#8593;" if up else "&#8595;"; cls="up" if good else "dn"
         body+=(z.tr()+
-          f'<td class="l">{esc(r["name"])}</td>'
+          f'<td class="l">{esc(r["name"])}{(" " + esc(_tag)) if _tag else ""}</td>'
           f'<td class="r">{fmtVal(r["before"],r.get("u"),_rd)}</td>'
           f'<td class="r"><b>{fmtVal(r["after"],r.get("u"),_rd)}</b></td>'
           f'<td class="r {cls}">{arrow} {chg}</td></tr>')
@@ -820,12 +1037,6 @@ def consensus_gate(cfg):
     return iss
 
 GATE_MODE = os.environ.get("INSYNC_GATE_MODE", "strict").strip().lower()
-
-GATE_NAMES = ("kpi_gate", "consensus_gate", "spine_gate", "sector_gate", "broker_count",
-              "table_contract", "valuation_sanity", "price_basis", "note_contract",
-              "relevance", "one_currency", "polarity", "identity", "snapshot_contract",
-              "unit", "palette", "page-fit", "validation", "graded_column",
-              "table_figures", "staleness", "kpi_nesting", "broker_disclosure")
 
 GATE_MODE_SCOPE = ("spine_gate", "sector_gate", "broker_count", "table_contract",
                    "valuation_sanity", "price_basis", "note_contract", "relevance",
@@ -1001,6 +1212,8 @@ def sector_disclosure(cfg):
 
 def _kpi_cap(cfg):
     base = str(cfg.get("kpiCap") or "").strip()
+    if no_kpi_universe(cfg) and NO_KPI_DISCLOSURE not in base:
+        base = (NO_KPI_DISCLOSURE + " " + base).strip()
     d = sector_disclosure(cfg)
     if not d or d in base:
         return base
@@ -1054,9 +1267,14 @@ def spine_gate(cfg):
                      "otherwise find the real revenue series with search_lineitem."
                      % (lt, li))
     if r.get("yoyNonNull") is not True:
-        f.append("spineProbe.revenue: get_actuals returned no Y/Y anywhere in the window for %s. "
-                 "A top-line series with no growth at all is the mis-mapping signature, and the "
-                 "Change column cannot be built from it." % lt)
+        _yy = "spineProbe.revenue: get_actuals returned no Y/Y anywhere in the window for %s. " % lt
+        if any(t in low for t in _SPINE_REVENUEISH):
+            w.append(_yy + "The line reads as a top line, so this is taken as a short history "
+                     "(a new listing), not a mis-mapping: the Y/Y cells print a dash. Say in "
+                     "resultsCap that no year-ago figure exists.")
+        else:
+            f.append(_yy + "A top-line series with no growth at all is the mis-mapping signature, "
+                     "and the Change column cannot be built from it.")
     return f, w
 
 
@@ -1127,17 +1345,13 @@ def broker_check(cfg):
     return f, w, thin
 
 
-def broker_disclosure(thin):
-    return ""
-
-
 _BROKER_WORD = re.compile(r"(?i)\bbrokers?\b")
 
 _BROKER_EXEMPT_BLOCKS = frozenset((
     "consensusProbe", "guidanceConsensusProbe", "spineProbe", "identityProbe",
     "priceBasis", "guidanceFreshness", "documentAttempts", "sectorProfile",
-    "kpiUniverse", "kpiProvenance", "kpiDiscovery", "kpiSubstitutions",
-    "revisionsScope", "guidanceBasis", "consensusBasis", "valFxBasis",
+    "kpiUniverse", "kpiProvenance", "kpiRank", "kpiSubstitutions",
+    "revisionsScope", "guidanceBasis", "consensusBasis",
     "forwardConsensus",
 ))
 
@@ -1403,7 +1617,14 @@ def _result_color(cfg):
                      '(GREEN / RED / DARK / LABEL / GREY) or a palette hex.\n' % v)
     return DARK
 
-_ADV_MONEY = re.compile(r"[\$£€¥]\s?([0-9][0-9,]*\.?[0-9]*)\s?(B|M|K|T)\b")
+_ADV_MONEY = re.compile(r"[\$£€¥₹₩]\s?([0-9][0-9,]*\.?[0-9]*)\s?(B|M|K|T)\b")
+_ADV_SCALE = {"K": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
+_ADV_CELL_UNIT = re.compile(r'\bdata-m="([A-Z])"')
+_ADV_PLAIN = re.compile(r"^[+\-−]?\s*([0-9][0-9,]*(?:\.[0-9]+)?)$")
+
+def _adv_val(num, scale):
+    dec = len(num.split(".")[1]) if "." in num else 0
+    return float(num.replace(",", "")) * scale, 0.5 * 10 ** -dec * scale
 
 _ADV_PCT = re.compile(r"([0-9][0-9,]*\.?[0-9]*)\s?(pp|%)")
 _ADV_CUE = re.compile(r"(?i)\bY/Y\b|\bQ/Q\b|\bH/H\b|sequential|year[- ]over[- ]year|"
@@ -1449,32 +1670,35 @@ def prose_percentage_advisory(html):
 
 def prose_figure_advisory(html):
     tables = re.findall(r"<table[^>]*>.*?</table>", html, re.S)
-    anywhere = set()
-    for t in tables:
-        for m in _ADV_MONEY.finditer(re.sub(r"<[^>]+>", " ", t)):
-            anywhere.add((float(m.group(1).replace(",", "")), m.group(2)))
-    printed = set()
+    anywhere, printed = [], []
     for t in tables:
         rows = re.findall(r"<tr[^>]*>(.*?)</tr>", t, re.S)
         if not rows: continue
-        heads = re.findall(r"<th[^>]*>(.*?)</th>", rows[0], re.S)
-        ac = next((i for i, h in enumerate(heads)
-                   if re.search(r"actual", re.sub(r"<[^>]+>", "", h), re.I)), None)
-        if ac is None: continue
+        heads = [re.sub(r"<[^>]+>", "", h) for h in re.findall(r"<th[^>]*>(.*?)</th>", rows[0], re.S)]
+        ac = next((i for i, h in enumerate(heads) if re.search(r"actual", h, re.I)), None)
         for r in rows[1:]:
-            cells = re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", r, re.S)
-            if len(cells) > ac:
-                for m in _ADV_MONEY.finditer(re.sub(r"<[^>]+>", "", cells[ac])):
-                    printed.add((float(m.group(1).replace(",", "")), m.group(2)))
+            cells = re.findall(r"<t[dh]([^>]*)>(.*?)</t[dh]>", r, re.S)
+            for j, (attrs, cell) in enumerate(cells):
+                txt = re.sub(r"<[^>]+>|&#\d+;|&[a-z]+;", " ", cell).strip()
+                figs = [(_adv_val(m.group(1), _ADV_SCALE[m.group(2)]), m.group(0).strip())
+                        for m in _ADV_MONEY.finditer(txt)]
+                cu = _ADV_CELL_UNIT.search(attrs) if j > 0 else None
+                pm = _ADV_PLAIN.match(txt) if cu else None
+                if pm:
+                    figs.append((_adv_val(pm.group(1), _ADV_SCALE.get(cu.group(1), 1.0)), txt))
+                for (v, h), shown in figs:
+                    anywhere.append((v, h))
+                    if j == ac:
+                        printed.append((v, h, shown))
     prose = _prose_only(html)
     out = []
     for m in _ADV_MONEY.finditer(prose):
-        v, mag = float(m.group(1).replace(",", "")), m.group(2)
-        if (v, mag) in anywhere:
+        v, h = _adv_val(m.group(1), _ADV_SCALE[m.group(2)])
+        if any(abs(v - tv) <= h + th + 1e-9 for tv, th in anywhere):
             continue
-        for pv, pmag in printed:
-            if pmag == mag and pv and v != pv and abs(v - pv) / abs(pv) < 0.01:
-                out.append((m.group(0).strip(), "%s%s" % (pv, pmag)))
+        for pv, ph, shown in printed:
+            if pv and abs(v - pv) / abs(pv) < 0.01:
+                out.append((m.group(0).strip(), shown))
     return sorted(set(out))
 
 GUIDANCE_HEAD_LEGACY = ["Guide Metric", "Prior [G]", "New [G]", "Consensus [E]"]
@@ -1583,9 +1807,11 @@ def price_basis(cfg):
         for r in ((cfg.get("valTable") or {}).get("rows") or []):
             if len(r) > 1 and re.search(r"(?i)price|market cap|range", str(r[0])):
                 cells.append((str(r[0]), str(r[1])))
+        _rep = {c.upper() for c in _note_currencies(cfg)}
         for label, cell in cells:
+            ok_ccy = {cur} | (_rep if re.search(r"(?i)market cap", label) else set())
             for sym, allowed in _CUR_SYMBOL.items():
-                if sym in cell and cur not in allowed:
+                if sym in cell and not (ok_ccy & set(allowed)):
                     fails.append("%r prints %r but priceBasis.currency is %s. Print the "
                                  "currency the price series is actually quoted in."
                                  % (label, cell, cur))
@@ -1601,6 +1827,7 @@ CAPITAL_INTENSIVE_ROWS = {
     "cable and satellite", "metals and mining", "steel", "construction materials",
     "transportation equipment", "forestry, paper and wood products",
 }
+INCOME_ROWS = {"REIT", "electric utilities", "gas and water utilities", "telecommunications"}
 _CASHFLOW_ROW = re.compile(r"(?i)capex|capital expenditure|\bfcf\b|free cash flow|\bocf\b|"
                            r"operating cash flow|cash from operations|\bffo\b")
 _PAYOUT_ROW = re.compile(r"(?i)dividend|payout|distribution|buyback|repurchase|shareholder return")
@@ -1620,17 +1847,25 @@ def _canon(s):
     return re.sub(r"[^a-z0-9]+", " ", re.sub(r"\s*\([^)]*\)", "", str(s)).lower()).strip()
 
 
-def relevance_contract(cfg):
+def relevance_contract(cfg, warns=None):
+    """Fails block the build. Pass a list as `warns` to collect the non-blocking findings (a KPI
+    table thinner than 2 company-specific rows because the universe itself has only one)."""
     fails = []
+    if warns is None:
+        warns = []
     res, kpi, everywhere = _row_names(cfg)
+    _no_kpi = no_kpi_universe(cfg)
     if not res:
         fails.append("the Results table has no rows. Section 4 is the graded print and the "
                      "note has nothing to grade; this is an empty pull, not a finished note.")
-    if not kpi:
+    if not kpi and not _no_kpi:
         fails.append("the KPI table has no rows. The standard is a MINIMUM of 2 "
                      "company-specific operating drivers, ranked - see Step 0. An empty "
                      "table means the KPI universe was never resolved, not that this issuer "
-                     "has no KPIs.")
+                     "has no KPIs. If Step 0 genuinely returned no KPI (no top_kpi tags and an "
+                     "empty `kpi_gate.py --rank` universe), record kpiProvenance \"none\", an "
+                     "empty kpiUniverse and the --rank JSON as kpiRank: the note then builds on "
+                     "the financial spine and Section 6 says so.")
     prim = str(cfg.get("primaryKpi") or "").strip()
     if prim and res and kpi:
         pt = set(_canon(prim).split())
@@ -1652,7 +1887,14 @@ def relevance_contract(cfg):
                          "driver must be in BOTH: graded against consensus in Section 4 and "
                          "trended over five quarters in Section 6." % (prim, where))
     specific = [x for x in kpi if x and not _GENERIC_ROW.search(_canon(x))]
-    if kpi and len(specific) < 2:
+    _uni_n = len({re.sub(r"[^a-z0-9]", "", str(x).lower())
+                  for x in (cfg.get("kpiUniverse") or []) if str(x).strip()})
+    if kpi and len(specific) < 2 and _uni_n < 2:
+        warns.append("the KPI table carries %d company-specific row(s) (%s) because the resolved "
+                     "KPI universe has only %d member(s). Built as it stands; the Section 6 "
+                     "caption should say the issuer reports one operating KPI in InSync."
+                     % (len(specific), ", ".join(specific) or "none", _uni_n))
+    elif kpi and len(specific) < 2:
         fails.append("the KPI table carries %d company-specific row(s) (%s). The standard is a "
                      "MINIMUM of 2: a table of revenue, EPS and a margin is the generic spine, "
                      "not this company's operating drivers."
@@ -1664,9 +1906,12 @@ def relevance_contract(cfg):
                          "OCF or FFO line anywhere. An issuer whose tagged KPI "
                          "universe is subsidiary revenue lines only shows why: the spine metrics have to be "
                          "added from the sector rule, not waited for." % row_id)
+    if row_id in INCOME_ROWS:
         if not any(_PAYOUT_ROW.search(x) for x in everywhere):
-            fails.append("sector row %r is an income sector and the note carries no dividend or "
-                         "payout line anywhere. Revenue and EPS alone misdescribe it." % row_id)
+            warns.append("sector row %r is an income sector and the note carries no dividend or "
+                         "payout line. Built as it stands; add one if InSync has it, otherwise say "
+                         "in one line on the page that InSync returned no dividend or payout line."
+                         % row_id)
     import datetime as _dt
     def _d(v):
         for f in ("%b %d, %Y", "%Y-%m-%d", "%d %b %Y"):
@@ -1764,8 +2009,9 @@ def _one_currency_per_note(cfg):
     detail = "; ".join("%s in %s" % (k, " and ".join(v)) for k, v in sorted(seen.items()))
     return ["the note prints fundamentals in more than one currency - %s. An issuer reports in "
             "ONE currency and every fundamental table must use it; only price, market cap and the "
-            "reaction row may carry the listing currency. Convert the odd table or say in the "
-            "caption which basis each uses." % detail]
+            "reaction row may carry the listing currency, and market cap the currency InSync returns "
+            "it in. Print every fundamental table in the reporting currency as InSync returns it "
+            "(never convert), or say in the caption which basis each uses." % detail]
 
 _GUIDANCE_SOURCE_VALUES = ("get_guidance", "release", "transcript", "none", "unavailable")
 
@@ -1979,15 +2225,34 @@ def valnote_provenance_gate(cfg):
     return fails
 
 
+ONE_KPI_MARK = "<!-- kpi-universe:1 -->"
+NO_KPI_MARK = "<!-- kpi-universe:0 -->"
+NO_KPI_DISCLOSURE = ("InSync carries no company-specific operating KPI for this issuer this quarter, "
+                     "so this section reads the financial spine and shows no KPI table.")
+
+def no_kpi_universe(cfg):
+    """True when Step 0 ran and found nothing: kpiProvenance "none" with an empty kpiUniverse.
+    The note builds on the financial spine; Section 6 drops the KPI table and says so."""
+    prov = str(cfg.get("kpiProvenance") or "").strip().lower()
+    return prov == "none" and not [u for u in (cfg.get("kpiUniverse") or []) if str(u).strip()]
+
+def one_kpi_universe(cfg):
+    """True when kpiUniverse has exactly one member and no secondaryKpi is set: there is no second
+    Key KPI to show, so the snapshot has no (Key KPI) row."""
+    uni = {re.sub(r"[^a-z0-9]", "", str(x).lower()) for x in (cfg.get("kpiUniverse") or [])
+           if str(x).strip()}
+    return len(uni) == 1 and not str(cfg.get("secondaryKpi") or "").strip()
+
 def note_contract(cfg):
     fails = list(growth_kind_contract(cfg))
     fails.extend(valnote_provenance_gate(cfg))
     uni = cfg.get("kpiUniverse") or []
     sec = str(cfg.get("secondaryKpi") or "").strip()
-    if not sec:
+    if not sec and not one_kpi_universe(cfg) and not no_kpi_universe(cfg):
         fails.append("no secondaryKpi in the config. Row 2 of the Event Snapshot is the second "
                      "Key KPI and was the last unpinned choice in a fixed grid. Run "
-                     "`python references/kpi_gate.py --pick-secondary` and record what it returns.")
+                     "`python references/kpi_gate.py --pick-secondary` and record what it returns. "
+                     "Only a kpiUniverse of exactly one member has no secondaryKpi.")
     elif uni:
         low = [str(x).strip().lower() for x in uni]
         if sec.lower() not in low and not any(sec.lower() in x or x in sec.lower() for x in low):
@@ -2055,52 +2320,6 @@ def _cell_value(c):
     m = _VAL_NUM.match(_cell_text(c))
     return (float(m.group(1).replace(",", "")), m.group(2)) if m else (None, None)
 
-_FX_DERIVED_MULT = re.compile(
-    r"(?i)\bP\s*/\s*(?:E|S|B|FCF|OCF)\b|\bPEG\b|\bEV\s*/|earnings\s+yield|fcf\s+yield|"
-    r"dividend\s+yield|market\s+cap")
-
-def valuation_fx_basis(cfg):
-    pb = cfg.get("priceBasis") or {}
-    listing = str(pb.get("currency") or "").strip().upper()
-    if not listing:
-        return []
-    reporting = [c for c in _note_currencies(cfg) if c.upper() != listing]
-    if not reporting:
-        return []
-    if str(cfg.get("valFxBasis") or "").strip():
-        return []
-    vt = cfg.get("valTable") or {}
-    head = [str(h).strip() for h in (vt.get("head") or [])]
-    try:
-        ci = next(i for i, h in enumerate(head) if re.search(r"(?i)current", h))
-    except StopIteration:
-        return []
-    hit = []
-    for r in (vt.get("rows") or []):
-        label = str(list(r)[0] if r else "")
-        if not _FX_DERIVED_MULT.search(label):
-            continue
-        if len(r) <= ci:
-            continue
-        cur, ckind = _cell_value(r[ci])
-        if cur is not None and ckind is not None:
-            hit.append(label)
-    if not hit:
-        return []
-    return ["this issuer reports in %s and is priced in %s, and %s put a %s price over a %s "
-            "fundamental: %s. A vendor multiple on a dual-currency issuer is cross-currency unless "
-            "the vendor converted, and nothing in the payload says which. A dual-currency "
-            "issuer can show an NTM P/E computed as a GBP price over a USD EPS, understating the "
-            "multiple, and the 3Y history can carry the same error so the own-average check "
-            "passes. Reconcile it: divide the price you printed by the forward EPS you pulled. If "
-            "that reproduces the vendor's multiple, the vendor did NOT convert - print `n/a` for "
-            "those rows and say so in `valNote`. Either way record what you found in `valFxBasis`. "
-            "This gate cannot do the conversion for you: there is no FX rate in the payload and an "
-            "invented one is a fabricated figure."
-            % (", ".join(sorted(reporting)), listing, "they" if len(hit) > 1 else "it",
-               listing, ", ".join(sorted(reporting)), ", ".join(repr(h) for h in hit))]
-
-
 def valuation_sanity(cfg):
     vt = cfg.get("valTable") or {}
     head = [str(h).strip() for h in (vt.get("head") or [])]
@@ -2117,7 +2336,7 @@ def valuation_sanity(cfg):
     if ai is None and pi is None:
         return []
     fails = []
-    for r in (vt.get("rows") or []):
+    for _ri, r in enumerate(vt.get("rows") or []):
         cur, ckind = _cell_value(r[ci]) if len(r) > ci else (None, None)
         if cur is None or ckind is None:
             continue
@@ -2140,21 +2359,40 @@ def valuation_sanity(cfg):
                 if _a and _p:
                     _rr = _a / _p if _a > _p else _p / _a
                     if _rr > VAL_SANITY_BAND:
-                        fails.append(
+                        fails.append((_ri,
                             "valTable row %r prints an own average of %s against a peer median "
                             "of %s, a %.0fx gap between two references for the SAME metric. One "
                             "of them is wrong: check the get_valuation payload for a unit or "
                             "currency error before printing either."
                             % (_cell_text(r[0]), _cell_text(r[ai]).strip(),
-                               _cell_text(r[pi]).strip(), _rr))
+                               _cell_text(r[pi]).strip(), _rr)))
         ratio = cur / avg if cur > avg else avg / cur
         if ratio > VAL_SANITY_BAND:
-            fails.append("valTable row %r prints %s against a %s of %s, a %.0fx gap. "
+            fails.append((_ri, "valTable row %r prints %s against a %s of %s, a %.0fx gap. "
                          "A multiple does not move that far against its own history: check the "
-                         "get_valuation payload for a unit or currency error, and drop the row "
-                         "with a line in valNote if the feed cannot be reconciled."
-                         % (_cell_text(r[0]), _cell_text(r[ci]), which, rtext.strip(), ratio))
+                         "get_valuation payload for a unit or currency error."
+                         % (_cell_text(r[0]), _cell_text(r[ci]), which, rtext.strip(), ratio)))
     return fails
+
+
+def drop_insane_valuation_rows(cfg):
+    """Missing data never blocks: a valTable row that fails valuation_sanity() is removed, valNote
+    gets one line naming it, and the reasons come back as warnings for the chat summary."""
+    hits = valuation_sanity(cfg)
+    if not hits:
+        return cfg, []
+    vt = cfg.get("valTable") or {}
+    rows = list(vt.get("rows") or [])
+    idx = sorted({i for i, _ in hits})
+    labels = [_cell_text(rows[i][0]).strip() for i in idx if rows[i]]
+    cfg = dict(cfg)
+    cfg["valTable"] = dict(vt, rows=[r for i, r in enumerate(rows) if i not in idx])
+    vn = cfg.get("valNote")
+    vn = list(vn) if isinstance(vn, (list, tuple)) else ([vn] if vn else [])
+    vn.append("%s %s not shown: the current multiple and its reference figure are too far apart "
+              "to reconcile." % (" and ".join(labels), "is" if len(labels) == 1 else "are"))
+    cfg["valNote"] = vn
+    return cfg, [m + " Row dropped; valNote says so." for _, m in hits]
 
 def staleness_contract(cfg):
     ip = cfg.get("identityProbe")
@@ -2198,7 +2436,7 @@ def graded_column_gate(cfg):
         fails.append(
             "the Results table shows a Consensus column and NOT ONE of its %d rows carries a "
             "consensus value, so Section 4 would print three columns of dashes and grade "
-            "nothing. This is the tier-3 case in SKILL.md: set `consensusColumn: false` and "
+            "nothing. This is the case in SKILL.md's \"A wrap needs something to grade against\" paragraph: set `consensusColumn: false` and "
             "write `consensusBasis` naming what you graded against instead (the guidance "
             "midpoint, or a cited preview). If consensus DOES exist, the probe missed it - "
             "margins and segment lines carry it more often than the headline pull suggests."
@@ -2401,6 +2639,22 @@ def kpi_nesting(cfg):
 
 def kpi_gate_check(cfg):
     tk = str(cfg.get("ticker", ""))
+    if no_kpi_universe(cfg):
+        rk = cfg.get("kpiRank") if isinstance(cfg.get("kpiRank"), dict) else None
+        if (rk is None or [u for u in (rk.get("universe") or []) if str(u).strip()]
+                or ("universe" not in rk and "probe" not in rk)):
+            raise SystemExit("KPI GATE FAIL " + tk + ": kpiProvenance is 'none' but kpiRank does not "
+                             "show an empty `kpi_gate.py --rank` result. 'none' is the record that "
+                             "BOTH tiers ran and returned nothing: paste the --rank JSON whole as "
+                             "kpiRank.")
+        if str(cfg.get("primaryKpi") or "").strip() or str(cfg.get("secondaryKpi") or "").strip():
+            raise SystemExit("KPI GATE FAIL " + tk + ": kpiProvenance is 'none' (no KPI universe) "
+                             "but a primaryKpi or secondaryKpi is set. With no universe there is "
+                             "no KPI to name: remove both.")
+        sys.stderr.write("WARN kpi_gate %s: no KPI universe (kpiProvenance 'none'): Step 0 found no "
+                         "company-specific KPI. The note builds on the financial spine; Section 6 "
+                         "shows no KPI table and its caption says so.\n" % tk)
+        return
     if not str(cfg.get("primaryKpi") or "").strip():
         raise SystemExit("KPI GATE FAIL " + tk + ": no primaryKpi in the config. Decision 1 of "
                          "Step 0 IS the Primary KPI: resolve the universe from the MCP, then "
@@ -2411,24 +2665,27 @@ def kpi_gate_check(cfg):
     if not prov:
         raise SystemExit("KPI GATE FAIL " + tk + ": no kpiProvenance in the config. Record which "
                          "tier of the Step 0 ladder actually produced kpiUniverse - "
-                         "mcp_top_kpi, mcp_kpi_tier or mcp_discovery - and disclose any tier "
+                         "mcp_top_kpi or kpi_rank - and disclose any tier "
                          "past the first in kpiCap and sources.")
     if not cfg.get("kpiUniverse"):
-        raise SystemExit("KPI GATE FAIL " + tk + ": no kpiUniverse in config. Run the Step 0 MCP "
-                         "KPI Resolution Ladder (top_kpi -> all KPI tiers -> keyword line-item "
-                         "discovery proven against get_actuals) and record kpiUniverse + "
+        raise SystemExit("KPI GATE FAIL " + tk + ": no kpiUniverse in config. Run Step 0 "
+                         "(top_kpi, else kpi_gate.py --rank) and record kpiUniverse + "
                          "kpiProvenance.")
-    if prov == "mcp_discovery" and not cfg.get("kpiDiscovery"):
-        raise SystemExit("KPI GATE FAIL " + tk + ": kpiProvenance is mcp_discovery but "
-                         "kpiDiscovery (the keyword + proved-ltcode audit trail) is missing.")
-    if prov == "mcp_discovery" and not str(cfg.get("primaryKpiBasis") or "").strip():
-        raise SystemExit(
-            "KPI GATE FAIL " + tk + ": kpiProvenance is mcp_discovery, so the KPI universe "
-            "carries no tags and `--pick-primary` cannot rank it. The Primary KPI at this tier "
-            "is YOUR judgement, so record it: `primaryKpiBasis` must say why this line is the "
-            "driver - normally that the issuer's own results statement leads on it. For one "
-            "issuer, three legitimate orderings of one proved universe gave three different "
-            "Primary KPIs, all at exit 0, because the tie-break was ranking the order you typed.")
+    if prov == "kpi_rank":
+        rk = cfg.get("kpiRank") if isinstance(cfg.get("kpiRank"), dict) else {}
+        if rk.get("basis") not in ("sector-list", "segment-rank") or not rk.get("universe"):
+            raise SystemExit("KPI GATE FAIL " + tk + ": kpiProvenance is kpi_rank but kpiRank is "
+                             "missing or empty. Paste the whole JSON printed by `python "
+                             "references/kpi_gate.py --rank` as kpiRank.")
+        _n = lambda v: re.sub(r"[^a-z0-9]", "", str(v or "").lower())
+        if [_n(u) for u in cfg["kpiUniverse"]] != [_n(u) for u in rk["universe"]]:
+            raise SystemExit("KPI GATE FAIL " + tk + ": at kpi_rank, kpiUniverse must be "
+                             "kpiRank.universe - same names, same order. The script picks the "
+                             "KPIs; never reorder or add to them.")
+        for f in ("primary", "secondary"):
+            if rk.get(f) and _n(cfg.get(f + "Kpi")) != _n(rk[f]):
+                raise SystemExit("KPI GATE FAIL " + tk + ": at kpi_rank, %sKpi must be "
+                                 "kpiRank.%s (%r)." % (f, f, rk[f]))
     try:
         sys.path.insert(0, HERE)
         import kpi_gate
@@ -2625,6 +2882,7 @@ def render(cfg, out_pdf):
         sys.stderr.write("WARN thin_panel %s: row %r has a zero-broker consensus, so it prints "
                          "ungraded (consensus n/a). A KPI row should have been swapped for the "
                          "next-ranked KPI (SKILL.md, kpiSubstitutions).\n" % (_tk, _n))
+    _raw_snap_rows = list((cfg.get("snapshot") or {}).get("rows") or [])
     _snap_rows = normalise_snapshot(cfg)
     if _snap_rows:
         cfg = dict(cfg)
@@ -2676,14 +2934,18 @@ def render(cfg, out_pdf):
     _enforce("GUIDANCE-FRESHNESS GATE", _tk, guidance_freshness_gate(cfg))
     _enforce("GUIDANCE-CONSENSUS GATE", _tk, guidance_consensus_gate(cfg))
     _enforce("TABLE-CONTRACT GATE", _tk, table_contract(cfg), scope="table_contract")
-    _enforce("VALUATION SANITY GATE", _tk, valuation_sanity(cfg), scope="valuation_sanity")
-    _enforce("VALUATION FX GATE", _tk, valuation_fx_basis(cfg), scope="valuation_sanity")
+    cfg, _vsw = drop_insane_valuation_rows(cfg)
+    for _w in _vsw:
+        sys.stderr.write("WARN valuation_sanity " + _tk + ": " + _w + "\n")
     _enforce("TABLE-FIGURES GATE", _tk, table_figures_gate(cfg))
     _enforce("PRICE-BASIS GATE", _tk, price_basis(cfg), scope="price_basis")
     _enforce("NOTE-CONTRACT GATE", _tk, note_contract(cfg), scope="note_contract")
     for _bm in basis_mismatch_advisory(cfg, _tk):
         print(_bm, file=sys.stderr)
-    _enforce("RELEVANCE GATE", _tk, relevance_contract(cfg), scope="relevance")
+    _rw = []
+    _enforce("RELEVANCE GATE", _tk, relevance_contract(cfg, _rw), scope="relevance")
+    for _w in _rw:
+        sys.stderr.write("WARN relevance " + _tk + ": " + _w + "\n")
     _enforce("KPI-NESTING GATE", _tk, kpi_nesting(cfg), scope="kpi_nesting")
     _enforce("CURRENCY GATE", _tk, one_currency_per_table(cfg), scope="one_currency")
     logo_path=os.path.join(HERE,"..","assets",LOGO_FILE)
@@ -2723,7 +2985,7 @@ def render(cfg, out_pdf):
     _l_co = ((_MARK_PT - _BETA * _brand_pt - _ALPHA * _co_pt - _l_brand / 2.0)
              / (_n - 0.5)) + _CO_TRIM
     _mark_up = _l_co / 2.0 - _ALPHA * _co_pt + _MARK_TRIM
-    parts=[]
+    parts=[]; _MT.clear()
     parts.append(
       '<table class="mast"><tr>'
       f'<td class="logo"><img style="width:{_MARK_W}px;height:{_MARK_H}px;'
@@ -2755,12 +3017,19 @@ def render(cfg, out_pdf):
         if isinstance(items,str): bullets(items,"variant")
         parts.append(sub(label)); parts.append(bullets(items))
     parts.append(secH("3","Event Snapshot"))
+    if one_kpi_universe(cfg):
+        parts.append(ONE_KPI_MARK)
+    if no_kpi_universe(cfg):
+        parts.append(NO_KPI_MARK)
     _sn=cfg["snapshot"]
     _resmap={r["name"]: r for _s in cfg.get("results",[]) for r in _s.get("rows",[])}
     if isinstance(_sn,dict) and _sn.get("head"):
-        parts.append(eventSnapshot(_sn, _resmap, cfg))
+        def _snap_build():
+            _rows = normalise_snapshot(dict(cfg, snapshot=dict(_sn, rows=_raw_snap_rows)))
+            return eventSnapshot(dict(_sn, rows=_rows), _resmap, cfg)
+        parts.append(_money_table(_snap_build))
     else:
-        parts.append(tbl(["Metric","Value"],_sn,[4200,5640]))
+        parts.append(_money_table(lambda: tbl(["Metric","Value"],_sn,[4200,5640])))
     parts.append(cap(cfg.get("snapshotCap")))
     parts.append(secH("4","Results versus Expectations"))
     _cad = _cadence(cfg.get("quarter"))
@@ -2775,8 +3044,9 @@ def render(cfg, out_pdf):
         sys.stderr.write("WARN results table: this is an ANNUAL filer, so the prior period IS "
                          "the year-ago period and the sequential column repeats Y/Y under a "
                          "second heading. Leave `pq` null on an annual filer.\n")
-    parts.append(resultsTable(cfg["results"], _polarity_set(cfg), _seq_head(cfg.get("quarter")),
-                              cfg=cfg, ltcodes=_probe_ltcodes(cfg)))
+    parts.append(_money_table(lambda: resultsTable(cfg["results"], _polarity_set(cfg),
+                                                   _seq_head(cfg.get("quarter")),
+                                                   cfg=cfg, ltcodes=_probe_ltcodes(cfg))))
     parts.append(cap(_results_cap(cfg)))
     parts.append(takeaway(cfg["takeaway"]))
     parts.append(secH("5","What Drove the Quarter"))
@@ -2785,39 +3055,41 @@ def render(cfg, out_pdf):
     for label,items in cfg["kpiHier"]:
         if isinstance(items,str): bullets(items,"kpiHier")
         parts.append(sub(label)); parts.append(bullets(items))
-    _kt=cfg["kpiTable"]
-    if _kt.get("quarters") and _kt.get("rows") and isinstance(_kt["rows"][0],dict):
-        parts.append(kpiHistoryTable(_kt, _polarity_set(cfg), _polarity_noinv(cfg),
-                                     shared_results_dp(cfg)))
+    _kt=cfg.get("kpiTable") or {}
+    if no_kpi_universe(cfg) and not _kt.get("rows"):
+        parts.append(NO_KPI_MARK)
+    elif _kt.get("quarters") and _kt.get("rows") and isinstance(_kt["rows"][0],dict):
+        parts.append(_money_table(lambda: kpiHistoryTable(_kt, _polarity_set(cfg), _polarity_noinv(cfg),
+                                                          shared_results_dp(cfg))))
     else:
-        parts.append(tbl(_kt["head"],_kt["rows"],_kt["w"]))
+        parts.append(_money_table(lambda: tbl(_kt["head"],_kt["rows"],_kt["w"])))
     parts.append(cap(_kpi_cap(cfg)))
     parts.append(secH("7","Guidance and Estimate Revisions"))
     parts.append(sub(cfg["guidanceTone"]))
     parts.append(bullets(cfg["guidance"]))
     if not cfg.get("guidanceTable") and cfg.get("forwardTable"):
         parts.append('<div class="keep">' + sub("Forward Expectations")
-                     + tbl(cfg["forwardTable"]["head"], cfg["forwardTable"]["rows"],
-                           cfg["forwardTable"].get("w"))
+                     + _money_table(lambda: tbl(cfg["forwardTable"]["head"], cfg["forwardTable"]["rows"],
+                                                cfg["forwardTable"].get("w")))
                      + cap(cfg.get("forwardTableCap")) + '</div>')
     if cfg.get("guidanceTable"):
         _gcap = GUIDANCE_BASIS.get(str(cfg.get("guidanceBasis") or "").strip(), "")
         if cfg.get("guidanceTableCap"):
             _gcap = (_gcap + " " if _gcap else "") + cfg["guidanceTableCap"]
         parts.append('<div class="keep">' + sub("Guidance")
-                     + tbl(cfg["guidanceTable"]["head"], cfg["guidanceTable"]["rows"],
-                           cfg["guidanceTable"]["w"])
+                     + _money_table(lambda: tbl(cfg["guidanceTable"]["head"], cfg["guidanceTable"]["rows"],
+                                                cfg["guidanceTable"]["w"]))
                      + cap(_gcap) + '</div>')
     if cfg.get("revisions"):
         w=cfg.get("revisionsWindow"); parts.append(sub("Estimate Revisions"+(" ("+w+")" if w else "")))
-        parts.append(revisionsTable(cfg["revisions"], cfg))
+        parts.append(_money_table(lambda: revisionsTable(cfg["revisions"], cfg)))
         parts.append(cap(cfg.get("revisionsCap")))
     parts.append('<div class="keep">'+secH("8","Management Commentary")+bullets(cfg["mgmt"])+'</div>')
     parts.append(secH("9","Key Monitoring Variables"))
     parts.append(monitorBullets(cfg["monitor"]))
     parts.append(secH("10","Valuation Context"))
     parts.append(bullets(cfg["valNote"]))
-    parts.append(tbl(cfg["valTable"]["head"],cfg["valTable"]["rows"],cfg["valTable"]["w"]))
+    parts.append(_money_table(lambda: tbl(cfg["valTable"]["head"],_val_rows_with_si(cfg),cfg["valTable"]["w"])))
     parts.append(f'<div class="src">{esc(cfg["sources"])}{"" if "investment advice" in str(cfg["sources"]).lower() else " For informational purposes only. Not investment advice."}</div>')
 
     css=CSS.replace("__FIRM__",esc(FIRM_NAME)).replace("__FOOT__",esc(cfg["ticker"]+" "+cfg["quarter"]
@@ -2829,7 +3101,7 @@ def render(cfg, out_pdf):
         raise SystemExit("PALETTE GATE FAIL: unresolved stylesheet token(s) %s - every colour "
                          "in CSS must map to a key of PALETTE" % sorted(set(_left)))
     html=("<!DOCTYPE html><html><head><meta charset='utf-8'><style>"+css+
-          "</style></head><body>"+"".join(parts)+"</body></html>")
+          "</style></head><body>"+_resolve_money_tables("".join(parts))+"</body></html>")
     html_path=out_pdf.rsplit(".",1)[0]+".html"
     open(html_path,"w",encoding="utf-8").write(html)
     validation_check(html, str(cfg.get("ticker","")))
@@ -2861,6 +3133,125 @@ def render(cfg, out_pdf):
                          "against the table before shipping: a computed delta stated in prose "
                          "must equal the computed delta in the table.\n" % (_p, _t))
     return html_path
+
+_SI_LABEL = "Short interest"
+_SI_US = {"US", "USA", "U.S.", "UNITED STATES", "UNITED STATES OF AMERICA"}
+
+def _si_rows(reply, ticker=None):
+    if isinstance(reply, str):
+        try:
+            reply = json.loads(reply)
+        except ValueError:
+            return []
+    found = []
+    def _has_date(d):
+        return any(str(k).lower() == "settlement_date" for k in d)
+    def _walk(o, depth):
+        if depth > 8 or found:
+            return
+        if isinstance(o, list):
+            rows = [r for r in o if isinstance(r, dict) and _has_date(r)]
+            if rows:
+                found.extend(rows)
+                return
+            for x in o:
+                _walk(x, depth + 1)
+        elif isinstance(o, dict):
+            if _has_date(o):
+                found.append(o)
+                return
+            for v in o.values():
+                _walk(v, depth + 1)
+    _walk(reply, 0)
+    rows = [{str(k).lower(): v for k, v in r.items()} for r in found]
+    ids = {str(r.get("identifier")).strip().upper() for r in rows if r.get("identifier") is not None}
+    if len(ids) > 1 and ticker and str(ticker).strip().upper() in ids:
+        rows = [r for r in rows if str(r.get("identifier")).strip().upper() == str(ticker).strip().upper()]
+    return rows
+
+def _si_num(v):
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = str(v).strip().replace(",", "").replace("%", "").replace("\u2212", "-")
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+def _si_date(v):
+    import datetime as _dt
+    m = re.match(r"\s*(\d{4})-(\d{2})-(\d{2})", str(v or ""))
+    if not m:
+        return None
+    try:
+        return _dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+def _si_region_us(cfg):
+    """True / False from the region the company lookup returned (identityProbe.region, or
+    .country); None when the config predates the field."""
+    ip = cfg.get("identityProbe") or {}
+    reg = ip.get("region") or ip.get("country") if isinstance(ip, dict) else None
+    if not isinstance(reg, str) or not reg.strip():
+        return None
+    return reg.strip().upper() in _SI_US
+
+def short_interest_cells(cfg):
+    """(current, basis) for the Section 10 row. Values as InSync returns them, never recomputed."""
+    us = _si_region_us(cfg)
+    na = ("n/a (US listings only)" if us is False else "n/a", "")
+    try:
+        rows = [r for r in _si_rows(cfg.get("shortInterest"), cfg.get("ticker"))
+                if _si_date(r.get("settlement_date"))]
+        if not rows:
+            return na
+        r = sorted(rows, key=lambda x: _si_date(x.get("settlement_date")), reverse=True)[0]
+        dtc = _si_num(r.get("days_to_cover"))
+        pof = _si_num(r.get("pct_shares_outstanding"))
+        parts = []
+        if dtc is not None:
+            parts.append("%s days" % house_fmt(dtc, 1))
+        if pof is not None and us is not False:
+            parts.append("%s%% of float" % house_fmt(pof, 2))
+        if not parts:
+            return na
+        d = _si_date(r.get("settlement_date"))
+        basis = "as of %s %d, %d" % (d.strftime("%b"), d.day, d.year)
+        chg = _si_num(r.get("change_pct"))
+        if chg is not None:
+            s = house_fmt(chg, 1)
+            if not s.startswith("\u2212") and float(s.replace(",", "")) != 0:
+                s = "+" + s
+            basis += ", %s%% versus prior report" % s
+        return " / ".join(parts), basis
+    except Exception:
+        return na
+
+def short_interest_row(cfg, head):
+    """The row in the shape of the valTable head: Current gets the main form, an empty
+    comparison column means the comparison is meaningless (as for Price), Basis gets the date
+    and the change versus the prior report (folded into Current when there is no Basis column)."""
+    cur, basis = short_interest_cells(cfg)
+    n = max(2, len(head or ()))
+    row = [_SI_LABEL, cur] + [""] * (n - 2)
+    bi = next((i for i, h in enumerate(head or ()) if i > 1 and str(h).strip().lower() == "basis"), None)
+    if basis:
+        if bi is not None:
+            row[bi] = basis
+        else:
+            row[1] = "%s (%s)" % (cur, basis)
+    return row
+
+def _val_rows_with_si(cfg):
+    vt = cfg["valTable"]
+    rows = [r for r in (vt.get("rows") or [])
+            if not (isinstance(r, (list, tuple)) and r and str(_cell_text(r[0])).strip().lower()
+                    == _SI_LABEL.lower())]
+    return rows + [short_interest_row(cfg, vt.get("head"))]
+
 
 def _pdf_pages(path):
     try:

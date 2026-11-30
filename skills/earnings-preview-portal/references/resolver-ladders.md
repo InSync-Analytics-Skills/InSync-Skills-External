@@ -90,7 +90,10 @@ period-skew and all-negative tests have read the true values, so none of the thr
 
 `pctW` (a percent is demoted) → `guidedW` (a KPI the company GUIDES leads — management and the
 Street focus on the line management commits to) → `bandCmp` (order of magnitude of `size`, only
-BETWEEN rows sharing a `fmt`) → `kindW` (name) → `tagW` → `geoW` → exact `size` → ltcode.
+BETWEEN rows sharing a `fmt`) → `kindW` (name) → `tagW` → exact `size` → ltcode. This order is
+for TAGGED rows only. With no `top_kpi` tag the shared `kpi_rank.py` rule orders the KPIs
+(sector list, else revenue lines largest first, then segment profit, then drivers); the resolver
+takes its top 5, skipping only a multiple, and records the basis as `kpi_source`.
 
 **`size` must be scale-normalised.** On a trillions-denominated issuer, reading the mantissa
 alone makes the SMALLER line rank higher (`250.0B` → 250.0 above `120.0T` → 120.0), and a tiny

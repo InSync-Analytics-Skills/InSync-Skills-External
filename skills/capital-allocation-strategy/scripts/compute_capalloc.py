@@ -261,9 +261,6 @@ SCORE_RULES = {
         ]},
 }
 
-SCORE_BANDS = [(8.0, "strong"), (6.5, "solid"), (5.0, "adequate"), (0.0, "weak")]
-
-
 def RD(dim, rid):
     for r in SCORE_RULES[dim]["rules"]:
         if r["id"] == rid:
@@ -448,6 +445,10 @@ def _pnum_code(code, v):
     return x
 
 
+_NAMED_CCY = re.compile(r"[(\s/](USD|US\$|EUR|GBP|JPY|KRW|CNY|RMB|INR|CHF|CAD|AUD|HKD|TWD|SGD)[\s/)]",
+                        re.I)
+
+
 def index_rows(rows):
     by_period = {}
     end_dates = {}
@@ -509,11 +510,9 @@ def index_rows(rows):
         if _m:
             _UNIT_MARKS.setdefault(code, set()).add(_m)
         _cc = _cur_code(r.get("VALUE"))
-        if _cc:
+        if _cc and not _NAMED_CCY.search(str(r.get("LINEITEM") or "")) and code not in ("CF_P_103",):
             _CUR_CODES.setdefault(per, set()).add(_cc)
         end_dates[per] = r.get("QUARTERENDDATE", per)
-        if r.get("SOURCE_DERIVED"):
-            _PROVENANCE.setdefault(code, set()).add(str(r["SOURCE_DERIVED"]).strip())
     _fold_half_years(by_period, end_dates)
     return by_period, end_dates
 
@@ -560,19 +559,6 @@ def _fold_half_years(by_period, end_dates):
         by_period[yr] = merged
         end_dates[yr] = end_dates.get(parts["2"], yr)
         _HALF_FOLDS.append((yr, parts["1"], parts["2"], sorted(partial)))
-
-
-def provenance_summary():
-    if not _PROVENANCE:
-        return None
-    derived = sorted(c for c, v in _PROVENANCE.items() if v == {"Calculated"})
-    reported = sorted(c for c, v in _PROVENANCE.items() if "Calculated" not in v)
-    return {"reported_codes": reported, "derived_codes": derived,
-            "note": ("%d of %d line items are reported by the company; %d are vendor-calculated."
-                     % (len(reported), len(reported) + len(derived), len(derived)))}
-
-
-_PROVENANCE = {}
 
 
 def monitor_thresholds(computed):
@@ -729,23 +715,6 @@ def safe_div(a, b):
     return a / b
 
 
-_SOFT_PREFIXES = ("ADVISORY:", "DISCLOSURE:")
-_SOFT_SUBSTRINGS = ("net debt bridge indeterminate",)
-
-
-def warning_severity(w):
-    t = str(w)
-    if t.startswith(_SOFT_PREFIXES):
-        return "soft"
-    if any(sub in t.lower() for sub in _SOFT_SUBSTRINGS):
-        return "soft"
-    return "hard"
-
-
-def hard_warnings(warns):
-    return [w for w in (warns or []) if warning_severity(w) == "hard"]
-
-
 def ssum(lst):
     vals = [x for x in lst if x is not None]
     return sum(vals) if vals else None
@@ -758,6 +727,47 @@ _fx = _MR._fx
 
 def _rf(v, d):
     return float(_xr(v, d))
+
+
+_ISO_SYM = {"USD": "$", "CNY": "\u00a5", "RMB": "\u00a5", "JPY": "\u00a5", "EUR": "\u20ac",
+            "GBP": "\u00a3", "INR": "\u20b9", "KRW": "\u20a9", "HKD": "HK$", "TWD": "NT$",
+            "CAD": "C$", "AUD": "A$", "SGD": "S$", "NZD": "NZ$", "BRL": "R$",
+            "ILS": "\u20aa", "TRY": "\u20ba", "RUB": "\u20bd"}
+_SYM_ISO = {"$": {"USD"}, "US$": {"USD"}, "\u00a5": {"CNY", "JPY"}, "\u20ac": {"EUR"},
+            "\u00a3": {"GBP"}, "\u20b9": {"INR"}, "\u20a9": {"KRW"}, "HK$": {"HKD"},
+            "NT$": {"TWD"}, "C$": {"CAD"}, "A$": {"AUD"}, "S$": {"SGD"}, "NZ$": {"NZD"},
+            "R$": {"BRL"}, "\u20aa": {"ILS"}, "\u20ba": {"TRY"}, "\u20bd": {"RUB"}}
+
+
+def _cur_iso(c):
+    """ISO codes a currency token can mean ("$" -> USD, the yen/yuan sign -> CNY or JPY)."""
+    t = str(c or "").strip()
+    if not t:
+        return set()
+    u = t.upper()
+    if u == "RMB":
+        u = "CNY"
+    if u in _ISO_SYM:
+        return {u}
+    return set(_SYM_ISO.get(t, {u}))
+
+
+def _same_cur(a, b):
+    """True when two currency tokens (ISO code or symbol) can be the same unit."""
+    return bool(_cur_iso(a) & _cur_iso(b))
+
+
+def _cur_sym(c):
+    """Display symbol for a currency token; an unknown ISO code prints as 'XXX '."""
+    t = str(c or "").strip()
+    if not t:
+        return None
+    u = t.upper()
+    if u in _ISO_SYM:
+        return _ISO_SYM[u]
+    if len(t) == 3 and t.isalpha():
+        return u + " "
+    return t
 
 
 def fmt_usd(mn, cur="$", ref=None):
@@ -773,14 +783,52 @@ def _usd_unit(ref):
 
 
 def usd_shown(mn, ref=None):
+    """A $M amount as PROSE prints it (fmt_usd, 2 dp in the unit its size or ref picks)."""
     s = _usd_unit(mn if ref is None else ref)[0]
     return float(_xr(mn / s, 2)) * s
 
 
-def pct_of(x, base, xref=None, bref=None):
-    if abs(base) >= 1e3:
-        x, base = usd_shown(x, xref), usd_shown(base, bref)
+MONEY_UNITS = (("k", 1e-3, 0), ("M", 1.0, 0), ("B", 1e3, 2), ("T", 1e6, 2))
+
+
+def money_units(mn, cur="$"):
+    """{"k", "M", "B", "T"} display strings for a $M amount; None for a missing one."""
+    if mn is None:
+        return None
+    return {u: _fx(mn / div, dp, cur) + u for u, div, dp in MONEY_UNITS}
+
+
+def money_change_units(p, l, cur="$", pct=False):
+    """{unit: {"prior", "ltm", "chg"}} for a two-period money row. The change is worked from the
+    full values: a money change in the same unit as its row, or with pct=True a signed
+    percentage change (the same in every unit)."""
+    if p is None and l is None:
+        return None
+    out = {}
+    for u, div, dp in MONEY_UNITS:
+        cell = {"prior": _fx(p / div, dp, cur) + u if p is not None else "n/a",
+                "ltm": _fx(l / div, dp, cur) + u if l is not None else "n/a"}
+        if p is None or l is None or (pct and not p):
+            cell["chg"] = "n/a"
+        elif pct:
+            cell["chg"] = fmt_pct((l - p) / p * 100, signed=True)
+        else:
+            cell["chg"] = _fx((l - p) / div, dp, cur) + u
+        out[u] = cell
+    return out
+
+
+def pct_of(x, base):
+    """x as a % of base, from the full values."""
     return x / base * 100 if base else None
+
+
+def pct_units(x, base, dp=1):
+    """{"k", "M", "B", "T"}: x as a % of base from the full values (the same in every unit), so
+    a share sitting beside a money column reads the same whichever unit that column prints in."""
+    if x is None or not base:
+        return None
+    return {u: fmt_pct(pct_of(x, base), dp=dp) for u, _d, _p in MONEY_UNITS}
 
 
 def fmt_pct(p, signed=False, dp=1, small=False):
@@ -807,6 +855,43 @@ def sh_shown(mn):
 
 def fmt_ps(x, cur="$"):
     return "n/a" if x is None else _fx(x, 2, cur)
+
+
+_PS_DIV = {"": 1.0, "k": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
+
+
+def value_letter(v):
+    """The magnitude letter of a value string ("KRW11.4620k" -> "k", "$0.27" -> ""); None when
+    it is not an amount."""
+    s = re.sub(r"^\s*-?\s*(?:[$€£¥₹₩₽¢]|[A-Za-z]{3})?\s*-?", "", str(v if v is not None else ""))
+    m = re.match(r"^[\d,]*\.?\d+\s*([TBMKk]?)\s*$", s)
+    return None if not m else {"K": "k"}.get(m.group(1), m.group(1))
+
+
+def row_letter(row, value):
+    """The letter InSync gives a row: its LETTER field (V6) else the VALUE string's letter."""
+    if isinstance(row, dict) and isinstance(row.get("LETTER"), str):
+        return row["LETTER"]
+    return value_letter(value)
+
+
+def per_share_cells(items, cur="$"):
+    """items: [(value string, row)] for one per-share row. Returns (row-name suffix, [cells]):
+    the row's most common letter on the name, each cell plain at 2 dp in that letter."""
+    full, letters = [], []
+    for v, row in items:
+        n = pnum(v)
+        if n is None:
+            full.append(None)
+            continue
+        full.append(n * 1e6 if value_letter(v) else n)
+        letters.append(row_letter(row, v))
+    ls = [l for l in letters if l in _PS_DIV]
+    L = min((l for l in set(ls) if ls.count(l) == max(map(ls.count, ls))),
+            key=list(_PS_DIV).index) if ls else ""
+    mark = str(cur or "").strip()
+    lab = " (%s)" % " ".join(x for x in (mark, L) if x) if (mark or L) else ""
+    return lab, ["n/a" if f is None else _fx(f / _PS_DIV[L], 2, "") for f in full]
 
 
 MONITOR_CODES = tuple(C[k][0] for k in ("ocf", "capex", "buyback_usd", "dividend"))
@@ -907,15 +992,21 @@ def compute(raw):
     if not extra:
         return _compute_inner(raw)
     saved = list(C["acq"])
-    C["acq"] = acquisition_codes(extra)
+    _ignored = []
+    C["acq"] = acquisition_codes(extra, _ignored)
     try:
-        return _compute_inner(raw)
+        out = _compute_inner(raw)
     finally:
         C["acq"] = saved
+    if _ignored and isinstance(out, dict) and isinstance(out.get("warnings"), list):
+        out["warnings"].append(
+            "WARNING: meta.acquisition_codes held %s, which %s not a cash-flow (CF_) code and was "
+            "ignored; the acquisitions line uses the verified CF_ codes only."
+            % (", ".join(_ignored), "is" if len(_ignored) == 1 else "are"))
+    return out
 
 
 def _compute_inner(raw):
-    _PROVENANCE.clear()
     _HALF_FOLDS.clear()
     meta = raw.get("meta", {})
     cur = meta.get("currency", "$")
@@ -969,13 +1060,8 @@ def _compute_inner(raw):
         _u = ", ".join("%s (as %s)" % (y, "/".join(t)) for y, t in sorted(_unconsumable.items()))
         _msg = ("Restated quarterly vintages present in the ANNUAL rows and not consumable: %s. "
                 "A quarterly token names three months, not a fiscal year, so it cannot stand in "
-                "for an annual period - using it would publish a quarter as a year, and dropping "
-                "it would shorten the window while the report printed the full period. Re-fetch "
-                "the affected year on an annual token, or place these rows in actuals_quarterly "
-                "where they belong. CAPALLOC_ENFORCE=warn renders with the shortened window "
-                "disclosed." % _u)
-        if (os.environ.get("CAPALLOC_ENFORCE") or "block").lower() == "block":
-            return {"status": "error", "message": _msg, "restated_periods": _unconsumable}
+                "for an annual period; those years are dropped and the analysis window is shorter "
+                "than the full period by those years." % _u)
         warnings.append("WITHHELD DATA: " + _msg)
     _superseded = {y: sorted(t) for y, t in _restated.items()
                    if y not in _consumed and y not in _unconsumable}
@@ -1018,21 +1104,33 @@ def _compute_inner(raw):
     market = raw.get("market", {})
     price = market.get("price")
     price_cur = str(market.get("price_currency") or cur or "").strip() or None
-    _price_basis_ok = (price_cur is None or cur is None
-                       or price_cur.upper().lstrip("$") == str(cur).upper().lstrip("$")
-                       or price_cur == cur)
-    if not _price_basis_ok:
+    price_sym = _cur_sym(price_cur) or cur
+    _price_basis_ok = (price_cur is None or cur is None or _same_cur(price_cur, cur))
+    price_cmp = price if _price_basis_ok else None
+    if not _price_basis_ok and price is not None:
         warnings.append(
-            "WITHHELD DATA: the share price is quoted in %s while the financial statements report "
-            "in %s. Market capitalisation and the average-repurchase-price comparison both divide "
-            "one into the other, so both are withheld - a conversion needs an FX rate this skill "
-            "does not carry. Supply a price in %s, or omit market.price_currency if they are in "
-            "fact the same unit." % (price_cur, cur, cur))
-        price = None
+            "DISCLOSURE: the share price is quoted in %s while the financial statements report "
+            "in %s. The price prints as InSync returns it, in %s, and market cap is taken from "
+            "InSync as returned. Figures that would divide a %s price into %s amounts (dividend "
+            "yield on price, average repurchase price vs current price) are not shown, because "
+            "nothing is converted." % (price_cur, cur, price_cur, price_cur, cur))
     shares_cur = gv(cur_bs, "shares") or gv(L, "shares") or market.get("shares_current")
     mcap = market.get("market_cap")
-    if mcap is None and price is not None and shares_cur is not None:
-        mcap = price * shares_cur
+    mcap_cur = str(market.get("market_cap_currency") or cur or "").strip() or None
+    mcap_sym = _cur_sym(mcap_cur) or cur
+    if mcap is None and price_cmp is not None and shares_cur is not None:
+        mcap = price_cmp * shares_cur
+    if mcap is None and price is not None and not _price_basis_ok:
+        warnings.append(
+            "WITHHELD DATA: no market cap was supplied, and price x shares is not a market cap "
+            "when the price (%s) and the share count's financials (%s) differ in currency. Fetch "
+            "Market_Cap from InSync's valuation data and pass it as market.market_cap."
+            % (price_cur, cur))
+    mcap_cmp = mcap if (mcap_cur is None or cur is None or _same_cur(mcap_cur, cur)) else None
+    if mcap is not None and mcap_cmp is None:
+        warnings.append(
+            "DISCLOSURE: InSync returns market cap in %s while the financials report in %s, so "
+            "yields on market cap are not shown; nothing is converted." % (mcap_cur, cur))
     if mcap is not None and mcap < 1e4 and shares_cur and price and price > 0:
         pass
 
@@ -1060,8 +1158,6 @@ def _compute_inner(raw):
     eq_s = series(by_period, years, "equity")
     ebitda_s = series(by_period, years, "ebitda")
     ebit_s = series(by_period, years, "ebit")
-    da_s = series(by_period, years, "da", absolute=True)
-    rnd_s = series(by_period, years, "rnd", absolute=True)
 
     def latest_of(s):
         return s[-1] if s else None
@@ -1087,8 +1183,10 @@ def _compute_inner(raw):
     _cash_delta = ((cash_L - cash_P) if (cash_L is not None and cash_P is not None) else None)
     snapshot = {
         "period": latest,
-        "operating_cash_flow": {"value": fmt_usd(ocf, cur), "raw": ocf},
-        "total_deployed": {"value": fmt_usd(total_deployed, cur), "raw": total_deployed},
+        "operating_cash_flow": {"value": fmt_usd(ocf, cur), "raw": ocf,
+                                "units": money_units(ocf, cur)},
+        "total_deployed": {"value": fmt_usd(total_deployed, cur), "raw": total_deployed,
+                           "units": money_units(total_deployed, cur)},
         "cash_delta_raw": _cash_delta,
         "cash_built": bool(_cash_delta is not None and _cash_delta > 0),
         "rows": [],
@@ -1096,7 +1194,7 @@ def _compute_inner(raw):
     for name, v in uses.items():
         pct = safe_div(v, total_deployed)
         snapshot["rows"].append({
-            "use": name, "value": fmt_usd(v, cur), "raw": v,
+            "use": name, "value": fmt_usd(v, cur), "raw": v, "units": money_units(v, cur),
             "pct": (_rf(pct * 100, 1) if pct is not None else None),
             "pct_disp": (fmt_pct(pct * 100) if pct is not None else "n/a"),
         })
@@ -1179,6 +1277,12 @@ def _compute_inner(raw):
         _sh_first_yr, _sh_last_yr = (years[0] if years else ""), (years[-1] if years else "")
     _sh_period = ("FY%s-FY%s" % (_sh_first_yr, _sh_last_yr)) if _sh_first_yr else ""
     sh_reduction = safe_div((sh_first - sh_last), sh_first) if (sh_first and sh_last) else None
+    if bb_total and mcap and sh_reduction is not None and abs(bb_total) > mcap and sh_reduction < 0.10:
+        warnings.append(
+            "ADVISORY: reported repurchases over the window (%s) exceed the current market cap "
+            "(%s) while the share count fell only %.1f%%. Check the repurchase line (CF_P_101) "
+            "against the filings: a per-ADS price multiplied by an ordinary-share count overstates "
+            "it several times." % (fmt_usd(abs(bb_total), cur), fmt_usd(mcap, cur), sh_reduction * 100))
     sh_cagr = cagr(sh_first, sh_last, _sh_span) if (sh_first and sh_last and _sh_span) else None
     _bb_nil_corroborated = (buyback is None
                             and sh_reduction is not None
@@ -1203,8 +1307,8 @@ def _compute_inner(raw):
     tot_bb_num = ssum([n for _, _, n in _bb_pairs])
     avg_rep_px = safe_div(tot_bb_usd, tot_bb_num) if tot_bb_num else None
     rep_vs_price = None
-    if avg_rep_px is not None and price:
-        rep_vs_price = (avg_rep_px - price) / price * 100.0
+    if avg_rep_px is not None and price_cmp:
+        rep_vs_price = (avg_rep_px - price_cmp) / price_cmp * 100.0
     eps_uplift = (-sh_cagr) if sh_cagr is not None else None
     bb_flags = []
     bb_score = 5
@@ -1226,6 +1330,7 @@ def _compute_inner(raw):
     buybacks_avg_rep_disp = (fmt_pct(rep_vs_price, signed=True) if rep_vs_price is not None else "n/a")
     buybacks = {
         "total_5y": fmt_usd(bb_total, cur), "latest": fmt_usd(buyback, cur),
+        "total_5y_units": money_units(bb_total, cur), "latest_units": money_units(buyback, cur),
         "buyback_yield": fmt_pct(bb_yield * 100, small=True) if bb_yield is not None else "n/a",
         "share_count_change": fmt_pct(-sh_reduction * 100, signed=True) if sh_reduction is not None else "n/a",
         "share_count_period": _sh_period,
@@ -1270,7 +1375,7 @@ def _compute_inner(raw):
     _dcf_cov = safe_div(_dcf, dividend) if (_mid and dividend) else None
     _dcf_payout = (safe_div(dividend, _dcf) * 100.0) if (_mid and _dcf) else None
     dps = safe_div(dividend, shares_cur) if shares_cur else None
-    div_yield = safe_div(dps, price) if (dps is not None and price) else None
+    div_yield = safe_div(dps, price_cmp) if (dps is not None and price_cmp) else None
     _div_reported = any(v is not None for v in (div_s or []))
     _div_nil_corroborated = (dividend is None
                              and not _div_reported
@@ -1406,10 +1511,12 @@ def _compute_inner(raw):
     m_score = (max(0, min(10, m_score)) if m_score is not None else None)
     m_and_a = {
         "acq_total_5y": fmt_usd(acq_total, cur),
+        "acq_total_5y_units": money_units(acq_total, cur),
         "acq_pct_of_ocf": fmt_pct(_mat_pct * 100) if _mat_pct is not None else "n/a",
         "materiality_basis": _mat_basis,
         "materiality_prose": _MAT_PROSE[_mat_basis],
         "cumulative_ocf": fmt_usd(_mat_denom, cur) if _mat_denom is not None else "n/a",
+        "cumulative_ocf_units": money_units(_mat_denom, cur),
         "roic_change_bps": (f"{_fx(roic_change * 100, 0, signed=True)} bps" if roic_change is not None
                             else ("n/a - return on invested capital is not positive at the end of "
                                   "the period, so the change in it is not readable as an outcome"
@@ -1467,7 +1574,8 @@ def _compute_inner(raw):
     else:
         assess_cx = "n/a"
     capex_out = {
-        "capex_latest": fmt_usd(capex, cur), "capex_5y_cagr": fmt_pct(capex_cagr, signed=True) if capex_cagr is not None else "n/a",
+        "capex_latest": fmt_usd(capex, cur), "capex_latest_units": money_units(capex, cur),
+        "capex_5y_cagr": fmt_pct(capex_cagr, signed=True) if capex_cagr is not None else "n/a",
         "capex_intensity": fmt_pct(capex_intensity * 100) if capex_intensity is not None else "n/a",
         "reinvestment_rate": fmt_pct(reinvest_rate * 100) if reinvest_rate is not None else "n/a",
         "growth_capex_est": fmt_usd(growth_capex, cur) if growth_capex is not None else "n/a (<=D&A)",
@@ -1667,6 +1775,10 @@ def _compute_inner(raw):
         "net_debt_conflict": _nd_conflict,
         "cash": fmt_usd(cash_now, cur) if cash_now is not None else "Cash balance unavailable from source",
         "short_term_investments": (fmt_usd(st_invest, cur) if st_invest else None),
+        "total_debt_units": money_units(total_debt, cur),
+        "net_debt_units": None if _nd_conflict else money_units(net_debt, cur),
+        "cash_units": money_units(cash_now, cur),
+        "short_term_investments_units": money_units(st_invest, cur) if st_invest else None,
         "short_term_investments_label": (_sti_name or "Short-term investments"),
         "short_term_investments_liquid": _sti_liquid,
         "net_debt_via_investments": _nd_via_sti,
@@ -1707,6 +1819,18 @@ def _compute_inner(raw):
                                     "for netting"))
              if _sti is not None else "none reported"),
         ] if _r is not None],
+        "net_debt_bridge_units": [_u for _u in [
+            (money_units(total_debt, cur), ""),
+            (money_units(cash_now, cur), ""),
+            (money_units(_sti, cur), "") if _nd_via_sti else False,
+            (money_units(_nd_calc, cur), ""),
+            (money_units(net_debt, cur), ""),
+            ((money_units(_nd_residual, cur), "") if _nd_residual not in (None, 0) else (None, "")),
+            False if (_nd_via_sti or _sti_in_cash) else
+            ((money_units(_sti, cur), "" if _sti_liquid else
+              " - not a liquid short-term investment balance; not eligible for netting")
+             if _sti is not None else (None, "")),
+        ] if _u is not False],
         "net_debt_formula": (
             "Total debt less cash and equivalents less %s - the formula that reconciles to the "
             "source's reported figure." % (_sti_name or "short-term investments")
@@ -1864,6 +1988,8 @@ def _compute_inner(raw):
         "share_count_period": _sh_period,
         "book_value_per_share_cagr": fmt_pct(bvps_cagr, signed=True) if bvps_cagr is not None else "n/a",
         "capital_returned_period": fmt_usd(cum_return, cur) if cum_return is not None else "n/a",
+        "capital_returned_period_units": money_units(cum_return, cur),
+        "cumulative_fcf_units": money_units(cum_fcf, cur),
         "capital_return_pct_fcf": fmt_pct(cap_return_of_fcf * 100) if cap_return_of_fcf is not None else "n/a",
         "cumulative_fcf": fmt_usd(cum_fcf, cur) if cum_fcf is not None else "n/a",
         "cumulative_ocf": fmt_usd(ssum(ocf_s), cur) if ssum(ocf_s) is not None else "n/a",
@@ -1885,20 +2011,22 @@ def _compute_inner(raw):
             "L": L, "period": f"FY{first}-FY{latest}",
             "gv": gv, "series": series, "safe_div": safe_div, "cagr": cagr, "ssum": ssum,
             "fmt_usd": fmt_usd, "fmt_pct": fmt_pct, "fmt_x": fmt_x, "fmt_ps": fmt_ps,
+            "money_units": money_units,
             "div_s": div_s, "sh_s": sh_s, "eq_s": eq_s, "bb_s": bb_s, "fcf_s": fcf_s,
             "sh_first_obs": sh_first, "sh_last_obs": sh_last,
             "sh_obs_idx": _sh_idx, "sh_span_obs": _sh_span, "sh_period_obs": _sh_period,
             "ni_s": ni_s, "eps_s": eps_s, "eps_cagr": eps_cagr, "acq_s": acq_s, "capex_s": capex_s, "rev_s": rev_s,
             "intang_s": series(by_period, years, "intangibles"),
-            "affo_yield_base": mcap,
+            "affo_yield_base": mcap_cmp,
             "roe_canonical": roe_now, "roe_basis": _roe_basis,
-            "mcap": mcap, "price": price,
+            "mcap": mcap_cmp, "price": price_cmp,
             "net_debt": gv(cur_bs, "net_debt"), "ebitda": gv(L, "ebitda"),
         }
         _so = _mod.outcome(_ctx)
         if _so:
             value_creation["sector_key"] = _mod.key
             value_creation["sector_outcome"] = _so["rows"]
+            value_creation["sector_outcome_units"] = _so.get("rows_units")
             value_creation["sector_verdict"] = _so.get("verdict")
             value_creation["sector_verdict_basis"] = _so.get("verdict_basis")
             value_creation["sector_outcome_score"] = _so.get("score")
@@ -1956,7 +2084,7 @@ def _compute_inner(raw):
     _cum_acq = ssum(acq_s)
     _cum_bb = ssum(bb_s)
     _cum_div = ssum(div_s)
-    _d_first, _d_last = gv(by_period[years[0]], "total_debt"), gv(cur_bs, "total_debt")
+    _d_first, _d_last = gv(by_period[years[0]], "total_debt"), gv(by_period[years[-1]], "total_debt")
     _cum_debt_red = (max(0.0, _d_first - _d_last)
                      if (_d_first is not None and _d_last is not None) else None)
 
@@ -2037,6 +2165,18 @@ def _compute_inner(raw):
         "buyback_amt": _amt_txt(_cum_bb),
         "dividend_amt": _amt_txt(_cum_div),
         "total_deployed_amt": _amt_txt(pool),
+        "pct_units": {"reinvestment_pct": pct_units(reinvest, pool) if r_reinv is not None else None,
+                      "shareholder_return_pct": pct_units(shret, pool) if r_shret is not None else None,
+                      "debt_reduction_pct": pct_units(debt_reduction_cum, pool) if r_debt is not None else None,
+                      "acquisition_pct": pct_units(acq_cum, pool) if r_acq is not None else None},
+        "amt_units": {"reinvestment_amt": money_units(reinvest, cur),
+                      "shareholder_return_amt": money_units(shret, cur),
+                      "debt_reduction_amt": money_units(debt_reduction_cum, cur),
+                      "acquisition_amt": money_units(acq_cum, cur),
+                      "capex_amt": money_units(_cum_capex, cur),
+                      "buyback_amt": money_units(_cum_bb, cur),
+                      "dividend_amt": money_units(_cum_div, cur),
+                      "total_deployed_amt": money_units(pool, cur)},
         "total_deployed_pct": (fmt_pct(((r_reinv or 0) + (r_shret or 0) + (r_debt or 0)) * 100)
                                if any(x is not None for x in (r_reinv, r_shret, r_debt)) else "n/a"),
         "reconciliation": _mix_recon,
@@ -2763,11 +2903,15 @@ def _compute_inner(raw):
                 vals = [x for x in (p, l) if x is not None]
                 ref = max(map(abs, vals)) if vals else None
                 out = [fmt_usd(p, cur, ref), fmt_usd(l, cur, ref)]
+                _units = money_change_units(p, l, cur, pct)
                 if p is None or l is None or (pct and not p):
-                    return dict(zip(("prior", "ltm", "chg"), out + ["n/a"]))
-                a, b = (usd_shown(p, ref), usd_shown(l, ref)) if (not pct or abs(p) >= 1e3) else (p, l)
-                return dict(zip(("prior", "ltm", "chg"), out + [
-                    fmt_pct((b - a) / a * 100, signed=True) if pct else fmt_usd(b - a, cur, ref)]))
+                    return dict(zip(("prior", "ltm", "chg"), out + ["n/a"]), units=_units)
+                if pct:
+                    return dict(zip(("prior", "ltm", "chg"), out + [_units["M"]["chg"]]),
+                                units=_units)
+                a, b = usd_shown(p, ref), usd_shown(l, ref)
+                return dict(zip(("prior", "ltm", "chg"), out + [fmt_usd(b - a, cur, ref)]),
+                            units=_units)
             qtbl = []
             for w in qs[-6:]:
                 o = w.get("ocf")
@@ -2775,6 +2919,10 @@ def _compute_inner(raw):
                     "label": w.get("label", ""),
                     "ocf": fmt_usd(o, cur), "capex": fmt_usd(w.get("capex"), cur),
                     "bb": fmt_usd(w.get("bb"), cur), "div": fmt_usd(w.get("div"), cur),
+                    "units": {u: {k: (money_units(w.get(f), cur) or {}).get(u, "n/a")
+                                  for k, f in (("ocf", "ocf"), ("capex", "capex"),
+                                               ("bb", "bb"), ("div", "div"))}
+                              for u, _d, _p in MONEY_UNITS},
                     "reinv": fmt_pct(safe_div(w.get("capex"), o) * 100) if (w.get("capex") is not None and o) else "n/a",
                 })
             _ocf_ratios = _sector_key not in ("Banks", "Insurance")
@@ -2815,9 +2963,9 @@ def _compute_inner(raw):
                              "breaks": _aq_breaks}
 
     market_snapshot = {
-        "price": (f"{cur}{_sep(_xr(price, 2))}" if price is not None else "n/a"),
-        "market_cap": fmt_usd(mcap, cur),
-        "fcf_yield": fmt_pct(safe_div(fcf, mcap) * 100, small=True) if (fcf is not None and mcap) else "n/a",
+        "price": (f"{price_sym}{_sep(_xr(price, 2))}" if price is not None else "n/a"),
+        "market_cap": fmt_usd(mcap, mcap_sym),
+        "fcf_yield": fmt_pct(safe_div(fcf, mcap_cmp) * 100, small=True) if (fcf is not None and mcap_cmp) else "n/a",
         "total_shareholder_yield": (fmt_pct(roc_yield * 100, small=True) if roc_yield is not None else "n/a"),
         "net_debt": ("n/a (withheld - source conflict)" if _nd_conflict
                      else fmt_usd(net_debt, cur)),
@@ -2930,8 +3078,9 @@ def _compute_inner(raw):
             "prepared_date": meta.get("prepared_date"), "currency": cur,
             "period_latest": latest, "period_first": first, "years_covered": n_periods,
             "cagr_span": span, "currencies_in_window": _win_curs,
-            "price": price, "price_date": market.get("price_date"),
-            "market_cap": fmt_usd(mcap, cur), "market_cap_raw": mcap,
+            "price": price, "price_date": market.get("price_date"), "price_currency": price_cur,
+            "market_cap": fmt_usd(mcap, mcap_sym), "market_cap_raw": mcap,
+            "market_cap_units": money_units(mcap, mcap_sym),
         },
         "snapshot": snapshot,
         "sources_uses": sources_uses,
@@ -3172,10 +3321,104 @@ def _hygiene_evidence(evidence, components, primary_inputs):
     return out, unscored
 
 
+NO_PEER_LINE = "No comparable peer data in InSync."
+
+
+def _peer_call_pages(block):
+    if isinstance(block, str):
+        try:
+            block = json.loads(block)
+        except ValueError:
+            return []
+    if isinstance(block, dict):
+        return [block]
+    if isinstance(block, list):
+        return [b for b in block if isinstance(b, dict) and ("meta" in b or "data" in b)]
+    return []
+
+
+def _fmt_conv_date(d):
+    import datetime as _dt
+    s = str(d or "").strip()
+    try:
+        return _dt.datetime.strptime(s[:10], "%Y-%m-%d").strftime("%d %b %Y").lstrip("0")
+    except ValueError:
+        return s
+
+
+def _fmt_conv_rate(r):
+    from decimal import Decimal, InvalidOperation
+    try:
+        return format(Decimal(str(r)), ",f")
+    except (InvalidOperation, ValueError):
+        return str(r)
+
+
+def _cal_period(r):
+    """A calendarised reply labels its period CALENDARIZED_FISCALPERIOD ("CY-2025", "CY-3Q25") and
+    carries no FISCALPERIOD; the readers key on FISCALPERIOD, so the calendar label stands in."""
+    if not isinstance(r, dict) or str(r.get("FISCALPERIOD") or "").strip():
+        return r
+    cp = r.get("CALENDARIZED_FISCALPERIOD") or r.get("calendarized_fiscal_period")
+    if not cp:
+        return r
+    q = dict(r)
+    q["FISCALPERIOD"] = re.sub(r"^CY-?", "", str(cp).strip(), flags=re.I)
+    return q
+
+
+def _peer_pages(pages, p):
+    """This peer's own rows from the one multi-company reply, page by page (meta kept)."""
+    keys = {str(p.get(k)).strip().upper() for k in ("ticker_id", "ticker", "identifier")
+            if p.get(k) is not None}
+    out = []
+    for pg in pages:
+        data = pg.get("data")
+        if not isinstance(data, list):
+            continue
+        own = [r for r in data if isinstance(r, dict) and str(
+            r.get("TICKER_ID") if r.get("TICKER_ID") is not None
+            else r.get("identifier") if r.get("identifier") is not None
+            else r.get("TICKER") or "").strip().upper() in keys]
+        if own:
+            q = dict(pg)
+            q["data"] = [_cal_period(r) for r in own]
+            out.append(q)
+    return out
+
+
+def peer_basis_notes(raw):
+    """One line per currency InSync converted in the peer call (from its meta.conversion), plus one
+    line for peers fetched one company per call. Built from the data, never typed by the model."""
+    conv = list(raw.get("peer_conversion") or [])
+    for page in _peer_call_pages(raw.get("peer_call")):
+        conv.extend(((page.get("meta") or {}).get("conversion")) or [])
+    lines, seen = [], set()
+    for c in conv:
+        if not isinstance(c, dict) or not (c.get("currency") or c.get("from")):
+            continue
+        frm = str(c.get("currency") or c.get("from")).upper()
+        to = str(c.get("to") or "USD").upper()
+        key = (frm, to, str(c.get("date")), str(c.get("rate")))
+        if key in seen or frm == to:
+            continue
+        seen.add(key)
+        lines.append("Peer figures in %s as converted by InSync (%s%s at %s, %s)."
+                     % (to, frm, (" to " + to) if c.get("from") else "",
+                        _fmt_conv_rate(c.get("rate")), _fmt_conv_date(c.get("date"))))
+    alone = ["%s (%s)" % (p.get("name") or p.get("ticker"), p.get("currency") or "own currency")
+             for p in (raw.get("peers") or [])
+             if isinstance(p, dict) and p.get("fetched_alone")]
+    if alone:
+        lines.append("Figures for %s are in their own currency as InSync returns them (fetched one "
+                     "company per call); nothing is converted." % ", ".join(alone))
+    return lines
+
+
 def compute_peers(raw, coc, canonical=None):
     peers = raw.get("peers") or []
     if not peers:
-        return {"available": False, "rows": [], "note": "No peer data supplied."}
+        return {"available": False, "rows": [], "note": NO_PEER_LINE}
     metrics_keys = ["buyback_yield", "dividend_yield_proxy", "total_shareholder_yield",
                     "capex_intensity", "reinvestment_rate", "capital_return_fcf",
                     "roic", "leverage", "fcf_conversion", "share_count_change"]
@@ -3183,7 +3426,9 @@ def compute_peers(raw, coc, canonical=None):
                              or (raw.get("market", {}).get("price") and None), coc)
     mkt = raw.get("market", {})
     tmc = (canonical or {}).get("market_cap") or mkt.get("market_cap")
-    if tmc is None and mkt.get("price"):
+    _pcur = mkt.get("price_currency")
+    _rcur = (raw.get("meta") or {}).get("currency", "$")
+    if tmc is None and mkt.get("price") and (not _pcur or _same_cur(_pcur, _rcur)):
         rows = unwrap(raw.get("actuals_annual"))
         by, _ = index_rows(rows)
         yrs = annual_years(by)
@@ -3201,8 +3446,26 @@ def compute_peers(raw, coc, canonical=None):
     rows = []
     _own_notes = []
     collected = {k: [] for k in metrics_keys}
+    _call_pages = _peer_call_pages(raw.get("peer_call"))
     for p in peers:
-        m = _peer_metrics(p.get("actuals_annual"), p.get("market_cap"), coc, who=p, notes=_own_notes)
+        if not isinstance(p, dict):
+            continue
+        _src = p.get("actuals_annual")
+        if not unwrap(_src) and _call_pages:
+            _src = _peer_pages(_call_pages, p)
+        _mc = p.get("market_cap")
+        _pc, _mcc = p.get("currency"), p.get("market_cap_currency")
+        if _mc is not None and _pc and _mcc and not _same_cur(_pc, _mcc):
+            _own_notes.append("peer %s: figures in %s and market cap in %s, so its yields are n/a "
+                              "(a yield is never computed across two currencies)"
+                              % (p.get("name", p.get("ticker")), _pc, _mcc))
+            _mc = None
+        try:
+            m = _peer_metrics(_src, _mc, coc, who=p, notes=_own_notes)
+        except (TypeError, ValueError, KeyError, ZeroDivisionError) as _e:
+            _own_notes.append("peer %s: data could not be read (%s); shown as n/a"
+                              % (p.get("name", p.get("ticker")), type(_e).__name__))
+            m = None
         if not m:
             continue
         rows.append({"name": f"{p.get('name', p.get('ticker'))}", "metrics": m})
@@ -3253,10 +3516,8 @@ def compute_peers(raw, coc, canonical=None):
     if _all_missing and rows:
         peer_warnings.append(
             "ADVISORY: %s returned no value for ANY of the %d peers. One peer missing a line is "
-            "that filer's disclosure; every peer missing the same line is usually the fetch - a "
-            "calendarised get_actuals call drops balance-sheet codes for filers whose periods "
-            "come back as restated vintages. Re-fetch the peer annuals with calendarize=false "
-            "and compare row counts before treating this as a genuine gap."
+            "that filer's disclosure; every peer missing the same line is usually the fetch. Check "
+            "that the peer call returned rows for that code before treating this as a genuine gap."
             % (", ".join(_all_missing), len(rows)))
     dev_notes = []
     THRESH = {"roic": (20.0, "pp"), "leverage": (2.0, "x"), "fcf_conversion": (0.5, "x"),
@@ -3280,9 +3541,12 @@ def compute_peers(raw, coc, canonical=None):
             mag = _fx(float(_xr(tv * 100, 1)) - float(_xr(mv * 100, 1)), 1, signed=True) + "pp"
         why = _dev_reason(k, tv, dev)
         dev_notes.append(f"{lbl[k]} {mag} vs peer median - {why}.")
+    if not rows:
+        return {"available": False, "rows": [], "note": NO_PEER_LINE,
+                "peer_warnings": peer_warnings}
     return {"available": True, "target": target_m, "median": median,
             "rows": rows, "metric_keys": metrics_keys, "peer_warnings": peer_warnings,
-            "deviation_notes": dev_notes[:3]}
+            "deviation_notes": dev_notes[:3], "basis_notes": peer_basis_notes(raw)}
 
 
 

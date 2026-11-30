@@ -10,7 +10,7 @@ rules are kept in the internal edition only. You do not need them to FOLLOW a ru
 
 Tools: `search_tickerid`, `search_lineitem`, `get_market_data`, `get_valuation`,
 `get_estimates`, `get_actuals`, `get_guidance`, `get_call_date`, `get_document_tree`,
-`parse_document_content`.
+`parse_document_content`, `get_short_interest`.
 
 ## §0 Rules that must be obeyed before any fetch
 
@@ -30,11 +30,12 @@ name>"}` request. Never batch a resolution call with anything.
 WHOLE response to USD, putting a KRW actual beside a USD estimate in one printed row.
 
 **[R-0.4] CONVERSION IS DECIDED PER LTCODE, so one ticker per call is necessary and NOT
-sufficient.** Check every response for `meta.conversion`: present means that payload was
-converted, absent means local currency. Pick the LOCAL currency as the document's basis and
-multiply a converted figure by the stamped rate before pasting. A code you cannot normalise is
-DROPPED from the metric set and named in the footer. `MIN`/`MAX` convert independently of
-`VALUE` — ledger all three. compute REFUSES a mixed-basis run (exit 3).
+sufficient.** Paste every response WHOLE, with its `meta` block, and never change a figure:
+never multiply by a rate yourself. compute does the one conversion the house rule allows: a
+figure InSync returned in USD (its response carries `meta.conversion` `[{currency, date, rate}]`)
+while the rest of the issuer's data is local goes back to the local currency at InSync's own
+stamped rate, and the footer says so. A figure in another currency with no stamped rate prints
+"—" with a warning. The run never stops on currency.
 
 **[R-0.5] ANNUAL PERIODS ARE BARE YEARS.** `"2027"`, never `"FY27"` (rejected outright). The
 "FY27 Guide" column header is built from the bare year downstream.
@@ -83,12 +84,13 @@ never its subject.
    (`data:[]`, not an error). Decide the cadence ONCE, in Step 0, and build the whole document
    on it. [R-0b.5]
 
-**Enforced, not advised:** a listing/currency mismatch is a REFUSAL (exit 6); supply
-`meta.fx_price_to_report` + `fx_as_of` + `fx_source` to resolve a reporting/listing split (price,
-52-week range and the close series convert together; market cap and EV do not); no quarterly
-consensus is a REFUSAL (exit 7) naming the cadence that does have coverage. Set
-`meta.currency_price` whenever the price series carries no currency token on a non-USD issuer.
-[R-0b.6]
+**Enforced, not advised:** a listing/currency mismatch is a REFUSAL (exit 6); no quarterly
+consensus is a REFUSAL (exit 7) naming the cadence that does have coverage. A reporting/listing
+split (e.g. a USD ADR over CNY fundamentals) is NOT a refusal and is NEVER converted (house rule):
+price, 52-week range and the close series print in the currency InSync quotes them in, every
+other figure in the currency InSync returns it in, and the card footnote names both. Never
+supply an exchange rate. Set `meta.currency_price` whenever the price series carries no currency
+token on a non-USD issuer, so the price prints with its own symbol. [R-0b.6]
 
 **Operational:** a Brazilian code with a numeric suffix can hang to the ceiling; `get_call_date`
 mixes FUTURE scheduled dates in with historical ones and flags neither; `IS_P_101` is not
@@ -131,13 +133,18 @@ response calls the symbol `ticker` and the contract calls it `resolved_ticker`:
 `validate_input.py` exits 8 when `match_type` is anything but `exact_ticker`, or when
 `resolved_ticker` disagrees with `meta.ticker`. For a deliberate ADR or local-line substitution
 set `meta.identity_override`. [R-1.1]
+Also copy the row's `region` into `meta.region` (e.g. `"US"`): a non-US company on a US listing
+(an ADR) then prints short interest as days to cover only (§3).
 
 Call dates — past 6 prints and the upcoming one (a future `end_date` is supported):
 ```json
 {"tool_name":"get_call_date","tool_arguments":{"ticker_id":"<id>","fiscal_period":"<6 past quarters + target, comma-separated>","limit":"20"}}
 ```
-If the upcoming date is not announced, estimate it as "~<prior print date + 1yr week>" and say so
-in the footer.
+If the upcoming date is not announced, set `meta.upcoming` to null (or leave its `call_date` null):
+compute warns `[setup]` and the masthead prints "date not announced"; say so in the footer. A
+future-dated entry left in `meta.prints` is moved to `meta.upcoming` by compute with a `[beat]`
+warning. No reported print at all (a new listing): `meta.prints: []`, Beat History is omitted
+with a warning.
 
 **Reporting cadence.** InSync carries half-yearly (`1H26`) and annual-only (bare year) issuers.
 `meta.quarters` must use the issuer's OWN period labels, and the prior-YEAR comparable is one
@@ -273,11 +280,14 @@ returned list. **File EVERY row the query returns and let the resolver's rule ch
 the choice. **Do NOT hand-pick metrics or KPIs** — the resolver ranks and caps them (≤5 each)
 reproducibly. [R-2.14]
 
-**No `top_kpi`? automatic fallback.** If batch 1 returns empty the resolver derives KPIs from the
-segment/operating lines already in the spine fetch. To enrich the pool you may add a
-`filter=kpi` retry and/or segment-revenue queries and pass the rows as `kpi_fallback_rows`. With
-no segment lines either, the resolver emits a financials-only metric set and still exits 0. It
-exits non-zero only when the financial spine itself is missing. [R-2.15]
+**No `top_kpi`? the shared rule.** If batch 1 returns empty the resolver ranks KPIs with
+`kpi_rank.py`. A sector company (bank, insurer, REIT, asset manager, utility, managed care) gets
+its sector list: list the codes with `python3 -c "import sys; sys.path.insert(0, '<skill-dir>/references'); import kpi_rank as k; print(','.join(k.sector_codes(k.detect_sector('<industry>', '<insync_subindustry>'))))"`, probe them in the same batched
+`get_estimates` calls as the other candidates, and file every row with a consensus under
+`kpi_fallback_rows`. Any other company gets its segment and operating lines (batch 5 and the
+spine) that have consensus; you may enrich that pool through `kpi_fallback_rows`. The script
+orders them; never hand-pick. With no usable line the resolver emits a financials-only metric set
+and still exits 0. It exits non-zero only when the financial spine itself is missing. [R-2.15]
 
 **The base-code `-Y`/`-Q`/`-M` derived series are fetched in Step 2 into `mcp.derived_subrows`,
 for every `$`-format metricset code.** Sub-row values are DB-FIRST: those series win wherever
@@ -296,21 +306,27 @@ Five calls; keyed getters batch up to 5 [R-0.1]:
  {"tool_name":"get_market_data","tool_arguments":{"ticker_id":"<id>","start_date":"7d"}},
  {"tool_name":"get_market_data","tool_arguments":{"ticker_id":"<id>","start_date":"45d"}},
  {"tool_name":"get_market_data","tool_arguments":{"ticker_id":"<id>","start_date":"1y","summarize":true}},
- {"tool_name":"get_valuation","tool_arguments":{"ticker_id":"<id>","mode":"NTM","metrics":"Market_Cap,EV,P/E_Adj_Ratio,P/E_Ratio,EV/EBITDA_Adj,EV/EBITDA,FCF_Yield,P/FCF_Ratio,EV/Sales"}},
- {"tool_name":"get_valuation","tool_arguments":{"ticker_id":"<id>","mode":"LTM","metrics":"Dividend_Yield,P/B_Ratio"}}
+ {"tool_name":"get_valuation","tool_arguments":{"ticker_id":"<id>","mode":"NTM","metrics":"Market_Cap,EV,P/E_Adj_Ratio,P/E_Ratio,EV/EBITDA_Adj,EV/EBITDA,FCF_Yield,Dividend_Yield,P/FCF_Ratio,EV/Sales,Net_Debt_EBITDA_Ratio"}},
+ {"tool_name":"get_valuation","tool_arguments":{"ticker_id":"<id>","mode":"LTM","metrics":"P/B_Ratio"}}
 ]
 ```
-Then the P/E history the Earnings Setup card needs:
+Then the P/E history the Earnings Setup card needs, plus short interest:
 ```json
 [
  {"tool_name":"get_valuation","tool_arguments":{"ticker_id":"<id>","mode":"NTM","metrics":"P/E_Adj_Ratio,P/E_Ratio","start_date":"1y","summarize":true}},
- {"tool_name":"get_valuation","tool_arguments":{"ticker_id":"<id>","mode":"NTM","metrics":"P/E_Adj_Ratio,P/E_Ratio","start_date":"1y"}}
+ {"tool_name":"get_valuation","tool_arguments":{"ticker_id":"<id>","mode":"NTM","metrics":"P/E_Adj_Ratio,P/E_Ratio","start_date":"1y"}},
+ {"tool_name":"get_short_interest","tool_arguments":{"ticker_id":"<id>","start_date":"3m"}}
 ]
 ```
-File as `valuation.pe_summary` (summarised) and `valuation.pe_monthly`. The `45d` call populates
+File as `valuation.pe_summary` (summarised) and `valuation.pe_monthly`. Save the
+`get_short_interest` reply WHOLE, as returned, as `market.short_interest`, and copy the lookup
+row's `region` into `meta.region`. FINRA covers US listings only; `data: []` (no data), an error,
+or a timeout/5xx retried once is fine: the card prints `Short Interest: n/a` and nothing stops.
+compute reads the fields case-insensitively and prints them; never type a short-interest figure. [R-3.5] The `45d` call populates
 `market.daily_30d`; the 7-day series is NOT a substitute (it flips the sign of `move_30d_pct`).
 Request BOTH P/E codes and BOTH EV/EBITDA codes. `FCF_Yield` belongs on the NTM call — compute
-stores it as `fcf_yield_ntm` and the card prints "FCF Yield (NTM)". [R-3.1]
+stores it as `fcf_yield_ntm` and the card prints "FCF Yield". `Dividend_Yield` belongs on the NTM call too; never on the
+LTM call. The card's row names carry no "NTM"; one note under it says all ratios are NTM. [R-3.1]
 
 **`pe_monthly` IS A DAILY SERIES AND IT PAGINATES.** ~500 rows across 6 pages at `limit:"100"`,
 newest first. Page one alone holds seven weeks and leaves `earnings_setup.pe_year_ago`
@@ -319,14 +335,19 @@ with `offset` in steps of `limit` until `has_more:false`, or jump to the far end
 `offset:"400"` and keep the oldest rows. Thinning to ~20 dates spanning the year is fine; say in
 the footer that the series is thinned. [R-3.2]
 
-52-wk high/low = the summarize MIN/MAX (adjusted close; label it as such). Total Debt / Cash /
+52-wk high/low = the summarize MIN/MAX (adjusted close; label it as such), pasted exactly as
+InSync returns them, never converted or recomputed, even when the series mixes listings. Total Debt / Cash /
 Book Value per share via `get_actuals` on the §2 balance-sheet codes at `"fiscal_period":"latest"`.
-Net debt = debt − cash; EV cross-checks the `get_valuation` EV.
+Net Debt, Enterprise Value and Book Value/Share print AS INSYNC RETURNS THEM: Net Debt is
+`BS_P_109` beside `BS_P_108` (or `BS_P_115` beside `BS_P_114`), EV is the `get_valuation` EV and
+BVPS is `BS_P_254`. compute works one out (debt − cash, market cap + net debt, equity ÷ diluted
+shares) only when InSync has no value, and the card marks it "(calc.)".
 
 **`BS_P_113` (Total Equity) and `IS_P_125` (FDS) are REQUIRED** for Book Value/Share, which
 compute gates on. **Also fetch `BS_P_108` (Total Debt, incl-operating-lease) into
-`balance_sheet`, always** — the EV bridge needs it and the resolver will not ask for it. Without
-it the card shows a bridge that does not add up. [R-3.3]
+`balance_sheet`, always, with its net-debt twin `BS_P_109`, plus `BS_P_114`/`BS_P_115` and
+`BS_P_254` (BVPS)** — the resolver will not ask for them. A code the ticker does not carry comes
+back "MISSING DATA"; that is fine, the card then marks the figure "(calc.)". [R-3.3]
 
 **Financials: fetch a PREFERRED-EQUITY code too.** `bvps` is `BS_P_113 / IS_P_125` — TOTAL equity
 over diluted shares — while a vendor `P/B_Ratio` rests on COMMON equity, so the card cannot
@@ -350,7 +371,7 @@ revenue on 2 brokers vs 32).
 ```json
 {"tool_name":"get_estimates","tool_arguments":{"ticker_id":"<id>","ltcode":"<core+kpi codes>","fiscal_period":"<FY0>,<FY1>","latest":{"enabled":false},"updatedate_start":"<today − 30d, YYYY-MM-DD>","updatedate_end":"today","limit":"100"}}
 ```
-  That is the InSync standalone form. The FactSet wrapper takes the FLAT form
+  That is the InSync standalone form. Some MCP gateways take the FLAT form
   `"latest_enabled": false` instead, and the standalone MCP rejects the flat form: if one form is
   rejected, retry the same call with the other. If a code and period returns no rows, re-fetch
   it once with a 120-day window (`updatedate_start` = today − 120d).
@@ -362,7 +383,7 @@ least half that many brokers is adequate, and the newest adequate row is the con
 line item whose rows all lack `BROKERCOUNT` or `UPDATEDATE` is REMOVED (renders absent, `—`) and
 named in a `[forward consensus dropped]` warning; list each one in the chat summary, never on the
 page. The build never stops for this. Render VALUE with SCALE/CURRENCY (50 + 10^6 + $ → $50M;
-portal tables are in $M). The document never states broker counts.
+compute stores money on a $M basis; the tables print in the report unit, `money-units.md`). The document never states broker counts.
 
 ## §5 Revision history → time buckets
 
@@ -414,7 +435,7 @@ grid column from the base code vs its prior-year actual.
 **PASTE RESTATED LABELS AS THEY ARRIVE, `R-` PREFIX INTACT.** An issuer can return `R-2Q25` /
 `R-1Q25` alongside unprefixed 3Q25 / 4Q25. compute resolves restatements itself and warns with both
 values; stripping the prefix silently suppresses that disclosure. VALUE arrives as formatted
-strings — parse for math, display in $M. [R-6.2]
+strings — parse for math (a $M basis), display in the report unit (`money-units.md`). [R-6.2]
 
 ## §7 Pre-print consensus (beat history)
 

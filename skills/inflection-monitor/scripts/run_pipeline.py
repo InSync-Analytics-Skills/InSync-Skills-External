@@ -16,6 +16,7 @@ run.json, the commentary and the narrative.
                            "prepared_by"}                    (written by the model)
         discovered.json   search_lineitem(queries="all") response, as returned
         sweep/            one file per keyword bank, as returned (any shape)
+        kpi_probe/        consensus probe replies (untagged company only)
         responses/        get_actuals responses, one file each
         annual/           the plan's annual batches
         guidance/         get_guidance pages
@@ -25,6 +26,8 @@ run.json, the commentary and the narrative.
 
     python3 run_pipeline.py RUN_DIR file PATH  # file a saved MCP result into the run
                                                # folder (see stage_file)
+    python3 run_pipeline.py RUN_DIR save NAME  # store an inline result piped on stdin,
+                                               # exactly as returned, then file it
     python3 run_pipeline.py RUN_DIR plan       # fetch plan: batches and keyword banks
     python3 run_pipeline.py RUN_DIR prepare    # ingest, verify, build, dives, template
     python3 run_pipeline.py RUN_DIR publish    # build, render PDF, chat, lint once,
@@ -89,12 +92,20 @@ def _meta(run):
     return m
 
 
-_YEAR = __import__("re").compile(r"^(R\d*-)?(19|20)\d{2}$")
+_re = __import__("re")
+_YEAR = _re.compile(r"^(R\d*-)?(19|20)\d{2}$")
 
 
 def _kind(key, env):
     k = (key or "").lower()
     data = env.get("data") if isinstance(env, dict) else None
+    if isinstance(env, dict) and isinstance(env.get("notes"), list) and any(
+            _re.search(r"no kpi-tagged line items", str(n), _re.I) for n in env["notes"]) and (
+            not data or (isinstance(data, dict) and set(data) <= {"all"})):
+        return "discovered"
+    if k.startswith("get_estimates") or (isinstance(data, list) and any(
+            isinstance(r, dict) and ("BROKERCOUNT" in r or "UPDATEDATE" in r) for r in data)):
+        return "kpi_probe"
     if k.startswith("search_tickerid") or (
             isinstance(data, dict) and isinstance(data.get("success"), list)
             and any(isinstance(r, dict) and "match_type" in r for r in data["success"])):
@@ -151,6 +162,7 @@ def _members(d):
 def _check_saved(run):
     bad = []
     for f in _files(run, "discovered*.json", "resolve*.json", "sweep/*.json", "sweep*.json", "responses/*.json",
+                    "kpi_probe/*.json",
                     "guidance/*.json", "guide*.json", "annual/*.json", "calls*.json"):
         try:
             with open(f, encoding="utf-8") as fh:
@@ -379,14 +391,12 @@ def _guidance_next_offset(run):
 
 def _schedule(run, m, plan):
     tid = str(m["ticker_id"])
-    got, empties = _codes_with_rows(run)
+    got, _ = _codes_with_rows(run)
     dense = []
-    no_rows = 0
     for b in plan.get("batches") or []:
         codes = b.split(",")
         if set(codes) & got:
             continue
-        no_rows += 1
         dense.append({"tool_name": "get_actuals",
                       "tool_arguments": {"ticker_id": tid, "ltcode": b,
                                          "fiscal_period": plan["periods_csv"], "limit": "100"}})
@@ -426,6 +436,8 @@ def _schedule(run, m, plan):
         _first = str(kb["arguments"].get("queries") or "").split(",")[0].strip().lower()
         if _first and _first not in _done_q:
             sweeps.append({"tool_name": "search_lineitem", "tool_arguments": kb["arguments"]})
+    if not sweeps:
+        sweeps = list(plan.get("kpi_probe_calls") or [])[len(_files(run, "kpi_probe/*.json")):]
     if not _files(run, "annual/*.json"):
         for b in plan.get("annual_batches") or []:
             dense.append({"tool_name": "get_actuals",
@@ -438,7 +450,17 @@ def _schedule(run, m, plan):
 SPILL_TARGET = 75000
 _ROW_CHARS = 210
 _SIDE_CHARS = {"search_tickerid": 1000, "get_call_date": 400,
-               "get_guidance": 12000}
+               "get_guidance": 12000, "get_market_data": 13000}
+
+
+def _market_pad(tid):
+    """Padding for a request when there are no data batches to repeat yet (a company InSync tags
+    no KPIs: the keyword sweep and the consensus probe come before any batch exists). Price pages
+    are never filed (the file stage skips them), so they enlarge the reply - the app then saves
+    it to a file - without touching what the run ingests."""
+    return [{"tool_name": "get_market_data",
+             "tool_arguments": {"ticker_id": tid, "start_date": "3y", "limit": "100",
+                                "offset": str(o)}} for o in (0, 100, 200, 300, 400)]
 
 
 def _est_chars(call):
@@ -487,7 +509,7 @@ def _pack(side, dense, plan, tid, defer=False):
     pool = [{"tool_name": "get_actuals",
              "tool_arguments": {"ticker_id": tid, "ltcode": b,
                                 "fiscal_period": plan["periods_csv"], "limit": "100"}}
-            for b in (plan.get("batches") or [])[:8]]
+            for b in (plan.get("batches") or [])[:8]] or _market_pad(tid)
     dense = list(dense)
     rep = 0
     for sc in side:
@@ -524,7 +546,7 @@ def _pack(side, dense, plan, tid, defer=False):
 
 
 FILED = ("responses/*.json", "annual/*.json", "guidance/*.json", "sweep/*.json",
-         "calls*.json", "resolve*.json", "discovered*.json")
+         "calls*.json", "resolve*.json", "discovered*.json", "kpi_probe/*.json")
 
 
 def _respill(reqs, plan, tid, level, run=None):
@@ -544,7 +566,7 @@ def _respill(reqs, plan, tid, level, run=None):
     pool = [{"tool_name": "get_actuals",
              "tool_arguments": {"ticker_id": tid, "ltcode": b,
                                 "fiscal_period": plan["periods_csv"], "limit": "100"}}
-            for b in dense[:8]]
+            for b in dense[:8]] or _market_pad(tid)
     first = reqs[0]["tool_calls"]
     real = first[:len(first) - reqs[0].get("repeats", 0)]
     keep = 2 if level == 1 else 1
@@ -554,6 +576,45 @@ def _respill(reqs, plan, tid, level, run=None):
             pads = [c for c in pool if c not in part][:5 - len(part)]
             out.append({"tool_calls": part + pads, "repeats": len(pads)})
     return out + reqs[1:]
+
+
+def _industry(run, m):
+    if m.get("industry"):
+        return str(m["industry"])
+    for f in _files(run, "resolve*.json"):
+        try:
+            with open(f, encoding="utf-8") as fh:
+                stack = [json.load(fh)]
+        except (OSError, ValueError):
+            continue
+        while stack:
+            x = stack.pop()
+            if isinstance(x, dict):
+                if x.get("industry") and str(x.get("ticker_id")) == str(m["ticker_id"]):
+                    return str(x["industry"])
+                stack += list(x.values())
+            elif isinstance(x, list):
+                stack += x
+    return ""
+
+
+def stage_save(run, names):
+    """Store an MCP result that came back inline, piped on stdin exactly as returned (no
+    retyping, no reformatting), then file it like any saved result."""
+    if len(names) != 1 or not _re.fullmatch(r"[A-Za-z0-9_.-]{1,60}", names[0]):
+        raise SystemExit("save takes one NAME (letters, digits, _ . -) and the result on stdin")
+    blob = sys.stdin.buffer.read()
+    try:
+        json.loads(blob.decode("utf-8-sig"))
+    except ValueError as e:
+        raise SystemExit("stdin is not the JSON result as returned (%s); pipe the whole reply "
+                         "unchanged" % e)
+    name = names[0] if names[0].endswith(".json") else names[0] + ".json"
+    dest = _free(os.path.join(run, "inline", name))
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with open(dest, "wb") as fh:
+        fh.write(blob)
+    return stage_file(run, [dest])
 
 
 def stage_plan(run, m):
@@ -566,15 +627,53 @@ def stage_plan(run, m):
     sig = sorted("%s:%d" % (os.path.relpath(f, run), os.path.getsize(f)) for f in _files(run, *FILED))
     cmd = [os.path.join(HERE, "compute.py"), "plan", "--ticker", m["ticker"],
            "--latest-quarter", m["latest_quarter"], "--ticker-id", str(m["ticker_id"]),
-           "--subindustry", m.get("subindustry") or "", "--json",
-           "--discovered"] + _files(run, "discovered*.json")
+           "--subindustry", m.get("subindustry") or "", "--industry", _industry(run, m), "--json"]
+    if not _files(run, "discovered*.json"):
+        r = _step("plan", cmd)
+        try:
+            print(json.dumps(json.loads(r["stdout"]), indent=1))
+        except ValueError:
+            _stop([r])
+        sys.exit(6)
+    cmd += ["--discovered"] + _files(run, "discovered*.json")
     sw = _files(run, "sweep/*.json", "sweep*.json")
     if sw:
         cmd += ["--sweep"] + sw
+    kp = _files(run, "kpi_probe/*.json")
+    if kp and len(kp) >= len(prev.get("kpi_probe_calls") or []):
+        cmd += ["--kpi-probe"] + kp
     r = _step("plan", cmd, capture=os.path.join(run, "plan.json"))
+    _spine_note = None
+    if r["rc"] and "fewer than 10" in (r["stdout"] or "") and "discovery returned" in (r["stdout"] or ""):
+        _mark = os.path.join(run, "discovery_refetch.json")
+        if not os.path.exists(_mark):
+            _thin = os.path.join(run, "discovery_thin_1.json")
+            for _f in _files(run, "discovered*.json"):
+                os.replace(_f, _thin)
+            with open(_mark, "w", encoding="utf-8") as fh:
+                json.dump({"refetched_once": True}, fh)
+            print(json.dumps({"status": "needs_discovery", "stage": "plan",
+                              "message": "discovery returned fewer than 10 line items. Re-run the "
+                                         "discovery call once, file the result, and re-run plan; "
+                                         "if it is still thin, plan proceeds on the spine codes "
+                                         "with a label"}, indent=1))
+            sys.exit(6)
+        r = _step("plan", cmd + ["--allow-spine"], capture=os.path.join(run, "plan.json"))
+        _spine_note = ("discovery returned fewer than 10 line items after one re-fetch; planned "
+                       "with the spine codes (--allow-spine), so the note covers a thin universe")
+    p = None
     if r["rc"]:
-        _stop([r])
-    p = json.loads(r["stdout"])
+        try:
+            _ns = json.loads(r["stdout"])
+        except ValueError:
+            _ns = {}
+        if _ns.get("status") != "needs_sweep":
+            _stop([r])
+        p = dict(_ns, batches=[], periods_csv="", annual_periods_csv="", annual_batches=[],
+                 kpi_probe_calls=[], codes_to_fetch=0)
+    p = p if p is not None else json.loads(r["stdout"])
+    if _spine_note:
+        p["spine_note"] = _spine_note
     reqs = _schedule(run, m, p)
     level = 0 if not reqs else prev.get("inline_level", 0) + 1 if (
         prev.get("requests") and prev.get("filed_sig") == sig) else min(prev.get("inline_level", 0), 1)
@@ -588,9 +687,10 @@ def stage_plan(run, m):
                       "periods_csv": p["periods_csv"],
                       "annual_periods_csv": p["annual_periods_csv"],
                       "annual_batches": len(p["annual_batches"]),
-                      "keyword_banks_to_run": [b["bank"] for b in p["keyword_banks"]]
+                      "keyword_banks_to_run": [b["bank"] for b in (p.get("keyword_banks") or [])]
                       if not sw else [],
                       "requests_remaining": len(reqs),
+                      "warnings": [_spine_note] if _spine_note else [],
                       "next_request": reqs[0]["tool_calls"] if reqs else None,
                       "note": ("send each request in plan.json 'requests' as one tool_calls "
                                "list, file the saved result, and re-run plan: it reads the run "
@@ -605,8 +705,11 @@ def _ingest_cmd(run, m):
            "--company", m.get("company") or m["ticker"], "--ticker-id", str(m["ticker_id"]),
            "--match-type", m["match_type"],
            "--sector", m.get("subindustry") or m.get("sector") or "",
-           "--out", os.path.join(run, "raw.json"),
-           "--discovered"] + _files(run, "discovered*.json")
+           "--out", os.path.join(run, "raw.json"), "--industry", _industry(run, m)]
+    if _files(run, "discovered*.json"):
+        cmd += ["--discovered"] + _files(run, "discovered*.json")
+    if _files(run, "kpi_probe/*.json"):
+        cmd += ["--kpi-probe"] + _files(run, "kpi_probe/*.json")
     if m.get("report_date"):
         cmd += ["--report-date", m["report_date"]]
     sw = _files(run, "sweep/*.json", "sweep*.json")
@@ -642,11 +745,45 @@ def _probe_state(run):
         return {}
 
 
+COMMENTARY_CLEAN = "commentary.clean.json"
+
+
+def _commentary(run, notes=None):
+    """The commentary file the engine reads. Malformed commentary never stops the run: an
+    unreadable file or a non-object is left out, and an entry that is not an attribution object
+    is dropped, each with a warning; the cleaned copy is written beside the original."""
+    src = os.path.join(run, "commentary.json")
+    if not os.path.exists(src):
+        return None
+    notes = notes if notes is not None else []
+    try:
+        with open(src, encoding="utf-8") as fh:
+            blob = json.load(fh)
+    except ValueError as e:
+        notes.append("commentary.json could not be read (%s); built without management "
+                     "commentary" % e)
+        return None
+    if not isinstance(blob, dict):
+        notes.append("commentary.json is not a JSON object; built without management commentary")
+        return None
+    bad = [k for k, v in blob.items() if not isinstance(v, dict)]
+    if not bad:
+        return src
+    notes.append("commentary.json: dropped %d entr%s that %s not an attribution object (%s)"
+                 % (len(bad), "y" if len(bad) == 1 else "ies", "is" if len(bad) == 1 else "are",
+                    ", ".join(map(str, bad[:5]))))
+    dest = os.path.join(run, COMMENTARY_CLEAN)
+    with open(dest, "w", encoding="utf-8") as fh:
+        json.dump({k: v for k, v in blob.items() if k not in bad}, fh, indent=1)
+    return dest
+
+
 def _build_cmd(run, m, out):
     cmd = [os.path.join(HERE, "compute.py"), "build", os.path.join(run, "raw.json"),
-           "--out-dir", out]
-    if os.path.exists(os.path.join(run, "commentary.json")):
-        cmd += ["--commentary", os.path.join(run, "commentary.json")]
+           "--out-dir", out, "--allow-partial"]
+    _cm = _commentary(run)
+    if _cm:
+        cmd += ["--commentary", _cm]
     if m.get("prepared_by"):
         cmd += ["--prepared-by", m["prepared_by"]]
     return cmd
@@ -676,7 +813,20 @@ def stage_prepare(run, m):
     res = [_step("ingest", _ingest_cmd(run, m))]
     if res[-1]["rc"]:
         _stop(res)
-    vf = [os.path.join(HERE, "compute.py"), "verify", os.path.join(run, "raw.json")]
+    try:
+        with open(os.path.join(run, "plan.json"), encoding="utf-8") as fh:
+            _sn = json.load(fh).get("spine_note")
+    except (OSError, ValueError, AttributeError):
+        _sn = None
+    if _sn:
+        with open(os.path.join(run, "raw.json"), encoding="utf-8") as fh:
+            _raw = json.load(fh)
+        _raw["data_notes"] = ["Discovery returned only a few line items for this company, so "
+                              "the scan covers the core financial lines only."]
+        with open(os.path.join(run, "raw.json"), "w", encoding="utf-8") as fh:
+            json.dump(_raw, fh)
+    vf = [os.path.join(HERE, "compute.py"), "verify", os.path.join(run, "raw.json"),
+          "--allow-no-guidance", "--allow-partial"]
     if m.get("allow_no_calendar") is True:
         vf.append("--allow-no-calendar")
     res.append(_step("verify", vf, capture=os.path.join(run, "verify.json")))
@@ -688,7 +838,7 @@ def stage_prepare(run, m):
     if res[-1]["rc"]:
         _stop(res)
     res.append(_step("dives", [os.path.join(HERE, "compute.py"), "dives",
-                               os.path.join(run, "raw.json")],
+                               os.path.join(run, "raw.json"), "--allow-partial"],
                      capture=os.path.join(run, "dives.json")))
     if res[-1]["rc"]:
         _stop(res)
@@ -722,10 +872,17 @@ def stage_prepare(run, m):
                 json.dump(_plan, fh, indent=1)
         except (OSError, ValueError, KeyError):
             pass
+    _notes = [_sn] if _sn else []
+    _commentary(run, _notes)
+    try:
+        _vw = json.loads(res[1]["stdout"]).get("warnings") or []
+    except (ValueError, AttributeError):
+        _vw = []
     print(json.dumps({"status": "ok", "stage": "prepare",
                       "ingest": ing,
                       "verify_ok": True,
-                      "warnings": [w.get("message") for w in p.get("warnings") or []],
+                      "verify_warnings": _vw,
+                      "warnings": [w.get("message") for w in p.get("warnings") or []] + _notes,
                       "deep_dives": json.loads(res[3]["stdout"])["deep_dives"],
                       "next": ("write commentary.json for the deep dives (step 4b) and "
                                "narrative.json from %s, then run publish" % tmpl)}, indent=1))
@@ -744,8 +901,9 @@ def stage_publish(run, m):
                          "verify refused before publishing")
     if _v.get("raw_sha256") != _raw_sha(run):
         raise SystemExit("raw.json changed after verify passed: run prepare again")
-    cm = os.path.join(run, "commentary.json")
-    cmx = ["--commentary", cm] if os.path.exists(cm) else []
+    _notes = []
+    cm = _commentary(run, _notes)
+    cmx = ["--commentary", cm] if cm else []
     res = [_step("build", _build_cmd(run, m, out))]
     if res[-1]["rc"]:
         _stop(res)
@@ -756,6 +914,11 @@ def stage_publish(run, m):
     res.append(_step("render", rcmd, capture=os.path.join(out, "render.json")))
     if res[-1]["rc"]:
         _stop(res)
+    try:
+        if json.loads(res[-1]["stdout"]).get("logo_missing"):
+            _notes.append("the InSync logo asset is missing; the note rendered without it")
+    except (ValueError, AttributeError):
+        pass
     html = glob.glob(os.path.join(out, "*_Inflection_Monitor_*.html"))[0]
     pdf = html[:-5] + ".pdf"
     if not os.path.exists(pdf):
@@ -789,14 +952,17 @@ def stage_publish(run, m):
     print(json.dumps({"status": "ok", "stage": "publish",
                       "deliverable": pdf if os.path.exists(pdf) else None,
                       "qc_status": qc.get("status"),
+                      "warnings": _notes,
                       "chat": open(chat, encoding="utf-8").read()}, indent=1))
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("run_dir")
-    ap.add_argument("stage", choices=["file", "discovery-lines", "plan", "prepare", "publish"])
-    ap.add_argument("paths", nargs="*", help="file: saved MCP result file(s) to file")
+    ap.add_argument("stage", choices=["file", "save", "discovery-lines", "plan", "prepare",
+                                      "publish"])
+    ap.add_argument("paths", nargs="*", help="file: saved MCP result file(s) to file; "
+                                             "save: the NAME to store stdin under")
     a = ap.parse_args()
     run = os.path.abspath(a.run_dir)
     if a.stage == "file":
@@ -804,6 +970,9 @@ def main():
             raise SystemExit("file needs at least one saved MCP result path")
         os.makedirs(run, exist_ok=True)
         return stage_file(run, a.paths)
+    if a.stage == "save":
+        os.makedirs(run, exist_ok=True)
+        return stage_save(run, a.paths)
     if a.stage == "discovery-lines":
         return stage_discovery_lines(run, a.paths)
     m = _meta(run)

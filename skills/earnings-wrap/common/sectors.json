@@ -1,5 +1,5 @@
 {
- "version": "7.13.6",
+ "version": "7.13.24",
  "note": "The sector spine, as data. Decisions 2 to 4 of Step 0 - primary margin metric, guidance variable, core debate - keyed on the insync_subindustry returned by search_tickerid. `match` holds the substrings the classification is tested against, longest-specific first; the first row that matches wins and `default` is the fallback. This file is the single source for every skill in the library, the same way common/brand.json is the single source for the masthead: a row added here reaches all of them. It is a FALLBACK, not the authority - get_guidance and get_actuals win where they answer.",
  "rows": [
   {
@@ -386,7 +386,7 @@
    "margin": "**gross margin** `IS_P_106-M`",
    "guidance": "revenue and gross margin",
    "debate": "volume and price versus input cost, and acquisition contribution",
-   "verifiedOn": "Proved on a bearings maker: IS_P_106-M returns and the company GUIDES it. top_kpi empty, so KPIs come from Tier 3."
+   "verifiedOn": "Proved on a bearings maker: IS_P_106-M returns and the company GUIDES it. top_kpi empty, so KPIs come from kpi_rank."
   },
   {
    "id": "home and office products",

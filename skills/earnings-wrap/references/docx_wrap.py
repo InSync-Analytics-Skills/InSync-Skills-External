@@ -16,7 +16,6 @@ zebra rows, letter paper with 0.5in margins, and the footer line with "Page X of
 import base64
 import html
 import html.parser
-import io
 import re
 import sys
 import zipfile

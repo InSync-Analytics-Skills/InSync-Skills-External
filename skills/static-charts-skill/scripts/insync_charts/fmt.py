@@ -8,6 +8,7 @@ series, and that computation is done here, in code, deterministically.
 from __future__ import annotations
 
 import math
+import re
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Iterable, List, Optional, Sequence
 
@@ -33,7 +34,11 @@ UNITS = {
     "boepd":    {"label": "mboe/d",     "div": 1.0,   "dp": 0, "pre": "",   "suf": "", "mag": 1.0,  "base": "mboe/d"},
 }
 for _code, _pre in (("eur", "€"), ("gbp", "£"), ("jpy", "¥"), ("chf", "CHF "),
-                    ("hkd", "HK$"), ("inr", "INR ")):
+                    ("hkd", "HK$"), ("inr", "INR "), ("cny", "CNY "), ("krw", "KRW "),
+                    ("twd", "TWD "), ("aud", "AUD "), ("cad", "CAD "), ("brl", "BRL "),
+                    ("sgd", "SGD "), ("sek", "SEK "), ("nok", "NOK "), ("dkk", "DKK "),
+                    ("zar", "ZAR "), ("mxn", "MXN "), ("idr", "IDR "), ("thb", "THB "),
+                    ("myr", "MYR "), ("sar", "SAR "), ("ils", "ILS "), ("pln", "PLN ")):
     _cc = _code.upper()
     UNITS.setdefault(f"{_code}_mn", {"label": f"{_cc} mn", "div": 1.0, "dp": 0, "pre": _pre, "suf": "", "mag": 1e6, "base": _cc})
     UNITS.setdefault(f"{_code}_bn", {"label": f"{_cc} bn", "div": 1.0, "dp": 1, "pre": _pre, "suf": "", "mag": 1e9, "base": _cc})
@@ -70,6 +75,13 @@ def is_missing(v) -> bool:
 
 
 _MAGNITUDE = {"K": 1e3, "M": 1e6, "MM": 1e6, "B": 1e9, "BN": 1e9, "T": 1e12}
+_CCY_PREFIX = re.compile(r"^(?:US\$|A\$|C\$|HK\$|NT\$|S\$|R\$|CN¥|[A-Z]{3})(?=[-+(\d.])")
+
+
+def _strip_ccy(s: str) -> str:
+    s = s.replace("\u2212", "-")
+    m = _CCY_PREFIX.match(s)
+    return s[m.end():] if m else s
 _STRIP = "$€£¥₹,%  "
 
 
@@ -83,10 +95,10 @@ def to_float(v) -> Number:
     if not isinstance(v, str):
         return None
 
-    s = v.strip()
+    s = _strip_ccy(v.strip())
     negative = s.startswith("(") and s.endswith(")")
     if negative:
-        s = s[1:-1]
+        s = _strip_ccy(s[1:-1])
     for ch in _STRIP:
         s = s.replace(ch, "")
     if not s:
@@ -113,7 +125,7 @@ def to_float(v) -> Number:
 def magnitude_of(v) -> float:
     if not isinstance(v, str):
         return 1.0
-    s = v.strip().strip("()")
+    s = _strip_ccy(v.strip().strip("()"))
     for ch in _STRIP:
         s = s.replace(ch, "")
     for tail in (s[-2:].upper(), s[-1:].upper()):

@@ -115,10 +115,22 @@ PRIMARY = {"market_snapshot": "value", "key_financials": "value",
            "catalysts": "event"}
 _sparse = []
 
-def check_rows(key, fields, min_rows=1, max_rows=None):
+_short = []
+
+
+def check_rows(key, fields, min_rows=1, max_rows=None, soft=False):
+    """soft: a section short of min_rows is an advisory, not a failure. Missing data never
+    blocks; the section renders short (or with its no-data line) and the delivery says so."""
     rows = d.get(key)
-    require(isinstance(rows, list) and len(rows or []) >= min_rows,
-            f"{key}: missing or fewer than {min_rows} rows")
+    if soft and isinstance(rows, list) and len(rows) < min_rows:
+        _short.append(f"{key}: {len(rows)} row(s), fewer than the usual {min_rows}. InSync has "
+                      f"no more data for this section, so it renders short"
+                      + (" (an empty KPI block prints 'No KPI data in InSync for this period')"
+                         if key == "operational_kpis" and not rows else "")
+                      + ". Say so in the delivery message.")
+    else:
+        require(isinstance(rows, list) and len(rows or []) >= min_rows,
+                f"{key}: missing or fewer than {min_rows} rows")
     if max_rows and isinstance(rows, list):
         require(len(rows) <= max_rows, f"{key}: {len(rows)} rows > max {max_rows}")
     for i, r in enumerate(rows or []):
@@ -126,7 +138,7 @@ def check_rows(key, fields, min_rows=1, max_rows=None):
             require(isinstance(r, dict) and r.get(f) not in (None, ""),
                     f"{key}[{i}]: missing field '{f}'")
     _pf = PRIMARY.get(key)
-    if _pf and isinstance(rows, list) and min_rows >= 1:
+    if _pf and isinstance(rows, list) and min_rows >= 1 and not (soft and len(rows) < min_rows):
         _live = [r for r in rows
                  if isinstance(r, dict) and str(r.get(_pf, "")).strip() not in _EMPTY]
         if len(_live) < min_rows:
@@ -143,14 +155,28 @@ for f in ("ticker", "company_name", "prepared_date", "period", "business_overvie
 
 check_rows("market_snapshot", ("label", "value", "context"), 4, 6)
 check_rows("key_financials", ("metric", "value", "yoy"), 3, 7)
-check_rows("operational_kpis", ("name", "value", "vs_est", "yoy", "trend"), 1, 6)
-check_rows("valuation_metrics", ("label", "current", "context"), 3, 6)
+check_rows("operational_kpis", ("name", "value", "vs_est", "yoy", "trend"), 1, 6, soft=True)
+check_rows("valuation_metrics", ("label", "current", "context"), 3, 6, soft=True)
 check_rows("key_debates", ("question", "rationale"), 3, 3)
 check_rows("comparable_companies",
-           ("name", "pe", "ev_ebitda", "ev_sales", "pb", "rev_growth"), 2, 6)
+           ("name", "pe", "ev_ebitda", "ev_sales", "pb", "rev_growth"),
+           1 if d.get("peer_no_data") else 2, 6)
 check_rows("catalysts", ("date", "event"), 4, 4)
 
-warns = list(_sparse)
+warns = list(_sparse) + _short
+_SI_FORM = re.compile(r"· SI (?:n/a(?: \(US listings only\))?|\d+\.\dd(?: / \d+\.\d{2}%)?)$")
+_px_box = next((r for r in (d.get("market_snapshot") or [])
+                if isinstance(r, dict) and str(r.get("label", "")).upper() == "PRICE"), None)
+if _px_box is not None:
+    _pctx = str(_px_box.get("context", ""))
+    if " SI " not in _pctx:
+        warns.append("market_snapshot PRICE: no short interest on its context line. The "
+                     "computed.json predates it; re-run Step 1 (it prints 'SI n/a' when "
+                     "InSync has none).")
+    elif not _SI_FORM.search(_pctx):
+        fails.append("market_snapshot PRICE context %r: short interest is not in a computed "
+                     "form ('SI 3.0d / 3.79%%', 'SI 4.6d', 'SI n/a'). Re-run Step 1; never "
+                     "type it." % _pctx)
 _fin = d.get("key_financials") or []
 _fin_floor = d.get("min_fin_rows") or 5
 if len(_fin) < _fin_floor:
@@ -199,10 +225,9 @@ for i, r in enumerate(comps):
     if r.get("is_target"):
         continue
     if all(r.get(_f) in DASH for _f in ("pe", "ev_ebitda", "ev_sales", "pb")):
-        fails.append("comparable_companies[%d] (%s): no usable multiple — pe, ev_ebitda, "
-                     "ev_sales AND pb are all blank. Supply EV/Sales (meaningful with no "
-                     "earnings) or P/B (meaningful with no revenue either), or substitute a "
-                     "peer that has data."
+        warns.append("comparable_companies[%d] (%s): no usable multiple — pe, ev_ebitda, "
+                     "ev_sales AND pb are all blank, so the row prints the missing glyph. "
+                     "Re-fetch EV/Sales or P/B if InSync has them; say so in the delivery message."
                      % (i, r.get("name", "?")))
 for i, r in enumerate(comps):
     for _f, _tag, _lbl in (("pe", "P", "P/E"), ("ev_ebitda", "E", "EV/EBITDA"),
@@ -348,6 +373,9 @@ BANNED = ["engine intact", "rare pullback", "no room for error", "momentum fadin
           "go long", "go short", "must-own", "screaming buy"]
 for i, t in enumerate(PROSE):
     tl = str(t).lower()
+    if re.search(r"\bsold\s+short\b|\bshorted\b", tl):
+        fails.append("style: prose field %d says 'sold short' / 'shorted'; short interest is "
+                     "shares 'held short' (a position, not trading). Reword it." % i)
     if "\u2014" in repr(t) or "—" in str(t):
         fails.append("style: em dash in prose field %d (use commas, colons, or periods): %r" % (i, str(t)[:60]))
     for b in BANNED:

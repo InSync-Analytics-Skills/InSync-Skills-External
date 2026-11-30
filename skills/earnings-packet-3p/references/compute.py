@@ -67,18 +67,25 @@ import re
 import statistics
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import money_unit as MU
+
 TOL_PP = 0.05
 TOL_PEER = 0.10
 SCALE_JUMP = 100.0
+COMPANY = "M"
 
 
 def _step(fmt, vals):
     f = (fmt or "").strip()
-    top = max([abs(v) for v in vals if num(v) is not None] or [0])
+    xs = [v for v in vals if num(v) is not None]
+    top = max([abs(v) for v in xs] or [0])
     if f == "$M":
-        return 0.005 * (1 if top < 1e3 else 1e3 if top < 1e6 else 1e6)
-    return {"$": 0.005, "$3": 0.005, "x": 0.005, "#B": 0.005, "k": 0.0005}.get(
-        f, 0.005 if f in ("%", "%2") and top < 5 else 0.05)
+        u = MU.row_unit(xs, COMPANY)[0]
+        return (0.5 if MU.money_dp(u) == 0 else 0.005) * MU.DIV_M[u]
+    if f in MU.PER_FACTOR:
+        return 0.005 * MU.DIV_ABS[MU.per_letter(xs, f)] / MU.PER_FACTOR[f]
+    return {"x": 0.005}.get(f, 0.005 if f in ("%", "%2") and top < 5 else 0.05)
 
 
 def _slack(h, a, b):
@@ -131,6 +138,8 @@ def find_row(groups, *patterns, exclude=()):
 
 
 def audit(C, PR=None, skips=None):
+    global COMPANY
+    COMPANY = MU.company_unit(C if isinstance(C, dict) else {})
     out = []
 
     def bad(code, where, msg):

@@ -462,10 +462,6 @@ def guide_text(s):
     return html.escape(re.sub(r"\s{2,}", " ", t).strip())
 
 
-def fnum(v, dp=1):
-    return fmt_number(v, dp)
-
-
 def flevel(r, ref=None):
     v = r.get("display_value", r.get("latest_value"))
     if v is None:
@@ -505,35 +501,6 @@ def flevel(r, ref=None):
     return _money(v, esc(r.get("currency") or ""), ref)
 
 
-def fabs_change(r):
-    if r.get("unit_status") == "conflicted":
-        return '<span class="tag">withheld</span>'
-    v = r.get("absolute_change")
-    if v is None:
-        return "n/a"
-    lab = r.get("unit_label")
-    dp = r.get("unit_decimals", 2)
-    if lab == "x":
-        return f"{v:+,.2f}x"
-    if lab == "%":
-        return f"{v * 100:+,.0f} bps"
-    if lab == "count":
-        a = abs(v)
-        for cut, suf in ((1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")):
-            if a >= cut:
-                return f"{v / cut:+,.2f}{suf}"
-        return f"{v:+,.0f}"
-    if lab and lab != "currency":
-        return f"{v:+,.{dp}f} {esc(lab)}"
-    _c = esc(r.get("currency") or "")
-    sg = "+" if v >= 0 else "-"
-    a = abs(v)
-    for cut, suf in ((1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")):
-        if a >= cut:
-            return f"{sg}{_c}{a / cut:,.2f}{suf}"
-    return f"{sg}{_c}{a:,.2f}"
-
-
 def _dp_for(unit, dp):
     return 0 if unit != "pct" else dp
 
@@ -568,26 +535,6 @@ def funusual(z):
     if z is None:
         return "n/a"
     return unusual_label(z) + " (" + fmt_number(abs(z), 1) + " SD)"
-
-
-def table_legend(rows):
-    base = any(r.get("comp_flag") for r in rows)
-    return ('<p class="note"><b>Reading the table.</b> Y/Y now and Y/Y last Q are '
-            'the growth rates this quarter and last; pace change is the gap between '
-            'them, and Direction says whether growth sped up or slowed. Read on pace '
-            'says whether that change is good or bad for the business; Level says '
-            'which way the line itself moved year over year. vs own history sizes the '
-            'pace change against the line\u2019s own history, in standard deviations '
-            '(SD) of its past quarter-to-quarter changes in pace: notable from 0.75 SD, '
-            'unusual from 1.5 SD, very unusual from 2.5 SD.'
-            + (' <sup class="mk cm">*</sup> InSync calculation from company-reported figures; the company does not publish this exact number.'
-               if any(r.get("provenance") == "derived" for r in rows) else '')
-            + (' <sup class="mk">\u2020</sup> Last quarter\u2019s growth rate was in the '
-               'top or bottom quartile of this line\u2019s history, so part of the change '
-               'in pace is that comparison.' if base else '') + '</p>')
-
-
-UNUSUAL_NOTE = ""
 
 
 def marks_legend(rows):
@@ -695,10 +642,6 @@ def bullets(v, cls="blt"):
             + "".join("<li>" + esc(str(b)) + "</li>" for b in v) + "</ul>")
 
 
-def fz(v):
-    return "n/a" if v is None else fmt_number(v, 1, True)
-
-
 def cls(v):
     if v is None:
         return ""
@@ -772,8 +715,9 @@ def logo_tag():
                 b64 = fh.read().strip()
             if b64:
                 return '<img class="logo" src="data:image/png;base64,' + b64 + '" alt="InSync Analytics">'
-    raise SystemExit("STOP: the InSync logo (assets/insync_mark_b64.txt) is missing. Install the "
-                     "full skill folder - SKILL.md, scripts/, references/ and assets/ - and render again.")
+    sys.stderr.write("WARNING: the InSync logo (assets/insync_mark_b64.txt) is missing; the note "
+                     "renders without it. Install the full skill folder to restore it.\n")
+    return ""
 
 
 def _prepared_by(p):
@@ -834,19 +778,9 @@ PRODUCT_DESCRIPTOR = "Reported Financial & Operating Momentum"
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
-def _qend(p):
-    m = re.match(r"^(\d{4})-(\d{2})-\d{2}$", str(p.get("latest_quarter_end") or ""))
-    if not m or not (1 <= int(m.group(2)) <= 12):
-        return ""
-    return ", quarter ended " + _MONTHS[int(m.group(2)) - 1] + " " + m.group(1)
-
-
 WORD_N = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six",
           7: "seven", 8: "eight", 9: "nine", 10: "ten", 11: "eleven",
           12: "twelve", 13: "thirteen"}
-SCAN_BREADTH_FLOOR = 25
-
-
 def scan_scope_banner(p):
     c = p["coverage"]
     ss = p.get("scan_status") or {}
@@ -866,151 +800,6 @@ def scan_scope_banner(p):
             'lines rather than the company: a line that inflected outside them '
             'would not appear here. The metrics not read are listed at the '
             'back.</div>')
-
-
-def coverage_line(p):
-    return ""
-
-
-def coverage_statement(p):
-    c = p["coverage"]
-    scanned = c["series_scanned"]
-    planned = c.get("series_planned")
-    r0 = p.get("sector_routing") or {}
-    shown = (r0.get("template_label") if r0.get("template")
-             else (r0.get("insync_subindustry") or p.get("sector") or "General"))
-    sector = (", " + esc(shown)) if shown else ""
-    tmpl = ""
-    _ss = p.get("scan_status") or {}
-    _partial = _ss.get("partial")
-    if _partial is None:
-        _partial = bool(planned and scanned < planned)
-    if _partial:
-        breadth = ('Scanned ' + esc(scanned) + ' of ' + esc(planned) +
-                   ' planned metrics - a slice of the disclosed surface, not a '
-                   'company-wide scan.')
-    elif (p.get("not_retrieved") or {}).get("missing_count") or (planned and scanned < planned):
-        _miss = (p.get("not_retrieved") or {}).get("missing_count")
-        if _miss is None:
-            _miss = (planned or 0) - (scanned or 0)
-        breadth = (esc(_miss) + (' metric was' if _miss == 1 else ' metrics were')
-                   + ' requested and returned no data; '
-                   + ('it is' if _miss == 1 else 'they are') + ' named under Sources.')
-    elif scanned < SCAN_BREADTH_FLOOR:
-        breadth = ('Scanned ' + esc(scanned) + ' metrics - a slice of the disclosed '
-                   'surface, so an inflection outside it is not visible here.')
-    else:
-        breadth = 'Every metric this scan asked for returned data.'
-    ss = p.get("scan_status") or {}
-    if ss.get("scan_confidence"):
-        n_unres = ss.get("unresolved_units") or 0
-        why = []
-        if ss.get("partial"):
-            got, plan = (ss.get("primary_supporting_retrieved"),
-                         ss.get("primary_supporting_planned"))
-            why.append("primary and supporting coverage below the seventy per cent "
-                       "floor at " + esc(got) + " of " + esc(plan)
-                       if got and plan else
-                       "primary and supporting coverage below the floor")
-        if n_unres:
-            named = list(ss.get("unresolved_unit_lines") or [])
-            if named and len(named) == n_unres:
-                which = (" (" + ", ".join(named[:2])
-                         + (" and " + WORD_N.get(len(named) - 2, str(len(named) - 2))
-                            + " others" if len(named) > 2 else "") + ")")
-            else:
-                which = ""
-            why.append(("one line carries an unresolved unit, so its level is "
-                        "withheld" + which) if n_unres == 1 else
-                       (WORD_N.get(n_unres, str(n_unres))
-                        + " lines carry unresolved units, so their levels are "
-                        "withheld" + which))
-        if (c.get("quarters") or 0) < 13:
-            why.append("the lookback is shorter than " + WORD_N.get(13, "thirteen")
-                       + " quarters")
-        _qz = ss.get("quantised_lines") or []
-        if _qz:
-            _step = max((q.get("step_bps") or 0) for q in _qz)
-            why.append(("one ratio is" if len(_qz) == 1 else
-                        WORD_N.get(len(_qz), str(len(_qz))) + " ratios are")
-                       + " reported only to the nearest "
-                       + ("%g" % (_step / 100.0)) + " per cent")
-        if why:
-            _w = esc("; ".join(why))
-            breadth += " " + _w[:1].upper() + _w[1:] + "."
-        _uns = p.get("unscoreable_primary") or []
-        if _uns:
-            _by = {}
-            for u in _uns:
-                _by.setdefault(str(u.get("reason") or "not scored"), []).append(u)
-            _clauses = []
-            for _why, _grp in _by.items():
-                _nm = [u.get("display") or u["name"] for u in _grp[:4]]
-                _lead = (", ".join(_nm[:-1]) + " and " + _nm[-1]) if len(_nm) > 1 else _nm[0]
-                _clauses.append(esc(_lead)
-                                + (" and " + WORD_N.get(len(_grp) - 4, str(len(_grp) - 4))
-                                   + " others" if len(_grp) > 4 else "")
-                                + ", because " + esc(_why))
-            _scored_disp = [str(r.get("display") or "") for k in
-                            ("headline_moves", "accelerating", "decelerating", "deep_dive")
-                            for r in (p.get(k) or [])]
-            _rel_notes = []
-            for u in _uns:
-                ud = str(u.get("display") or "").strip()
-                if not ud:
-                    continue
-                _stem = re.sub(r"^(reported|basic|diluted)\s+", "", ud, flags=re.I).lower()
-                for sd in _scored_disp:
-                    sl = sd.lower()
-                    if sd == ud or sd in _rel_notes:
-                        continue
-                    if (sl.startswith(_stem + " ") or sl.startswith("adjusted " + _stem)
-                            or (re.search(r"\beps\b", _stem) and re.match(r"adjusted eps", sl))):
-                        _rel_notes.append(sd)
-                        break
-            _eps_note = "".join(" " + esc(sd) + " is scored on its own history."
-                                for sd in _rel_notes[:3])
-            breadth = ("Not scored for inflection: " + "; ".join(_clauses)
-                       + (". It still appears as a reported figure where relevant."
-                          if len(_uns) == 1 else
-                          ". They still appear as reported figures where relevant.")
-                       + _eps_note + " " + breadth)
-        inc = ss.get("unresolved_units_in_counts")
-        if inc:
-            mat = [x for x in inc if x.get("population") == "material"]
-            ctx = [x for x in inc if x.get("population") == "primary_context"]
-            if mat:
-                _mn = [x["metric"] for x in mat]
-                _mtxt = (_mn[0] + " and " + WORD_N.get(len(_mn) - 1, str(len(_mn) - 1))
-                         + " other") if len(_mn) == 2 else \
-                        (_mn[0] + " and " + WORD_N.get(len(_mn) - 1, str(len(_mn) - 1))
-                         + " others") if len(_mn) > 2 else _mn[0]
-                breadth += (" " + esc(_mtxt)
-                            + (" is" if len(mat) == 1 else " are")
-                            + " still counted above: the level is withheld but "
-                            "the percentage change is not, because a percentage "
-                            "does not depend on the unit"
-                            + ("." if all(x["displayed"] for x in mat)
-                               else ". " + ("It ranks" if len(mat) == 1 else "They rank")
-                               + " below the display cap."))
-            elif ctx:
-                breadth += (" " + esc(", ".join(x["metric"] for x in ctx))
-                            + " appears only as primary context; no count rests on it.")
-        elif inc == []:
-            breadth += ((" It did not clear the materiality bars, so no count "
-                         "here rests on a withheld level.") if n_unres == 1 else
-                        (" None of them cleared the materiality bars, so no count "
-                         "here rests on a withheld level."))
-    return ('<p class="scope"><b>' + esc(p.get("company") or p["ticker"]) + sector
-            + tmpl + '.</b> ' + esc(scanned) + ' metrics scanned'
-            + '<span class="sep">|</span>' + esc(c["series_ranked"]) + ' scored'
-            + '<span class="sep">|</span>' + esc(c.get("material_total", 0))
-            + ' material inflections'
-            + '<span class="sep">|</span>' + esc(c.get("primary_context", 0))
-            + ' contextual movements.</p>'
-            '<p class="scopenote"><b>Coverage.</b> '
-            + breadth.strip() + '</p>')
-
 
 
 def prevq(r):
@@ -1107,7 +896,7 @@ def quarter_strip(p):
                                                     and not str(c.get("display") or "").startswith("InSync-Calculated")
                                                     else None)
                                                    or c.get("display") or c.get("name")) + '</div>'
-                   '<div class="qs-v">' + flevel(c) + '</div>'
+                   '<div class="qs-v">' + _mbox_level(_lvl_money(c), flevel(c)) + '</div>'
                    '<div class="qs-g">' + yy + last + '</div>' + extra + '</td>')
     if g and g.get("items_only"):
         _io = g["items_only"]
@@ -1120,7 +909,7 @@ def quarter_strip(p):
     elif g:
         tds.append('<td><div class="qs-l">' + esc(g.get("display") or g.get("name")) + ' guide, FY'
                    + esc(g.get("target_period")) + '</div>'
-                   '<div class="qs-v">' + esc(g.get("latest_display") or g.get("latest_text")) + '</div>'
+                   '<div class="qs-v">' + esc(_mbox_text(g.get("latest_display") or g.get("latest_text"))) + '</div>'
                    '<div class="qs-g">' + esc(str(g.get("direction") or "")[:1].upper()
                                               + str(g.get("direction") or "")[1:])
                    + ((' in ' + esc(g.get("changed_in"))) if g.get("changed_in") else '')
@@ -1304,21 +1093,24 @@ def headline_table(p):
     rows = p.get("headline_moves") or []
     if not rows:
         return '<p class="note">No movement cleared the materiality bar this quarter.</p>'
-    head = ("<thead><tr><th>Metric</th><th>Latest</th><th>Current YoY Change</th>"
+    (_lv,), _uh, _un = _mtable_items([[_lvl_money(r) for r in rows]], [[flevel(r) for r in rows]],
+                                     [[_lvl_unit(r) for r in rows]])
+    head = ("<thead><tr><th>Metric</th><th>Latest" + esc(_uh) + "</th><th>Current YoY Change</th>"
             "<th>Prior Quarter's YoY Change</th><th>Change in YoY Growth Pace</th>"
             "<th>Momentum Direction</th><th>Read on Pace</th><th>Current Level Direction</th>"
             "<th>Historical Unusualness</th></tr></thead>")
     body = "".join(
         "<tr>"
-        '<td class="name">' + esc(r.get("display") or r["name"]) + flag_tags(r) + "</td>"
-        '<td class="num">' + flevel(r) + "</td>"
+        '<td class="name">' + esc(r.get("display") or r["name"]) + _mname(_u) + flag_tags(r) + "</td>"
+        '<td class="num">' + _l + "</td>"
         '<td class="num">' + fgrowth(r.get("growth_printed", r["latest_growth"]), r["unit"]) + "</td>"
         '<td class="num">' + fgrowth(r["prev_growth"], r["unit"]) + "</td>"
         '<td class="num">' + faccel(r.get("accel_printed", r["latest_accel"]), r["unit"]) + "</td>"
         "<td>" + esc(direction_word(r)) + "</td>"
         '<td class="' + imp_class(r.get("implication")) + '">' + esc(r.get("implication")) + "</td>"
         "<td>" + level_cell(r) + "</td>"
-        '<td class="num">' + esc(funusual(r["z_display"])) + "</td></tr>" for r in rows)
+        '<td class="num">' + esc(funusual(r["z_display"])) + "</td></tr>"
+        for r, _l, _u in zip(rows, _lv, _un))
     qual_note = presentation_pointer(rows)
     _no = p.get("non_operating") or {}
     _rep = next((x for x in rows if re.fullmatch(r"(diluted |reported |basic )?eps",
@@ -1598,22 +1390,6 @@ def presentation_pointer(rows):
     return ('<p class="note"><b>Basis.</b> ' + "; ".join(bits) + ".</p>")
 
 
-def basis_label(r, diverging=()):
-    q = r.get("qualified_by") or ""
-    if q.startswith("material"):
-        base = '<b>Inflection</b>'
-    elif q.startswith("primary context"):
-        base = '<span class="tag">Context</span>'
-    else:
-        base = "n/a"
-    if r.get("ltcode") in diverging:
-        base += ' <span class="tag" title="one leg of a cross-metric pair the engine flagged">Divergence</span>'
-    return base
-
-
-TIER_LABEL = {1: "Primary", 2: "Supporting", 3: "Contextual"}
-
-
 def tier_badge(r):
     return ""
 
@@ -1662,16 +1438,27 @@ def rank_table(rows, caption):
     if not rows:
         return ('<p class="note">' + esc(caption) +
                 ': nothing cleared the materiality and confidence gates this quarter.</p>')
-    head = ("<thead><tr><th>Metric</th><th>Latest</th><th>Year ago</th>"
+    _it = [[_lvl_money(r) for r in rows],
+           [(_lvl_money(_as_dict(r, r.get("prior_year_value")))
+             if r.get("prior_year_value") is not None else None) for r in rows]]
+    (_lv, _ya), _uh, _un = _mtable_items(
+        _it, [[flevel(r, r.get("prior_year_value")) for r in rows],
+              [(as_level(r, r.get("prior_year_value"), r.get("display_value"))
+                if r.get("unit_status") != "conflicted" else "withheld") for r in rows]],
+        [[_lvl_unit(r) for r in rows],
+         [(_lvl_unit(_as_dict(r, r.get("prior_year_value")))
+           if r.get("prior_year_value") is not None else None) for r in rows]])
+    _h1, _h2 = ((esc(_uh) if any(c) else "") for c in _it)
+    head = ("<thead><tr><th>Metric</th><th>Latest" + _h1 + "</th><th>Year ago" + _h2 + "</th>"
             "<th>Current YoY Change</th><th>Prior Quarter's YoY Change</th>"
             "<th>Change in YoY Growth Pace</th><th>Streak</th>"
             "<th>Read on Pace</th><th>Current Level Direction</th></tr></thead>")
     body = "".join(
         "<tr>"
-        '<td class="name">' + esc(r.get("display") or r["name"]) + flag_tags(r, with_grade=True) + "</td>"
-        '<td class="num">' + flevel(r, r.get("prior_year_value")) + "</td>"
-        '<td class="num">' + (as_level(r, r.get("prior_year_value"), r.get("display_value"))
-                              if r.get("unit_status") != "conflicted" else "withheld") + "</td>"
+        '<td class="name">' + esc(r.get("display") or r["name"]) + _mname(_u)
+        + flag_tags(r, with_grade=True) + "</td>"
+        '<td class="num">' + _l + "</td>"
+        '<td class="num">' + _y + "</td>"
         '<td class="num">' + fgrowth(r.get("growth_printed", r["latest_growth"]), r["unit"]) + "</td>"
         '<td class="num">' + fgrowth(r["prev_growth"], r["unit"]) + "</td>"
         '<td class="num">' + faccel(r.get("accel_printed", r["latest_accel"]), r["unit"]) + "</td>"
@@ -1679,7 +1466,7 @@ def rank_table(rows, caption):
         + sparkline(r["accel_series"][-8:]) + "</td>"
         '<td class="' + imp_class(r.get("implication")) + '">' + esc(r.get("implication")) + "</td>"
         "<td>" + level_cell(r) + "</td>"
-        "</tr>" for r in rows)
+        "</tr>" for r, _l, _y, _u in zip(rows, _lv, _ya, _un))
     return ("<table>" + head + "<tbody>" + body + "</tbody></table>" + opposite_adjusted_note(rows)
             + small_base_note(rows) + promote_note(rows))
 
@@ -1766,6 +1553,280 @@ GUIDE_ROWS_ON_PAGE = 14
 
 TRIM = {"n": 0, "dropped": []}
 REF = {"tight": 0}
+import compute as _cm
+from collections import Counter as _Counter
+
+_MONEY_VALUES = {}
+_MSCALE = {"k": 1e3, "K": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
+_MORDER = ("k", "M", "B", "T")
+UNIT = {"L": "M", "seen": None}
+_MTOK = re.compile(r"(?P<sg>[−+]?)(?P<cur>[A-Z]{1,3}\$|[A-Z]{3}|[$€£¥₹₩₽])"
+                   r"(?P<n>\d{1,3}(?:,\d{3})*\.\d{2})(?P<suf>[KMBT])(?![A-Za-z0-9])")
+_PER_UNIT_NAME = re.compile(r"\beps\b|per[ -]?share|/\s*share|\bdps\b|\bper\b|\barpu\b|\barpa\b|"
+                            r"\basp\b|average (?:selling )?price|\bprice\b|\brevpar\b|\badr\b|"
+                            r"\byield\b|\brate\b|\bauv\b|\baverage\b|\bavg\b", re.I)
+
+
+def _letter(v):
+    """InSync's magnitude letter for a full value: T, B, M, k or ''."""
+    a = abs(v)
+    for cut, L in ((1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "k")):
+        if a >= cut:
+            return L
+    return ""
+
+
+def _common(letters):
+    """The most common letter; a tie goes to the smaller unit. '' when there is none."""
+    c = _Counter(L for L in letters if L)
+    return max(c, key=lambda L: (c[L], -_MORDER.index(L))) if c else ""
+
+
+def _count(vals):
+    """Counting pass: record the letter of every money figure a table or box prints."""
+    if UNIT["seen"] is not None:
+        UNIT["seen"].update(L for L in (_letter(v) for v in vals) if L)
+
+
+def render_page(build, *args):
+    """Run the page builder twice: once to count the money letters, once to print in the
+    company unit (the most common letter; 'M' when the page prints no money figure)."""
+    UNIT["L"], UNIT["seen"] = "M", _Counter()
+    try:
+        build(*args)
+        UNIT["L"] = _common(UNIT["seen"].elements()) or "M"
+    finally:
+        UNIT["seen"] = None
+    return build(*args)
+
+
+def _mdp(L):
+    return 0 if L in ("k", "K", "M") else 2
+
+
+def _tok_value(m):
+    key = m.group("cur") + m.group("n") + m.group("suf")
+    v = _MONEY_VALUES.get(key)
+    if v is None:
+        seen = _cm._MONEY_SEEN.get(key) or ()
+        v = next(iter(seen)) if len(seen) == 1 else None
+    if v is None:
+        v = float(m.group("n").replace(",", "")) * _MSCALE[m.group("suf")]
+    return -abs(v) if m.group("sg") == "−" else abs(v)
+
+
+def _mnum(v, L, plus=False):
+    """A table money figure with no mark and no letter: "22,970", "−4,294,600", "1,035.67"."""
+    num = fmt_number(abs(v) / _MSCALE[L], _mdp(L))
+    return ("−" if (v < 0 and num.strip("0.,")) else ("+" if plus else "")) + num
+
+
+def _mfig(cur, v, L, plus=False):
+    """A figure carrying its mark and letter: "₩1,248.52T", "$155,606M", "IDR 32,158M"."""
+    n = _mnum(v, L, plus)
+    sg = n[0] if n[:1] in ("−", "+") else ""
+    return sg + cur + (" " if cur.isalpha() else "") + n[len(sg):] + L
+
+
+def _row_unit(vals):
+    """The company unit, or the row's own most common letter when a figure would print 0 /
+    0.00 in it, or a figure needs more than 9
+    digits before the point."""
+    L = UNIT["L"]
+    vs = [abs(v) for v in vals if v]
+    if not vs:
+        return L
+    s = _MSCALE[L]
+    if (any(a / s >= 1e9 for a in vs)
+            or any(not fmt_number(a / s, _mdp(L)).strip("0.,") for a in vs)):
+        own = _common(_letter(a) for a in vs)
+        if own and own != L:
+            return own
+    return L
+
+
+def _lvl_money(r, v=None):
+    """(currency, value) when a level cell is a money aggregate, else None (flevel's own rules)."""
+    if v is None:
+        v = r.get("display_value", r.get("latest_value"))
+    if v is None or r.get("kind") == "pre_growth" or r.get("unit_status") == "conflicted":
+        return None
+    lab = r.get("unit_label")
+    if lab in ("billions", "millions", "thousands"):
+        v = r["latest_value"] if r.get("latest_value") is not None else \
+            v * {"billions": 1e9, "millions": 1e6, "thousands": 1e3}[lab]
+        lab = "currency"
+    if lab == "count" and r.get("currency"):
+        lab = "currency"
+    cur = str(r.get("currency") or "")
+    if lab not in (None, "currency") or not cur or abs(v) < 1e3:
+        return None
+    if _PER_UNIT_NAME.search(str(r.get("display") or "") + " " + str(r.get("name") or "")):
+        return None
+    return cur, v
+
+
+def _lvl_unit(r, v=None):
+    """(currency or '', value) when a level cell is a per-share / per-unit amount or a count
+    (house rule section 2: its own letter on the row name, 2 dp), else None."""
+    if v is None:
+        v = r.get("display_value", r.get("latest_value"))
+    if v is None or r.get("kind") == "pre_growth" or r.get("unit_status") == "conflicted":
+        return None
+    if _lvl_money(r, v) is not None:
+        return None
+    lab = r.get("unit_label")
+    if lab in ("billions", "millions", "thousands"):
+        v = r["latest_value"] if r.get("latest_value") is not None else \
+            v * {"billions": 1e9, "millions": 1e6, "thousands": 1e3}[lab]
+        lab = "currency"
+    cur = str(r.get("currency") or "")
+    if lab == "count":
+        return cur, v
+    if lab in (None, "currency") and cur:
+        return cur, v
+    return None
+
+
+def _mbox_level(item, legacy):
+    """A tile's level: the company unit (or the box's own letter, row exception) with its mark."""
+    if not item:
+        return legacy
+    _count([item[1]])
+    return esc(_mfig(item[0], item[1], _row_unit([item[1]])))
+
+
+def _mbox_text(text):
+    """A tile holding money figures _money wrote ("$22.97B to $23.40B"): re-printed together in
+    the company unit (or the box's own letter), each with its mark and letter."""
+    if text is None:
+        return text
+    toks = [m for m in _MTOK.finditer(str(text)) if m.group("suf") != "K"]
+    if not toks:
+        return text
+    vals = [_tok_value(m) for m in toks]
+    _count(vals)
+    L = _row_unit(vals)
+    return _MTOK.sub(lambda m: (_mfig(m.group("cur"), _tok_value(m), L, m.group("sg") == "+")
+                                if m.group("suf") != "K" else m.group(0)), str(text))
+
+
+def _mlabel(cur, L, stated=False):
+    """The unit as a header or row name carries it: " ($M)", " (KRW T unless stated)"."""
+    return " (" + cur + (" " if cur.isalpha() else "") + L + (" unless stated" if stated else "") + ")"
+
+
+def _ulabel(cur, L):
+    """A per-share / per-unit / count row's unit on its name: " (₩ k)", " ($)", " (k)"."""
+    t = " ".join(x for x in (cur, L) if x)
+    return (" (" + t + ")") if t else ""
+
+
+def _mplace(keys, allmoney, rowL, extra=()):
+    """keys: the one currency of each row's money figures ('' = none, None = two or more);
+    allmoney: every cell carrying a figure in a money column is money (or states its own unit);
+    rowL: each row's letter; extra: per-row names already stated (per-unit rows). -> (header
+    suffix, per-row name suffix, per-row strip). All money in one currency: the company unit
+    goes in the headers and an exception row names its own; else on each money row's name, and
+    a two-currency row keeps its marks."""
+    L = UNIT["L"]
+    extra = list(extra) or [""] * len(keys)
+    cs = {k for k in keys if k != ""}
+    strip = [bool(k) for k in keys]
+    if allmoney and len(cs) == 1 and None not in cs:
+        cur = next(iter(cs))
+        names = [(_mlabel(cur, rl) if (k and rl != L) else "") or x
+                 for k, rl, x in zip(keys, rowL, extra)]
+        return _mlabel(cur, L, any(names)), names, strip
+    return "", [(_mlabel(k, rl) if k else "") or x for k, rl, x in zip(keys, rowL, extra)], strip
+
+
+def _munit_rows(pcols, n):
+    """Per-share / per-unit / count cells: each row in its own most common letter, 2 dp, plain;
+    -> (per-column cell texts or None, per-row name suffix)."""
+    out = [[None] * n for _ in pcols]
+    names = [""] * n
+    for i in range(n):
+        its = [col[i] for col in pcols if col[i]]
+        if not its:
+            continue
+        L = _common(_letter(v) for _c, v in its)
+        for j, col in enumerate(pcols):
+            if col[i]:
+                out[j][i] = esc(fmt_number(col[i][1] / (_MSCALE[L] if L else 1), 2))
+        names[i] = _ulabel(its[0][0], L)
+    return out, names
+
+
+def _mtable_items(cols, legacy, pcols=None):
+    """Level columns of one table (headline, ranked, context). cols: per column, per row a
+    (currency, value) money item or None; legacy: the matching cell text when not money; pcols:
+    the same shape for per-share / per-unit / count items. -> (per-column cell texts, header
+    suffix, per-row name suffix)."""
+    n = len(legacy[0]) if legacy else 0
+    pcols = pcols or [[None] * n for _ in cols]
+    pout, pnames = _munit_rows(pcols, n)
+    its = [it for col in cols for it in col if it]
+    if not its:
+        return ([[po[i] if po[i] is not None else lg[i] for i in range(n)]
+                 for lg, po in zip(legacy, pout)], "", pnames)
+    _count(v for _c, v in its)
+    rowL = [_row_unit([col[i][1] for col in cols if col[i]]) for i in range(n)]
+    keys = []
+    for i in range(n):
+        cs = {col[i][0] for col in cols if col[i]}
+        keys.append("" if not cs else (cs.pop() if len(cs) == 1 else None))
+    allmoney = all(col[i] or pc[i] or not re.search(r"\d", str(lg[i] or ""))
+                   for col, pc, lg in zip(cols, pcols, legacy) if any(col) for i in range(n))
+    head, names, strip = _mplace(keys, allmoney, rowL, pnames)
+    out = [[(esc(_mnum(it[1], rowL[i])) if strip[i] else esc(_mfig(it[0], it[1], rowL[i]))) if it
+            else (po[i] if po[i] is not None else lg[i]) for i, it in enumerate(col)]
+           for col, lg, po in zip(cols, legacy, pout)]
+    return out, head, names
+
+
+def _mtable_text(cols, allow_k=False):
+    """Text columns of one table (cash panel, guidance tables) holding money figures that _money
+    wrote ("$22.97B to $23.40B"). Each money figure is re-printed in the company unit (or its
+    row's own letter), plain when its row has one currency. -> (columns, header suffix, per-row
+    name suffix); a column with no money figure gets no header suffix from the caller's choice."""
+    n = len(cols[0]) if cols else 0
+    ok = (lambda m: allow_k or m.group("suf") != "K")
+    toks = [m for col in cols for t in col for m in _MTOK.finditer(str(t or "")) if ok(m)]
+    if not toks:
+        return [list(c) for c in cols], "", [""] * n
+    _count(_tok_value(m) for m in toks)
+    rowL = [_row_unit([_tok_value(m) for col in cols for m in _MTOK.finditer(str(col[i] or ""))
+                       if ok(m)]) for i in range(n)]
+    keys = []
+    for i in range(n):
+        cs = {m.group("cur") for col in cols for m in _MTOK.finditer(str(col[i] or "")) if ok(m)}
+        keys.append("" if not cs else (cs.pop() if len(cs) == 1 else None))
+    _has = [[any(ok(m) for m in _MTOK.finditer(str(t or ""))) for t in col] for col in cols]
+    allmoney = all(h or not re.search(r"\d", str(t or ""))
+                   for col, hs in zip(cols, _has) if any(hs) for t, h in zip(col, hs))
+    head, names, strip = _mplace(keys, allmoney, rowL)
+
+    def fig(m, plain, L):
+        if not ok(m):
+            return m.group(0)
+        v, plus = _tok_value(m), m.group("sg") == "+"
+        return _mnum(v, L, plus) if plain else _mfig(m.group("cur"), v, L, plus)
+
+    return [[None if t is None else _MTOK.sub(lambda m, s=strip[i], L=rowL[i]: fig(m, s, L), str(t))
+             for i, t in enumerate(col)] for col in cols], head, names
+
+
+def _mname(suffix):
+    """A row name's unit, in its own span so the name itself still reads ">name<" to the gates."""
+    return ('<span class="mu">' + esc(suffix) + '</span>') if suffix else ""
+
+
+def _mhead(col, head):
+    """The header suffix for a text column (as given, before _mtable_text) that holds a money
+    figure, else ''."""
+    return head if head and any(_MTOK.search(str(t or "")) for t in col) else ""
+
 
 
 def _trim_rows(rows, caption):
@@ -1897,10 +1958,8 @@ def commentary_block(r, commentary, p):
             " &middot; verified management commentary</div></div>")
 
 
-def as_level(r, value, ref=None):
-    if value is None:
-        return "n/a"
-    return flevel({
+def _as_dict(r, value):
+    return {
         "display_value": value,
         "unit": r.get("unit"),
         "kind": r.get("kind"),
@@ -1908,7 +1967,15 @@ def as_level(r, value, ref=None):
         "unit_decimals": r.get("unit_decimals", 2),
         "unit_status": r.get("unit_status"),
         "currency": r.get("currency"),
-    }, ref)
+        "display": r.get("display"),
+        "name": r.get("name"),
+    }
+
+
+def as_level(r, value, ref=None):
+    if value is None:
+        return "n/a"
+    return flevel(_as_dict(r, value), ref)
 
 
 def forward_bar(r):
@@ -2101,29 +2168,32 @@ def cash_block(p, commentary=None):
                   if r.get("label") in ("Operating Cash Flow", "Free Cash Flow",
                                         "Capital Expenditure")]
     _proven = bool(_cash_rows) and all(r.get("period_basis") == "quarterly" for r in _cash_rows)
-    head = ("<thead><tr><th>Panel line</th><th>Latest (" + _lq + ")</th>"
-            "<th>Year ago</th>"
-            "<th>Y/Y</th><th>Vs revenue growth</th><th>Read</th></tr></thead>")
-
     def _cash_lvl(v, unit):
         return v if v else "n/a"
 
+    _crows = cc.get("rows", [])
+    _cc = [[r.get("level_display") for r in _crows], [r.get("prior_level_display") for r in _crows]]
+    (_cl, _cp), _uh, _un = _mtable_text(_cc, True)
+    _h1, _h2 = (esc(_mhead(c, _uh)) for c in _cc)
+    head = ("<thead><tr><th>Panel line</th><th>Latest (" + _lq + ")" + _h1 + "</th>"
+            "<th>Year ago" + _h2 + "</th>"
+            "<th>Y/Y</th><th>Vs revenue growth</th><th>Read</th></tr></thead>")
     body = "".join(
         "<tr>"
-        '<td class="name">' + esc(r.get("display") or r["label"])
+        '<td class="name">' + esc(r.get("display") or r["label"]) + _mname(_u)
         + (' <span class="mf">(three months)</span>' if (_proven and r.get("label") in
            ("Operating Cash Flow", "Free Cash Flow", "Capital Expenditure")) else
            (' <span class="mf">(period end)</span>' if re.search(
                r"receivable|inventor|payable|deferred revenue|balance", str(r.get("display") or r.get("label") or ""), re.I)
             and not re.search(r"days", str(r.get("display") or r.get("label") or ""), re.I) else ''))
         + "</td>"
-        '<td class="num">' + esc(_cash_lvl(r.get("level_display"), None)) + "</td>"
-        '<td class="num">' + esc(_cash_lvl(r.get("prior_level_display"), None)) + "</td>"
+        '<td class="num">' + esc(_cash_lvl(_l, None)) + "</td>"
+        '<td class="num">' + esc(_cash_lvl(_y, None)) + "</td>"
         '<td class="num">' + (fgrowth(r.get("latest_growth"), r.get("unit", "pct"))
                               if r.get("latest_growth") is not None else "n/a") + "</td>"
         '<td class="num">' + (faccel(r.get("gap_versus_revenue"), "pct")
                               if r.get("gap_versus_revenue") is not None else "n/a") + "</td>"
-        "<td>" + esc(r.get("status")) + "</td></tr>" for r in cc.get("rows", []))
+        "<td>" + esc(r.get("status")) + "</td></tr>" for r, _l, _y, _u in zip(_crows, _cl, _cp, _un))
     nd = cc.get("not_disclosed") or []
     nd_txt = (" Not in this scan: " + esc(", ".join(nd)) + ".") if nd else ""
     q = cc.get("quality_note")
@@ -2148,22 +2218,6 @@ def cash_block(p, commentary=None):
                    + ' quarterly or year-to-date.')
     return (tbl + '<p class="note">' + esc(cc.get("conclusion", "")) + nd_txt + ev_txt
             + "</p>" + cm_html + qh)
-
-
-def guide_display(row):
-    raw = row.get("guide_text")
-    mid = row.get("guide_midpoint")
-    if mid is None:
-        return '<span title="' + esc(raw) + '">' + guide_text(raw) + "</span>"
-    unit = row.get("unit", "pct")
-    shown = (fmt_pct_level(mid) if unit == "bps"
-             else flevel({"latest_value": mid, "unit": unit}))
-    band = re.search(r"(\u00b1|\+/-)\s*([\d.]+\s*%?)", str(raw or ""))
-    if band:
-        shown += " \u00b1 " + band.group(2)
-    elif re.search(r"\bto\b|(?<=[\d%])\s*-\s*(?=[\d$])", str(raw or "")):
-        shown += " (midpoint)"
-    return '<span title="' + esc(raw) + '">' + esc(shown) + "</span>"
 
 
 UNCOMPARED_REASON = {
@@ -2209,23 +2263,30 @@ def delivered_block(g, heading=None, ranked=None):
              if n.get("targets_latest") and n.get("note_value") is not None]
     if not rows and not notes:
         return ""
-    head = ("<thead><tr><th>Metric</th><th>Guided for " + esc(g.get("latest_quarter") or "")
-            + "</th><th>Reported</th><th>Versus guide</th></tr></thead>")
+    _nt = [n for n in notes if n.get("matched_gap_display")]
+    _gc = [[r.get("guide_display_text") for r in rows] + [n.get("note_value_display") for n in _nt],
+           [r.get("actual_display") for r in rows] + [n.get("matched_level_display") for n in _nt],
+           [r.get("versus_display") for r in rows] + [n.get("matched_gap_display") for n in _nt]]
+    (_cg, _ca, _cv), _uh, _un = _mtable_text(_gc)
+    _h1, _h2, _h3 = (esc(_mhead(c, _uh)) for c in _gc)
+    head = ("<thead><tr><th>Metric</th><th>Guided for " + esc(g.get("latest_quarter") or "") + _h1
+            + "</th><th>Reported" + _h2 + "</th><th>Versus guide" + _h3 + "</th></tr></thead>")
     body = "".join(
         "<tr>"
-        '<td class="name">' + esc(r.get("display") or r["name"]) + "</td>"
+        '<td class="name">' + esc(r.get("display") or r["name"]) + _mname(_un[i]) + "</td>"
         '<td class="num"><span title="' + esc(str(r.get("guide_text") or "")) + '">'
-        + esc(r.get("guide_display_text") or ("qualitative" if r.get("guide_kind") == "qualitative" else "")) + "</span></td>"
-        '<td class="num">' + esc(r.get("actual_display") or "n/a") + "</td>"
-        "<td>" + esc(r.get("versus_display") or "") + "</td></tr>" for r in rows)
+        + esc(_cg[i] or ("qualitative" if r.get("guide_kind") == "qualitative" else "")) + "</span></td>"
+        '<td class="num">' + esc(_ca[i] or "n/a") + "</td>"
+        "<td>" + esc(_cv[i] or "") + "</td></tr>" for i, r in enumerate(rows))
+    _o = len(rows)
     body += "".join(
         "<tr>"
-        '<td class="name">' + esc(n.get("matched_display") or "") + "</td>"
+        '<td class="name">' + esc(n.get("matched_display") or "") + _mname(_un[_o + j]) + "</td>"
         '<td class="num"><span title="' + src_text(n.get("text") or "") + '">'
-        + esc(n.get("note_value_display") or "") + "</span></td>"
-        '<td class="num">' + esc(n.get("matched_level_display") or "") + "</td>"
-        "<td>" + esc(n.get("matched_gap_display") or "") + "</td></tr>"
-        for n in notes if n.get("matched_gap_display"))
+        + esc(_cg[_o + j] or "") + "</span></td>"
+        '<td class="num">' + esc(_ca[_o + j] or "") + "</td>"
+        "<td>" + esc(_cv[_o + j] or "") + "</td></tr>"
+        for j, n in enumerate(_nt))
     src = [n for n in notes if n.get("matched_gap_display") and n.get("text")]
     foot = ""
     if src:
@@ -2280,20 +2341,33 @@ def forward_block(g, prose, heading=None):
         return ""
     parts = [('<div class="sublab">' + esc(heading) + "</div>") if heading else ""]
     if scored or notes or fwd_unc:
-        head = ("<thead><tr><th>Metric</th><th>Latest y/y</th>"
-                "<th>Guide for " + nq + "</th><th>Implied y/y</th>"
+        _fu = fwd_unc[:max(1, 4 - 2 * REF["tight"])]
+        _o1, _o2 = len(scored), len(scored) + len(_fu)
+        _gc = [[fgrowth(r.get("latest_growth"), r.get("unit", "pct")) for r in scored]
+               + [fgrowth(o.get("latest_growth"), o.get("unit", "pct"))
+                  if o.get("latest_growth") is not None else None for o in _fu]
+               + [n.get("matched_level_display") for n in notes[:2]],
+               [r.get("guide_display_text") for r in scored]
+               + [o.get("guide_display_text") for o in _fu]
+               + [n.get("note_value_display") for n in notes[:2]]]
+        (_cl, _cg), _uh, _un = _mtable_text(_gc)
+        _cl = _cl[_o2:]
+        _h1, _h2 = (esc(_mhead(c, _uh)) for c in _gc)
+        head = ("<thead><tr><th>Metric</th><th>Latest y/y" + _h1 + "</th>"
+                "<th>Guide for " + nq + _h2 + "</th><th>Implied y/y</th>"
                 "<th>Guide implication</th></tr></thead>")
         body = "".join(
             "<tr>"
-            '<td class="name">' + esc(r.get("display") or r["name"]) + "</td>"
+            '<td class="name">' + esc(r.get("display") or r["name"]) + _mname(_un[i]) + "</td>"
             '<td class="num">' + fgrowth(r.get("latest_growth"), r.get("unit", "pct")) + "</td>"
             '<td class="num"><span title="' + esc(str(r.get("guide_text") or "")) + '">'
-            + esc(r.get("guide_display_text") or ("qualitative" if r.get("guide_kind") == "qualitative" else "")) + "</span></td>"
+            + esc(_cg[i] or ("qualitative" if r.get("guide_kind") == "qualitative" else "")) + "</span></td>"
             '<td class="num">' + fgrowth(r.get("guide_implied_growth"),
                                          r.get("unit", "pct")) + "</td>"
             "<td>" + ("n/m" if r.get("verdict") == "unparsed" else
                       esc(r.get("verdict_display") or r["verdict"]).capitalize())
-            + "</td></tr>" for r in scored)
+            + "</td></tr>" for i, r in enumerate(scored))
+
         def _worded(o):
             t = str(o.get("guide_text") or "")
             if re.search(r"(lower|higher|above|below|less|more)\s+than\s+[\d.]+\s*%|"
@@ -2306,24 +2380,24 @@ def forward_block(g, prose, heading=None):
             return esc(UNCOMPARED_REASON.get(o.get("reason"), "not comparable"))
         body += "".join(
             "<tr>"
-            '<td class="name">' + esc(o.get("display") or o["name"]) + "</td>"
+            '<td class="name">' + esc(o.get("display") or o["name"]) + _mname(_un[_o1 + k]) + "</td>"
             '<td class="num">' + (fgrowth(o.get("latest_growth"), o.get("unit", "pct"))
                                   if o.get("latest_growth") is not None else "&ndash;") + "</td>"
-            '<td class="num">' + (esc(o["guide_display_text"]) if o.get("guide_display_text")
+            '<td class="num">' + (esc(_cg[_o1 + k]) if o.get("guide_display_text")
                                   else '<span class="src-text">' + src_text(o.get("guide_text") or "")
                                   + "</span>") + "</td>"
             '<td class="num">&ndash;</td>'
             "<td>" + _worded(o)
-            + "</td></tr>" for o in fwd_unc[:max(1, 4 - 2 * REF["tight"])])
+            + "</td></tr>" for k, o in enumerate(_fu))
         body += "".join(
             "<tr>"
-            '<td class="name">' + esc(n.get("matched_display") or "") + "</td>"
-            '<td class="num">' + esc(n.get("matched_level_display") or "") + "</td>"
+            '<td class="name">' + esc(n.get("matched_display") or "") + _mname(_un[_o2 + j]) + "</td>"
+            '<td class="num">' + esc(_cl[j] or "") + "</td>"
             '<td class="num"><span title="' + src_text(n.get("text") or "") + '">'
-            + esc(n.get("note_value_display") or "") + "</span></td>"
+            + esc(_cg[_o2 + j] or "") + "</span></td>"
             '<td class="num">n/a</td>'
             "<td>company outlook, stated as a single figure</td></tr>"
-            for n in notes[:2])
+            for j, n in enumerate(notes[:2]))
         parts.append("<table>" + head + "<tbody>" + body + "</tbody></table>")
         if _fcut or len(fwd_unc) > max(1, 4 - 2 * REF["tight"]):
             parts.append('<p class="note">Further guides for ' + nq + ' are retained in the audit record for this run.</p>')
@@ -2350,20 +2424,22 @@ def guidance_block(p, prose, tables=True):
     else:
         parts = [delivered_block(g, ranked=_ranked_codes(p)) if tables else ""]
     if scored and tables:
+        _gc = [[r.get("guide_display_text") for r in scored]]
+        (_cg,), _uh, _un = _mtable_text(_gc)
         head = ("<thead><tr><th>Metric</th><th>Latest y/y</th>"
-                "<th>Guide for " + nq + "</th><th>Implied y/y</th>"
+                "<th>Guide for " + nq + esc(_mhead(_gc[0], _uh)) + "</th><th>Implied y/y</th>"
                 "<th>Guide implication</th></tr></thead>")
         body = "".join(
             "<tr>"
-            '<td class="name">' + esc(r.get("display") or r["name"]) + "</td>"
+            '<td class="name">' + esc(r.get("display") or r["name"]) + _mname(_un[i]) + "</td>"
             '<td class="num">' + fgrowth(r.get("latest_growth"), r.get("unit", "pct")) + "</td>"
             '<td class="num"><span title="' + esc(str(r.get("guide_text") or "")) + '">'
-            + esc(r.get("guide_display_text") or ("qualitative" if r.get("guide_kind") == "qualitative" else "")) + "</span></td>"
+            + esc(_cg[i] or ("qualitative" if r.get("guide_kind") == "qualitative" else "")) + "</span></td>"
             '<td class="num">' + fgrowth(r.get("guide_implied_growth"),
                                          r.get("unit", "pct")) + "</td>"
             "<td>" + ("n/m" if r.get("verdict") == "unparsed" else
                       esc(r.get("verdict_display") or r["verdict"]).capitalize())
-            + "</td></tr>" for r in scored)
+            + "</td></tr>" for i, r in enumerate(scored))
         parts.append("<table>" + head + "<tbody>" + body + "</tbody></table>")
         parts.append('<p class="note">Guides are the company\'s own as the provider '
                      'returned them; reported figures are the actuals every other table '
@@ -2482,11 +2558,15 @@ def guidance_block(p, prose, tables=True):
 
             return esc(out)
         if _rel:
+            _gc = [[o.get("guide_display_text") for o in _rel[:_CAP]]]
+            (_cg,), _uh, _un = _mtable_text(_gc)
+            _relh = esc(_mhead(_gc[0], _uh))
+            _ch = [_change(o) for o in _rel[:_CAP]]
             _body = "".join(
                 "<tr>"
-                '<td class="name">' + esc(o.get("display") or o["name"]) + "</td>"
+                '<td class="name">' + esc(o.get("display") or o["name"]) + _mname(_un[i]) + "</td>"
                 "<td>" + esc(o.get("_period_label") or o.get("target_period")) + "</td>"
-                '<td class="num">' + (esc(o["guide_display_text"]) if o.get("guide_display_text")
+                '<td class="num">' + (esc(_cg[i]) if o.get("guide_display_text")
                                       else ('<span class="src-text">' + src_text(o.get("guide_text") or "")
                                             + "</span>")) + "</td>"
                 "<td>" + esc(o.get("source_period"))
@@ -2494,8 +2574,8 @@ def guidance_block(p, prose, tables=True):
                    if o.get("source_period") and p.get("latest_quarter")
                    and str(o.get("source_period")).upper() != str(p.get("latest_quarter")).upper()
                    else "") + "</td>"
-                "<td>" + _change(o) + "</td></tr>"
-                for o in _rel[:_CAP])
+                "<td>" + _ch[i] + "</td></tr>"
+                for i, o in enumerate(_rel[:_CAP]))
             _lev = {e.get("ltcode"): e for e in (p.get("label_evidence") or [])}
             _gl = []
             for o in _rel[:_CAP]:
@@ -2514,7 +2594,7 @@ def guidance_block(p, prose, tables=True):
                              'year-ago base in the Company outlook table on the reference page.</p>')
             parts.append('<p class="note"><b>Change this year</b> compares the latest guide with the one it replaced; guides in words are quoted as given.</p>'
                          "<table><thead><tr><th>Guided line</th><th>For</th>"
-                         "<th>Latest guide</th><th>Given with</th><th>Change this year</th></tr></thead>"
+                         "<th>Latest guide" + _relh + "</th><th>Given with</th><th>Change this year</th></tr></thead>"
                          "<tbody>" + _body + "</tbody></table>" + _glnote
                          + (('<p class="note"><b>Also changed this year:</b> '
                              + esc(", ".join(str(o.get("display") or o.get("name")) for o in _left[:8]))
@@ -2528,20 +2608,19 @@ def guidance_block(p, prose, tables=True):
     live = [n for n in notes
             if (n.get("targets_next") or n.get("targets_latest"))
             and not n.get("matched_gap_display")] if tables else []
-    if True:
-        _tol = " ".join(str(x.get("tolerance_source") or "")
-                        for b in ("scored", "delivered", "other_horizon", "forward_uncompared",
-                                  "delivered_uncompared", "revisions")
-                        for x in (g.get(b) or []))
-        _cq = {str(c.get(k) or "").strip() for c in (g.get("component_checks") or [])
-               for k in ("cc_text", "fx_text", "ma_text", "total_text")}
-        _hl = [n for n in notes if n.get("headline_annual") and n not in live
-               and str(n.get("text") or "").strip() not in _tol
-               and str(n.get("text") or "").strip() not in _cq]
-        _hl.sort(key=lambda n: (0 if re.search(r"earnings per share|\beps\b|\bffo\b",
-                                                str(n.get("label")) + " " + str(n.get("text")), re.I)
-                                else 1, str(n.get("label") or "")))
-        live = (live + _hl)[:4]
+    _tol = " ".join(str(x.get("tolerance_source") or "")
+                    for b in ("scored", "delivered", "other_horizon", "forward_uncompared",
+                              "delivered_uncompared", "revisions")
+                    for x in (g.get(b) or []))
+    _cq = {str(c.get(k) or "").strip() for c in (g.get("component_checks") or [])
+           for k in ("cc_text", "fx_text", "ma_text", "total_text")}
+    _hl = [n for n in notes if n.get("headline_annual") and n not in live
+           and str(n.get("text") or "").strip() not in _tol
+           and str(n.get("text") or "").strip() not in _cq]
+    _hl.sort(key=lambda n: (0 if re.search(r"earnings per share|\beps\b|\bffo\b",
+                                            str(n.get("label")) + " " + str(n.get("text")), re.I)
+                            else 1, str(n.get("label") or "")))
+    live = (live + _hl)[:4]
     if live:
         parts.append('<div class="sublab">B. Management commentary on the outlook</div>')
         parts.append(outlook_notes_block(live))
@@ -2660,12 +2739,14 @@ def monitor_table(p):
         return '<p class="note">No monitorable variable followed from this quarter.</p>'
     head = ("<thead><tr><th>What changed</th><th>Question for next quarter</th>"
             "<th>InSync continuation level</th></tr></thead>")
+    _cf = [r["current_fact"] for r in rows[:5]]
+    _np = [r["next_proof"] for r in rows[:5]]
     body = "".join(
         "<tr>"
         '<td class="name">' + esc(r["variable"]) + "<br><span class=\"mf\">"
-        + esc(r["current_fact"]) + "</span></td>"
+        + esc(_cf[i]) + "</span></td>"
         "<td>" + esc(r.get("question") or "") + "</td>"
-        "<td>" + esc(r["next_proof"]) + "</td></tr>" for r in rows[:5])
+        "<td>" + esc(_np[i]) + "</td></tr>" for i, r in enumerate(rows[:5]))
     return "<table>" + head + "<tbody>" + body + "</tbody></table>"
 
 
@@ -2688,19 +2769,21 @@ def context_table(p):
     rows = _context_rows(p)
     if not rows:
         return ""
-    head = ("<thead><tr><th>Metric</th><th>Latest</th><th>Current YoY Change</th>"
+    (_lv,), _uh, _un = _mtable_items([[_lvl_money(r) for r in rows]], [[flevel(r) for r in rows]],
+                                     [[_lvl_unit(r) for r in rows]])
+    head = ("<thead><tr><th>Metric</th><th>Latest" + esc(_uh) + "</th><th>Current YoY Change</th>"
             "<th>Prior Quarter's YoY Change</th><th>Change in YoY Growth Pace</th>"
             "<th>Historical Unusualness</th><th>Read on Pace</th></tr></thead>")
     body = "".join(
         "<tr>"
-        '<td class="name">' + esc(r.get("display") or r["name"]) + flag_tags(r) + "</td>"
-        '<td class="num">' + flevel(r) + "</td>"
+        '<td class="name">' + esc(r.get("display") or r["name"]) + _mname(_u) + flag_tags(r) + "</td>"
+        '<td class="num">' + _l + "</td>"
         '<td class="num">' + fgrowth(r.get("growth_printed", r["latest_growth"]), r["unit"]) + "</td>"
         '<td class="num">' + fgrowth(r["prev_growth"], r["unit"]) + "</td>"
         '<td class="num">' + faccel(r.get("accel_printed", r["latest_accel"]), r["unit"]) + "</td>"
         "<td>" + esc(funusual(r["z_display"])) + "</td>"
         '<td title="' + esc(r.get("implication_reason") or "") + '">'
-        + esc(r.get("implication")) + pace_tag(r) + "</td></tr>" for r in rows)
+        + esc(r.get("implication")) + pace_tag(r) + "</td></tr>" for r, _l, _u in zip(rows, _lv, _un))
     return ('<table>' + head + "<tbody>" + body + "</tbody></table>"
             '<p class="note">Big moves in their own units that are ordinary for these '
             'lines, so they are shown here and not counted as inflections.'
@@ -3178,45 +3261,6 @@ def _guide_importance(o):
     return None
 
 
-def _revisions_shown(g, rank=None):
-    rev = [r for r in (g.get("revisions") or [])
-           if rank is None or r.get("ltcode") in rank or r.get("in_scan")
-           or _guide_importance(r) is not None]
-
-    def _rk(r):
-        i = _guide_importance(r)
-        return (i if i is not None else 50, (rank or {}).get(r.get("ltcode"), 999))
-    return sorted(rev, key=_rk)[:6]
-
-
-def revisions_block(g, rank=None):
-    rev = _revisions_shown(g, rank)
-    if not rev:
-        return ""
-
-    def _chg(r):
-        if r.get("midpoint_change_bps") is not None:
-            return " (midpoint %s bps)" % fmt_number(r["midpoint_change_bps"], 0, True)
-        if r.get("midpoint_change_pct") is not None:
-            return " (midpoint %s%%)" % fmt_number(r["midpoint_change_pct"], 1, True)
-        return ""
-    body = "".join(
-        "<tr>"
-        '<td class="name">' + esc(r.get("display")) + "</td>"
-        "<td>" + esc(r.get("target_period")) + "</td>"
-        '<td class="num">' + esc(r.get("first_display") or r.get("first_text"))
-        + " <span class=\"tag\">" + esc(r.get("first_source_period")) + "</span></td>"
-        '<td class="num">' + esc(r.get("latest_display") or r.get("latest_text"))
-        + " <span class=\"tag\">" + esc(r.get("latest_source_period")) + "</span></td>"
-        "<td>" + esc(str(r.get("direction") or "")[:1].upper() + str(r.get("direction") or "")[1:])
-        + _chg(r) + "</td></tr>" for r in rev)
-    return ('<p class="note"><b>Full-year guides changed this year:</b> the earlier guide '
-            'against the latest. A guide given in words is quoted as given.</p>'
-            "<table><thead><tr><th>Guided line</th><th>For</th><th>Earlier guide</th>"
-            "<th>Latest guide</th><th>Change</th></tr></thead><tbody>" + body
-            + "</tbody></table>")
-
-
 def routing_block(p):
     r = p.get("sector_routing") or {}
     if r.get("classification_relation") == "proposed_unsupported":
@@ -3493,18 +3537,6 @@ def methodology(p):
             + not_scored_note(p))
 
 
-def closing_scope(p):
-    c = p.get("coverage") or {}
-    planned, scanned = c.get("series_planned") or 0, c.get("series_scanned") or 0
-    if planned <= scanned and scanned >= SCAN_BREADTH_FLOOR:
-        return ""
-    return ('<p class="note">Scoped to the ' + esc(scanned) + ' metrics this run '
-            'read of the ' + esc(planned or scanned) + ' the discovery plan found. '
-            'What to watch next is what these lines make measurable; the metrics '
-            'not read are named under Provenance And Method and nothing here '
-            'covers them.</p>')
-
-
 def build_html(p, prose, commentary=None):
     shape = check_prose_shape(prose or {})
     if shape:
@@ -3514,7 +3546,8 @@ def build_html(p, prose, commentary=None):
                            "of %d words." % (PROSE_CAP["setup"],
                                              BULLET_CAP["max_bullets"],
                                              BULLET_CAP["max_words"]))
-    guard = ('<div class="guard">' + esc(p["guard"]) + "</div>") if p.get("guard") else ""
+    guard = (('<div class="guard">' + esc(p["guard"]) + "</div>") if p.get("guard") else "") + "".join(
+        '<p class="note"><b>Data note.</b> ' + esc(n) + "</p>" for n in p.get("data_notes") or [])
     watch = ""
     return ("""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -3709,6 +3742,7 @@ def main():
 
     with open(args.computed, encoding="utf-8") as fh:
         p = json.load(fh)
+    _MONEY_VALUES.update({k: v for k, v in (p.get("money_values") or {}).items() if v is not None})
 
     if args.prepared_by:
         p["prepared_by"] = args.prepared_by.strip()
@@ -3726,8 +3760,21 @@ def main():
 
     commentary = {}
     if args.commentary and os.path.exists(args.commentary):
-        with open(args.commentary, encoding="utf-8") as fh:
-            commentary = json.load(fh) or {}
+        try:
+            with open(args.commentary, encoding="utf-8") as fh:
+                commentary = json.load(fh) or {}
+        except ValueError as e:
+            sys.stderr.write("WARNING: commentary %s could not be read (%s); rendered without "
+                             "it\n" % (args.commentary, e))
+            commentary = {}
+        if not isinstance(commentary, dict):
+            sys.stderr.write("WARNING: commentary is not a JSON object; rendered without it\n")
+            commentary = {}
+        _badc = [k for k, v in commentary.items() if not isinstance(v, dict)]
+        if _badc:
+            sys.stderr.write("WARNING: dropped commentary for %s (not an attribution object)\n"
+                             % ", ".join(map(str, _badc[:5])))
+            commentary = {k: v for k, v in commentary.items() if k not in _badc}
 
     os.makedirs(args.out_dir, exist_ok=True)
     stem = f"{ticker_slug(p['ticker'])}_Inflection_Monitor_{p['latest_quarter']}"
@@ -3737,7 +3784,7 @@ def main():
     BREAKS = {"before": set()}
 
     def _emit():
-        doc = build_html(p, prose, commentary)
+        doc = render_page(build_html, p, prose, commentary)
         parts = doc.split(SECT_MARK)
         out = [parts[0]]
         for k, seg in enumerate(parts[1:], 1):
@@ -3747,7 +3794,7 @@ def main():
         return "".join(out)
 
     def _sect_meta():
-        doc = build_html(p, prose, commentary)
+        doc = render_page(build_html, p, prose, commentary)
         labels = [re.sub(r"<[^>]+>", "", re.sub(r"\s+", " ", m)).strip()
                   for m in re.findall(r'<div class="label">(.*?)</div>', doc, re.S)]
         heads = []
@@ -3856,7 +3903,9 @@ def main():
               "budget_basis": ("caller supplied" if args.max_pages_explicit
                                else "derived from the material-inflection count"),
               "narrative_sections": sum(1 for v in prose.values() if v),
-              "commentary_metrics": len(commentary)}
+              "commentary_metrics": len(commentary),
+              "logo_missing": not any(os.path.exists(os.path.join(ASSETS, _n)) for _n in
+                                      ("insync_mark_b64.txt", "insync_logo_b64.txt"))}
     if not eng and args.no_pdf:
         result["pdf_note"] = "PDF not requested (--no-pdf): a test render, not a deliverable."
     elif not eng:

@@ -5,7 +5,7 @@ Workdir: `raw/` · `metric_map.json` · `data.json` · `overrides.json` · `revi
 ## metric_map.json
 `{"<id>": {"label", "fmt", "kind": "level"|"rate", "ltcode": [preferred, fallback…], "unit"}}`, e.g.
 `"gm": {"label": "Gross Margin on Home Sales", "fmt": "pct1", "kind": "rate", "ltcode": ["SD_S_141", "SD_S_143"], "unit": "pct"}`.
-unit: m ($M) · b · count · k ($k per unit) · pct · num. fmt: bn m int k knum pct1 pct2 usd2 usd3 num1 num2 days x (usd3 prints as usd2; bn/m pick $M/$B/$T per row; pct1/pct2 per row by the 5% rule).
+unit: m ($M) · b · count · k ($k per unit) · pct · num. fmt: bn m int k knum pct1 pct2 usd2 usd3 num1 num2 days x (usd3 prints as usd2; bn/m pick $M/$B/$T per row in prose tokens, while every TABLE prints money in the report's most common InSync unit, computed.json money_unit and metrics[id].table_unit, house-format.md; pct1/pct2 per row by the 5% rule). computed.json metrics[id].table_values holds the per-period values the evolution table prints.
 Optional: `guide_ltcode` (must be the same line item as the actual) · `native_yoy_ltcode` · `sign: -1` (outflows: absolute spend on
 every side) · `better: "higher" | "lower"` (REQUIRED for a graded line whose code is not declared in `assets/polarity_registry.json`, and for every
 company-specific `_S_` code of an issuer the registry entry does not list in `ticker_ids`;
@@ -20,7 +20,7 @@ lines; revenue and EPS are forward unless `forward: false`) · `fy_guide: false`
 `guide_verified {"<id>.<field>": {source, checked}}` (every guide shown) · `basis_override {id: reason}` · `polarity_override {id: reason}` ·
 `guidance_extra_rows [{label, prior, consensus, actual, vs_guide, vs_cons, new, consensus_next}]` ·
 per metric when needed: `actual_text`, `vs_guide_text`, `guide_*_text`. Script-written (do not edit): metrics values,
-resolved_code, basis, better, consensus*, forward, consensus_probe, kpi_universe, valuation (+history), fy_guide, overrides_log,
+resolved_code, basis, better, consensus*, forward, consensus_probe, kpi_universe, valuation (+history), short_interest, company.region, fy_guide, overrides_log,
 provenance, build_warnings.
 
 ## overrides.json (verbatim text + `source`; parsed in code; disclosed in Source)
@@ -46,7 +46,7 @@ col_prior, col_prior_sub, col_new, col_new_sub, frozen_tag, post_tag}` · `guide
 `<id>.` actual prior yago yoy seq (=qoq; Q/Q or H/H, label in {period.seq_label}) surprise verdict guide_pos consensus consensus_n consensus_low consensus_high guide_prior
 guide_new guide_new_mid vs_guide consensus_next new_mid_vs_cons_next v.<period> yoy.<period> alt_* · `reaction.` pre_price
 post_price chg index_chg day2 since peer.<SYM> · `val.` mcap ev pe_ntm ev_ebitda_ntm hist.<pe|ev_ebitda|pb>.<ltm|avg1y|avg3y|vs3y>
-· `fwd.<key>.` pre post chg pre_n post_n label · `guide.` mid_vs_frozen high_vs_frozen mid_vs_post frozen (growth mode:
+· `si.` text days pct date chg (short interest, InSync as returned; `n/a` / `—` when none) · `fwd.<key>.` pre post chg pre_n post_n label · `guide.` mid_vs_frozen high_vs_frozen mid_vs_post frozen (growth mode:
 implied_growth implied_growth_post guide_range pos pos_post) · `fy.`/`fy2.` prior new change direction consensus
 new_mid_vs_cons ytd · `d.<id>` · `i.<id>` · `f.<key>` · `co.name` `period` `period.next` `period.fy` `consensus.frozen_date`.
 `q.<key>` (a stored quote, printed in quotation marks) · `period.seq_label`.

@@ -51,14 +51,6 @@ def fmt_median(xs):
     return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2.0
 
 
-def _pf_raises(fn) -> bool:
-    try:
-        fn()
-        return False
-    except Exception:
-        return True
-
-
 def luminance(hex_color: str) -> float:
     h = hex_color.lstrip("#")
     r, g, b = (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
@@ -198,7 +190,7 @@ def main(argv=None) -> int:
         check("tampered pack fails verification",
               not build_pack.verify(built["manifest"])["ok"])
 
-    from insync_charts import dataquality as dq, observe
+    from insync_charts import dataquality as dq
 
     partial = {"chart_type": "eps_trend", "company": {"ticker": "TST"},
                "source": "fx", "periods": ["1Q", "2Q", "3Q", "4Q", "5Q", "6Q"],
@@ -454,26 +446,42 @@ def main(argv=None) -> int:
           and _pf.restated_periods(mcp) == ["1Q25"],
           str(sorted(idx)))
 
+    import warnings as _w
     cases = [
         ("short sum", ([14249.0, 16569.0], 67589.0)),
-        ("no anchor", ([14249.0, 16569.0, 17638.0, 19133.0], None)),
-        ("a hole", ([14249.0, None, 17638.0, 19133.0], 67589.0)),
-        ("10% off", ([14249.0, 16569.0, 17638.0, 19133.0], 74300.0)),
+        ("a tenth off", ([14249.0, 16569.0, 17638.0, 19133.0], 74300.0)),
     ]
     leaks = []
     for name, (vals, annual) in cases:
         try:
-            _pf.reconcile(vals, annual, label=name)
+            _pf.reconcile(vals, annual, label="revenue " + name)
             leaks.append(name)
         except _pf.PreflightError:
             pass
-    good = _pf.reconcile([14249.0, 16569.0, 17638.0, 19133.0], 67589.0)
-    check("reconcile raises on every failure mode and passes the true case",
-          not leaks and abs(good - 67589.0) < 1e-6, f"leaked: {leaks}")
+    good = _pf.reconcile([14249.0, 16569.0, 17638.0, 19133.0], 67589.0, label="revenue")
+    check("reconcile raises when a complete year does not add up and passes the true case",
+          not leaks and good is not None and abs(good - 67589.0) < 1e-6, f"leaked: {leaks}")
 
-    check("expect_rows catches a silently dropped period",
-          _pf_raises(lambda: _pf.expect_rows([1] * 167, 169, "valuation")),
-          "")
+    gaps, notes = [], []
+    with _w.catch_warnings():
+        _w.simplefilter("ignore", _pf.PreflightWarning)
+        for name, (vals, annual) in (("no anchor", ([14249.0, 16569.0, 17638.0, 19133.0], None)),
+                                     ("a hole", ([14249.0, None, 17638.0, 19133.0], 67589.0))):
+            try:
+                gaps.append(_pf.reconcile(vals, annual, label="revenue " + name, notes=notes))
+            except _pf.PreflightError:
+                gaps.append("raised")
+        short = _pf.expect_rows([1] * 167, 169, "valuation", notes=notes)
+    check("missing data (part-complete year, missing quarter, short fetch) warns with a note, never stops",
+          gaps == [None, None] and short == 2 and len(notes) == 3, f"{gaps} {short} {notes}")
+
+    skipped = [lbl for lbl in ("Adj. EPS", "EBITDA margin", "EV/EBITDA", "DPS per share",
+                               "Same-store sales growth")
+               if _pf.reconcile([1.0, 1.0, 1.0, 1.0], 99.0, label=lbl) is None]
+    check("quarters-sum check applies to additive flow lines only",
+          len(skipped) == 5 and all(_pf.is_additive_flow(x) for x in
+                                    ("Revenue", "EBITDA", "Operating income", "Net income",
+                                     "FCF", "Operating cash flow", "Capex")), str(skipped))
 
     v = validate({"chart_type": "revenue_trend", "periods": ["R-1Q25", "2Q25"],
                   "series": [{"name": "R", "unit": "usd_mn", "values": [1, 2]}]})
@@ -638,7 +646,7 @@ def _masthead_check(pdf_path=None):
     checker = os.path.join(_HERE, "check_masthead.py")
     if not pdf_path:
         return {"check": "masthead geometry", "ok": True,
-                "detail": "SKIPPED - pass a rendered pack PDF: python self_check.py <pack.pdf>"}
+                "detail": "SKIPPED - pass a rendered pack PDF: python check_masthead.py <pack.pdf>"}
     if not os.path.exists(checker):
         return {"check": "masthead geometry", "ok": False, "detail": "check_masthead.py missing"}
     r = subprocess.run([_s.executable, checker, pdf_path], capture_output=True, text=True)

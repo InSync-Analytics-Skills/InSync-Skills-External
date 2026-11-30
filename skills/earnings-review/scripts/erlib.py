@@ -13,7 +13,6 @@ def ccy_symbol(code): return DISPLAY.get(code or "USD", f"{code} ")
 
 SUFS = {"T": 1e12, "B": 1e9, "M": 1e6, "k": 1e3, "K": 1e3}
 CORE = re.compile(rf"^\(?\s*(?P<s1>-)?\s*(?P<ccy>{_SYM_RE}|{_ISO})?\s*\(?\s*(?P<s2>-)?\s*(?P<num>\d[\d,]*\.?\d*|\.\d+)\s*(?P<suf>bps|bp|[kKMBT%x])?\s*\)?\s*(?P<ccy2>{_ISO})?$")
-NUM = CORE
 _BLANK = {"", "-", "—", "–", "none", "null"}
 _NM = {"n.m.", "nm", "n/m", "na", "n/a", "n.a.", "nmf"}
 
@@ -252,3 +251,56 @@ def guarded(step, fn):
     except Exception as e:
         traceback.print_exc(file=sys.stderr)
         envelope(step, f"{type(e).__name__}: {e}")
+
+def _si_rows(obj):
+    out, st = [], [obj]
+    while st:
+        x = st.pop()
+        if isinstance(x, list): st += x
+        elif isinstance(x, dict):
+            low = {str(k).lower(): v for k, v in x.items()}
+            if "settlement_date" in low: out.append(low)
+            else: st += [v for k, v in x.items() if str(k).lower() not in ("request", "meta")]
+    return out
+def _si_num(x):
+    if x is None or isinstance(x, bool): return None
+    try: return float(str(x).replace(",", "").replace("%", "").strip())
+    except ValueError: return None
+def is_us_region(region): return (not region) or str(region).strip().upper() in ("US", "USA", "UNITED STATES", "UNITED STATES OF AMERICA")
+def short_interest(obj, region="", ticker_id="", ticker=""):
+    """Saved get_short_interest reply (or None when the call was not made) -> the data.json short_interest block (latest row)."""
+    si = {"source": "InSync get_short_interest", "region": region or None, "us": is_us_region(region)}
+    if obj is None: si["status"] = "not_fetched"; return si
+    if isinstance(obj, dict) and str(obj.get("status", "")).lower() == "error": si["status"] = "error"; return si
+    def mine(r):
+        idv = r.get("ticker_id", r.get("identifier"))
+        if idv is None: return True
+        s = re.sub(r"\s+US$", "", str(idv).strip().upper())
+        return s in (str(ticker_id).strip().upper(), str(ticker).strip().upper())
+    rows = [r for r in _si_rows(obj) if mine(r) and re.match(r"\d{4}-\d{2}-\d{2}", str(r.get("settlement_date") or ""))]
+    if not rows: si["status"] = "none"; return si
+    rows.sort(key=lambda r: str(r["settlement_date"])[:10]); r = rows[-1]
+    si.update(status="ok", settlement_date=str(r["settlement_date"])[:10], short_interest=_si_num(r.get("short_interest")),
+              days_to_cover=_si_num(r.get("days_to_cover")), pct_shares_outstanding=_si_num(r.get("pct_shares_outstanding")),
+              change_pct=_si_num(r.get("change_pct")), rows=len(rows))
+    if si["days_to_cover"] is None and si["pct_shares_outstanding"] is None: si["status"] = "none"
+    return si
+def _si_q(x, dp):
+    from decimal import Decimal, ROUND_HALF_UP
+    return Decimal(repr(float(x))).quantize(Decimal(1).scaleb(-dp), rounding=ROUND_HALF_UP)
+def si_date(iso):
+    import datetime as _d
+    try: t = _d.date.fromisoformat(str(iso)[:10]); return f"{t.day} {'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[t.month - 1]} {t.year}"
+    except ValueError: return str(iso)
+def short_interest_parts(si):
+    """{text, days, pct, date, chg}: text is the printed main form ('3.0 days / 3.79% of float (as of 30 Oct 2026)' or 'n/a');
+    the % is dropped for a non-US company (an ADR: InSync's % is on ordinary shares) or when InSync has none."""
+    si = si or {}; D = "—"
+    if si.get("status") != "ok":
+        return {"text": "n/a" + ("" if si.get("us", True) else " (US listings only)"), "days": D, "pct": D, "date": D, "chg": D}
+    days = None if si.get("days_to_cover") is None else f"{_si_q(si['days_to_cover'], 1)}"
+    pct = None if (si.get("pct_shares_outstanding") is None or not si.get("us", True)) else f"{_si_q(si['pct_shares_outstanding'], 2)}%"
+    c = si.get("change_pct")
+    chg = D if c is None else (lambda s: s if not any(ch in "123456789" for ch in s) else ("\u2212" if c < 0 else "+") + s)(f"{_si_q(abs(c), 1)}%")
+    main = " / ".join(x for x in ((days + " days") if days else None, (pct + " of float") if pct else None) if x)
+    return {"text": f"{main} (as of {si_date(si['settlement_date'])})", "days": days or D, "pct": pct or D, "date": si_date(si["settlement_date"]), "chg": chg}

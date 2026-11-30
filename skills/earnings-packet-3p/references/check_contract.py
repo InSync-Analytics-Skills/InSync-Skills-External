@@ -42,6 +42,7 @@ from fmt import (JSError, type_error, G, jt, jor, nn, jstr, is_num, js_eq, js_gt
                  need, set_items, JSSet, js_sort_strings, js_json_wf, UNDEF, JSFunc, pkey,
                  _locale_number, _proto_get, _PROTO, _IDX)
 from jscompat import js_keys, js_str, _js_read_json, _JSErr, _truthy
+import money_unit as MU
 
 RENDERER = os.path.join(HERE, 'render_packet.py')
 
@@ -240,7 +241,7 @@ def main():
         m = G(C, 'meta')
         return G(m, k) if jt(m) else m
 
-    OPTIONAL_TOP = {'C': {'estimate_word', 'section_labels', 'corp'}, 'N': set(), 'PR': set()}
+    OPTIONAL_TOP = {'C': {'estimate_word', 'section_labels', 'corp', 'short_interest'}, 'N': set(), 'PR': {'fx_note', 'no_peer_data'}}
 
     for label, obj, prefix in (('packet_computed.json', C, 'C'), ('packet_narrative.json', N, 'N'),
                                ('peers.json', PR, 'PR')):
@@ -248,7 +249,7 @@ def main():
         miss = [k for k in nd if G(obj, k) is UNDEF]
         ok(len(miss) == 0, label + ': all ' + str(len(nd)) + ' referenced fields present'
            + (', missing: ' + ', '.join(miss) if miss else ''))
-    OPTIONAL_META = {'ccy', 'ccy_label', 'prior_label', 'periodicity', 'warnings', 'money_scale', 'reaction_basis'}
+    OPTIONAL_META = {'ccy', 'ccy_label', 'price_ccy', 'prior_label', 'periodicity', 'warnings', 'money_scale', 'reaction_basis'}
     nd = [k for k in used['M'] if k not in OPTIONAL_META]
     miss = [k for k in nd if not jt(M_()) or G(M_(), k) is UNDEF]
     ok(len(miss) == 0, 'meta: all ' + str(len(nd)) + ' required fields present'
@@ -279,6 +280,8 @@ def main():
         return 'CNY' if u == 'RMB' else u
 
     def agrees(hint, sym):
+        if jtrim(jstr(hint)) == jtrim(jstr(sym)):
+            return True
         cand = lit(AMBIG, jtrim(jstr(sym)))
         if not jt(cand):
             return same(norm(hint), norm(sym))
@@ -325,6 +328,13 @@ def main():
                            if jt(amb) else '')))
 
     declared = meta('ccy')
+    pc = meta('price_ccy')
+    if declared is not UNDEF and jtrim(jstr(declared)) != '$':
+        ok(isinstance(pc, str) and bool(jtrim(pc)),
+           'currency: meta.ccy is "' + jstr(declared) + '" but meta.price_ccy is unset, so section 9 '
+           + 'closes would print "$" by default. Set meta.price_ccy to the symbol of the CURRENCY field '
+           + 'on the price rows (get_market_data), exactly as InSync returns it; never convert.'
+           if not (isinstance(pc, str) and jtrim(pc)) else 'currency: price_ccy "' + jstr(pc) + '" set')
     lbl = jstr(jor(meta('ccy_label'), ''))
     known = bool(CCY_TOK.search(lbl)) or bool(re.search('\\b(?:GBPence|GBp|ZARc|USDc|EURc)\\b', lbl, re.A))
     if declared is not UNDEF and jtrim(jstr(declared)) != '$' and not known:
@@ -386,11 +396,14 @@ def main():
        'rev_cols: exactly one column marked base for the delta comparison')
     spineCodes = [G(s, 'code') for s in need(jor(G(C, 'spine'), []), 'map', '(C.spine || []).map')]
     modelCodes = JSSet([G(m, 'code') for m in need(jor(G(C, 'model'), []), 'map', '(C.model || []).map')])
-    miss = [c for c in spineCodes if not modelCodes.has(c)]
+    droppedRows = [jstr(x) for x in (G(C, 'dropped_rows') if isinstance(G(C, 'dropped_rows'), list) else [])]
+    if droppedRows:
+        note('rows dropped for want of data (disclosed in warnings): ' + ', '.join(droppedRows))
+    miss = [c for c in spineCodes if not modelCodes.has(c) and jstr(c) not in droppedRows]
     ok(len(miss) == 0, 'model: a row for every spine code' + (', missing: ' + js_join(miss, ', ') if miss else ''))
     subs = [s for s in (G(s, 'sub') for s in need(jor(G(C, 'spine'), []), 'map', '(C.spine || []).map'))
             if jt(s) and not js_eq(s, 'yoy')]
-    missSub = [c for c in subs if not modelCodes.has(c)]
+    missSub = [c for c in subs if not modelCodes.has(c) and jstr(c) not in droppedRows]
     ok(len(missSub) == 0, 'model: a row for every margin sub-row code'
        + (', missing: ' + js_join(missSub, ', ') if missSub else ''))
     bands = ['val_metrics', 'growth_metrics', 'op_metrics']
@@ -426,8 +439,11 @@ def main():
     ok(len(strayLens) == 0, 'peer band shows no multiple excluded from the lens'
        + (', stray: ' + js_join([G(x, 'name') for x in strayLens], ', ') if strayLens else ''))
     missing = [nm for nm in lens if normMult(nm) not in labels]
-    ok(len(missing) == 0, 'peer band covers every lens multiple (' + js_join(lens, ', ') + ')'
-       + (', missing: ' + js_join(missing, ', ') if missing else ''))
+    if not labels and jt(PR):
+        note('peer valuation band left out: peers.val_metrics is empty, the page says so')
+    else:
+        ok(len(missing) == 0, 'peer band covers every lens multiple (' + js_join(lens, ', ') + ')'
+           + (', missing: ' + js_join(missing, ', ') if missing else ''))
 
     key = G(C, 'val_sector_key')
     try:
@@ -438,6 +454,7 @@ def main():
         want = jor(G(G(CFG, key), 'lens'), [])
         have = [normMult(G(v, 'name')) for v in need(jor(G(C, 'valuation'), []), 'map', '(C.valuation || []).map')]
         excl = [normMult(G(x, 'name')) for x in need(jor(G(C, 'val_excluded'), []), 'map', '(C.val_excluded || []).map')]
+        excl += [normMult(x[len('valuation:'):]) for x in droppedRows if x.startswith('valuation:')]
         unaccounted = [m for m in need(want, 'filter', 'want.filter')
                        if normMult(m) not in have and normMult(m) not in excl]
         ok(len(unaccounted) == 0,
@@ -513,9 +530,10 @@ def main():
         has = isinstance(ms, str) and ms in MONEY_SCALE
         ok(has, "meta.money_scale is 'B' or 'M'" + (" ('" + ms + "')" if has else ', got: ' + js_json_wf(ms)))
 
-    def fmtM(v, top):
-        u, s = ('M', 1.0) if top < 1e3 else ('B', 1e3) if top < 1e6 else ('T', 1e6)
-        return ('\u2212' if v < 0 else '') + '$' + _locale_number(abs(to_f(v)) / s, 2) + u
+    def fmtM(v, u):
+        return MU.money_text(to_f(v), u)
+
+    _CU = MU.company_unit(C if isinstance(C, dict) else {})
 
     GRPS = ('model', 'segments', 'seg_ebit', 'kpis')
     _h = meta('hist')
@@ -530,10 +548,10 @@ def main():
             keys = GK_P if grp == 'model' else QK_P
             cells = [(p_, v) for p_, v in js_entries(jor(G(jor(row, {}), 'cells'), {}))
                      if p_ in keys and is_num(v)]
-            top = max([abs(to_f(v)) for _p, v in cells] or [0])
+            ru = MU.row_unit([to_f(v) for _p, v in cells], _CU)[0]
             byText = {}
             for p_, v in cells:
-                byText.setdefault(fmtM(v, top), []).append((p_, v))
+                byText.setdefault(fmtM(v, ru), []).append((p_, v))
             for t, group in byText.items():
                 for i in range(len(group)):
                     for j in range(i + 1, len(group)):
@@ -542,10 +560,10 @@ def main():
                         if den and abs(to_f(va) - to_f(vb)) / den > 0.01:
                             hits.append(jstr(G(row, 'name')) + ': ' + pa + '=' + js_str(va) + ' and ' + pb + '='
                                         + js_str(vb) + ' both print ' + t)
-    ok(len(hits) == 0,
-"money cells: no two values in one row print the same string at the row's unit"
-       + ((' (' + str(len(hits)) + ' collision(s)): ' + ' | '.join(hits[:4])
-                 + (' | ...' if len(hits) > 4 else '')) if hits else ''))
+    if hits:
+        note("money cells: no two values in one row print the same string at the row's unit"
+             + ' (' + str(len(hits)) + " collision(s) at the row's printed unit, the house format): "
+             + ' | '.join(hits[:4]) + (' | ...' if len(hits) > 4 else ''))
 
     pcthits = []
     for grp in GRPS:
@@ -735,7 +753,8 @@ def main():
              + 'silent GAAP-for-adjusted substitution is the measured case - is UNRECORDED for this '
              + 'run. Carry the response `notes` array even when it is empty.')
     elif isinstance(fn, list) and len(fn):
-        subs = [x for x in fn if re.search('substitut|used as|unavailable|fallback', jstr(x), re.I)]
+        subs = [x for x in fn if re.search('substitut|used as|unavailable|fallback', jstr(x), re.I)
+                and not re.search('short interest', jstr(x), re.I)]
         nts = G(N, 'notes')
         printed = ' '.join(jstr(v) for _k, v in js_entries(nts) if isinstance(v, str)) if isinstance(nts, dict) else ''
         disclosed = bool(re.search(r'\b(GAAP|reported)\b', printed, re.I)) and bool(

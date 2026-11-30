@@ -1,6 +1,6 @@
 # Capital Allocation Analysis
 
-*Version 2.73.8*
+*Version 2.73.19*
 
 ## What this skill does
 
@@ -29,8 +29,8 @@ the rows and writes the descriptive prose; it never writes a number.
 - "how has [company]'s allocation shifted?"
 - "is [company]'s capital return consistent with its stated strategy?"
 
-A real peer set is required — the scorecard is relative, so the skill will not run
-against a company it cannot compare.
+Peers are compared on InSync's figures as returned (one call, converted to USD by InSync, with the
+rate noted under the table). A peer with missing data shows n/a; the report always builds.
 
 You get:
 

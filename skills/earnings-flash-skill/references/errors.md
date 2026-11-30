@@ -10,7 +10,7 @@ message. Every message names its fix; this table is the short version.
 | `STOP:` from flash.py | A step is missing or a fact is wrong (fuzzy ticker, no data yet). | Do what the line says. For a fuzzy ticker, ask the user for the right symbol. Never substitute. |
 | 1 | A check failed. The reason is in `message` and `warnings[]`. | Fix what it names. For narrative errors, edit only the fields it names. |
 | 4 | A money value parsed as under $100K with no unit. | Re-save that response: the `B`/`M`/`K` was lost in copying. If the metric really is per unit (price per unit, revenue per user), build with `--allow-unit-sanity` and say so. |
-| 5 | No financial rows were built. | If it says `[values unparseable]`, a currency token is unknown to `run_math._CUR_RE` - add it. Do not re-probe the period. |
+| 5 | No financial rows were built. | `[values unparseable]`: the values are not numbers; re-save the response as returned. Do not re-probe the period. |
 | 6 | Currency split: the MCP converted the payload. | A KPI named in a foreign currency shared the fetch. Remove it from the fetch; flash.py fetches such KPIs alone. |
 | 7 | Copy check: a saved value breaks the data's own checks. | Re-save the named response from the tool output, exactly as returned. Run `flash.py assemble` again. |
 | `needs_user_decision` | A later quarter has reported but is not loaded yet. | Ask the user in plain words: wait and re-run, or run the prior quarter now, or (minutes after the release) take the headline actuals off the release. Prior quarter, only on their word: build with `--allow-stale-period` and say in `flashVerdict.net` that it is the prior quarter. Release actuals, only on their word: `flash.py start TICKER --period <new quarter> --dir <new folder>`, then after the fetch `flash.py eightk FILE` (JSON of spine ltcode to value in base units, e.g. `{"IS_P_101": 50000000000, "IS_P_128": 1.25}`), and say in `flashVerdict.net` that the actuals were taken from the release. |
@@ -39,11 +39,10 @@ rewrites only the failed fields by rule, and the build will pass.
 
 Common ones:
 
-- `POLARITY UNDECLARED` - a KPI's direction (is higher better?) is unknown. Decide it and run
-  `flash.py set direction <ltcode> higher|lower` (the fact sheet lists them). Never guess.
-  `POLARITY UNRESOLVED` is the quieter form: it was graded higher-is-better by default. Check it.
-  If the skill folder is read-only, build with `--no-strict-polarity` and name the KPI in your
-  final message.
+- `POLARITY UNDECLARED` - a KPI's direction is unknown, so it renders ungraded (no Beat/Miss).
+  To grade it, run `flash.py set direction <ltcode> higher|lower` and rebuild; never guess.
+  Otherwise name it in your final message. `POLARITY UNRESOLVED`: graded higher-is-better by
+  default; check it.
 - `LARGE SURPRISE, VERIFY BASIS` - the actual is far from consensus. Mention that row in the
   narrative and check the basis (adjusted vs GAAP) is the same on both sides.
 - `[period unmatched]`, `[period shape]`, `[calendar shape]` - the quarter label is wrong. Start
@@ -74,9 +73,7 @@ come back is a failed parse: move on.
 
 ## Rate limit and timeouts
 
-flash.py counts tool calls and prints `WAIT n seconds` before you pass 25 calls in a minute.
-A typical run makes about 11 to 15 tool calls in total. On a rate-limit rejection wait 60
-seconds and retry once; if it is rejected again, stop and tell the user. A timeout is not a rate
+For a rate limit or a server error, follow the rule in SKILL.md step 2. A timeout is not a rate
 limit: do not resend the same call unchanged. If `search_tickerid` hangs, you passed `company=`:
 send the ticker alone. If it hangs with the ticker alone, the symbol may be stale or delisted:
 ask the user for the current symbol.

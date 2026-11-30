@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SKILL VERSION: 9.0.8
+"""SKILL VERSION: 9.0.25
 
 check_invariants.py - DOCUMENT-LEVEL INVARIANTS.
 
@@ -160,8 +160,10 @@ def invariants(c, name):
                   else bool(re.search(r"pence|cents", _s(_or(_g(cur, "minor"), "")), _I)))
     _PB = re.compile(r"P" + _S + r"*/" + _S + r"*B\b", _I)
     pb = next((l for l in lenses if _test(_PB, _g(l, "label"))), UNDEFINED)
-    bvps_disclosed = bool(re.search(r"incl\. preferred|TOTAL equity", _s(_or(_g(V, "bvps_basis"), "")), _I))
-    if (_truthy(pb) and not minor_unit and not bvps_disclosed and _truthy(_g(V, "price")) and
+    bvps_disclosed = bool(re.search(r"incl\. preferred|TOTAL equity|^InSync", _s(_or(_g(V, "bvps_basis"), "")), _I))
+    px_ccy = _g(V, "price_ccy")
+    same_ccy = _nullish(px_ccy) or _s(px_ccy) == _s(_or(_g(cur, "major"), _s(px_ccy)))
+    if (_truthy(pb) and not minor_unit and not bvps_disclosed and same_ccy and _truthy(_g(V, "price")) and
             _truthy(_g(V, "bvps")) and _truthy(_g(pb, "value")) and
             not near(_div(_g(V, "price"), _g(V, "bvps")), _g(pb, "value"), 0.02)):
         ratio = _div(_g(V, "price"), _g(V, "bvps"))
@@ -200,6 +202,20 @@ def invariants(c, name):
              _s(_g(marg, "name")) + '" ' +
              "(" + _s(_g(marg, "ltcode")) + ") are on different accounting bases (one FTE, one not) and nothing " +
              "says so. Re-fetch per data-collection.md §2 batch 4/7, or disclose.")
+
+    mu = _g(_or(_g(c, "meta"), {}), "money_unit")
+    if not _nullish(mu) and mu not in ("k", "M", "B", "T"):
+        fail("INV-7", 'meta.money_unit is "' + _s(mu) + '", not one of k, M, B, T.')
+    for tbl in ("summary_financials", "revisions"):
+        for r in _or(_g(_or(_g(c, tbl), {}), "rows"), []):
+            if not isinstance(r, dict) or "unit" not in r:
+                continue
+            per = r.get("fmt") in ("$", "#")
+            ok = ("", "k", "M", "B", "T") if per else ("k", "M", "B", "T")
+            if r.get("unit") not in ok or (r.get("unit_own") and r.get("unit") == mu):
+                fail("INV-7", tbl + ' row "' + _s(r.get("name")) + '" carries unit "' + _s(r.get("unit")) +
+                     '"' + (" marked as its own letter but equal to the report's unit" if r.get("unit_own") else "") +
+                     ". Re-run compute_portal.py; never hand-edit units.")
 
     return out
 

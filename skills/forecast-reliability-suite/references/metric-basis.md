@@ -56,7 +56,7 @@ and `n/a` rather than "Very low", while `_metrics.json` keeps the computed value
 
 Two rules follow. **Never emit a gross-margin row outside the standard-code sectors** — gross profit is
 empty in all six. And **a code populating is not the same as it being gradeable**: for the REIT `IS_P_128` has
-actuals and no consensus series at all, so using it as the headline would trip the critical-coverage gate.
+actuals and no consensus series at all, so using it as the headline would put a critical-coverage line on the DATA LIMITATIONS banner.
 Check the estimate side, not just the actual.
 
 ---
@@ -121,7 +121,10 @@ and a wrong guess inverts a headline statistic.
 
 `search_lineitem(filter="top_kpi")` returned **exactly 5 rows for every one of the seven tickers tested**,
 and every time omitted metrics the sector is judged on. Step 2's filter must always be widened with a second
-unfiltered `search_lineitem` on sector keywords, then re-gated on **estimate** coverage, not actuals coverage.
+unfiltered `search_lineitem` on sector keywords, then re-gated on **estimate** coverage, not actuals coverage. This applies to a
+tagged company. An untagged company (the `top_kpi` search is empty) takes its pool from
+`kpi_pool.py` / `kpi_rank.py` instead (SKILL.md Step 2): for the six sectors below, the §5 list in
+that script's order; otherwise the segment ranking.
 
 | Sector | What `top_kpi` omitted |
 |---|---|
@@ -141,12 +144,12 @@ unfiltered `search_lineitem` on sector keywords, then re-gated on **estimate** c
 Top line `IS_P_101` — banks do report a total revenue line. **But check its ESTIMATE side before you
 make it the headline.** One large bank can carry a full consensus series while another has
 `IS_P_102` at 2 of 8 quarters and `IS_P_101` at 2 of 8 as well, so BOTH revenue codes trip the
-critical-coverage gate and the render stops. Nothing warns you in advance — the codes populate on the
+critical-coverage threshold and the report renders under a DATA LIMITATIONS banner. Nothing warns you in advance — the codes populate on the
 actuals side, which is exactly the trap section 3 describes. Analysts model NII, NIM and fees for a bank,
 not a consolidated revenue line, so thin revenue consensus is normal rather than a data defect. When it
 happens, drop revenue from `metrics` and let the KPI stack carry the report: NIM (FTE), Efficiency
 Ratio, ROTCE, % NCO and Average Gross Loans typically cover all 8 quarters. A bank report with no revenue row and five
-full KPI rows is correct; a gated render is not.
+full KPI rows is correct; a bannered thin-revenue report is not.
 
 | LTCODE | Exact MCP name | pct | lower_is_better |
 |---|---|---|---|
@@ -244,7 +247,8 @@ for a company that does not guide quarterly; where that happens, treat its quart
 ### 5e. Utilities — VERIFIED (a large US utility, 8 quarters)
 
 **Check headline coverage first.** A utility whose consensus panel is absent for 5 of 8 quarters (headline
-coverage 37.5%, under the `cov_critical` 0.50 gate) cannot render without `--force`.
+coverage 37.5%, under the `cov_critical` 0.50 threshold) renders with the DATA LIMITATIONS banner and
+its surprise statistics on the shorter N.
 
 | LTCODE | Exact MCP name | pct | lower_is_better |
 |---|---|---|---|
@@ -386,6 +390,7 @@ a row carrying both is kept only if they agree, otherwise the renderer drops it 
 3. Every rate or ratio has `pct_metric:true`, whether or not its name starts with `%`.
 4. Every cost, expense, charge-off or efficiency line has `lower_is_better:true`, on the metric AND on any
    guide row for it. If the render emits a polarity `data_flag`, you missed one.
-5. `top_kpi` widened with a keyword search and re-gated on ESTIMATE coverage. Never rely on the tag alone.
+5. Tagged: `top_kpi` widened with a keyword search and re-gated on ESTIMATE coverage. Untagged: KPIs
+   taken in `kpi_pool.py` order, and its `data_flags` lines copied.
 6. No trillion-scale value in native units; per-share non-`eps` lines carry `"unit":"$"`.
 7. The render exits 0 without `--force` and `reconciliation.all_pass` is `true`.

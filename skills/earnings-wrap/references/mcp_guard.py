@@ -97,6 +97,7 @@ TOOL_RULES = {
                          "offset"}, (1, 100)),
     "get_valuation": ({"ticker_id", "mode", "metrics", "start_date", "end_date", "aggregation",
                        "summarize", "limit", "offset"}, (1, 500)),
+    "get_short_interest": ({"ticker_id", "start_date", "end_date", "limit", "offset"}, None),
     "get_document_tree": ({"ticker_id", "year", "fiscal_period", "latest"}, None),
     "parse_document_content": ({"file_paths", "user_prompt"}, None),
 }
@@ -452,6 +453,12 @@ def selftest():
         {"tool_name": "get_guidance", "tool_arguments": {"ticker_id": "20"}},
         {"tool_name": "get_market_data", "tool_arguments": {"ticker_id": "20"}}])
     ok("keyed getters still batch freely", st == "ok" and len(payload) == 3)
+    st, payload, notes = check([
+        {"tool_name": "get_market_data", "tool_arguments": {"ticker_id": "20"}},
+        {"tool_name": "get_short_interest", "tool_arguments": {"ticker_id": "20", "start_date": "3m"}}])
+    ok("get_short_interest rides in the market-data batch, arguments unchanged",
+       st == "ok" and payload[1]["tool_arguments"] == {"ticker_id": "20", "start_date": "3m"}
+       and not any("get_short_interest" in n for n in notes))
     st, groups, _ = check([
         {"tool_name": "search_lineitem", "tool_arguments": {"ticker_id": "20", "queries": "all"}},
         {"tool_name": "search_tickerid", "tool_arguments": {"mode": "explore",

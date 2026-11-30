@@ -134,10 +134,11 @@ def wrap_eval(html):
                 return p.lower()
         return ""
     snap = _sec("event snapshot")
+    no_kpi = "<!-- kpi-universe:0 -->" in x
     if snap:
-        if "(primary kpi)" not in snap:
+        if "(primary kpi)" not in snap and not no_kpi:
             iss.append("Event Snapshot missing the (Primary KPI) tag")
-        if "(key kpi)" not in snap:
+        if "(key kpi)" not in snap and "<!-- kpi-universe:1 -->" not in snap and not no_kpi:
             iss.append("Event Snapshot missing a second (Key KPI) row (e.g. Backlog) -- add the top secondary KPI")
         for col in ("actual", "change"):
             if col not in snap:
@@ -151,19 +152,10 @@ def wrap_eval(html):
         rows = re.findall(r'<tr[^>]*>(.*?)</tr>', tb, flags=re.S)
         if not rows: continue
         head = [_clean(c) for c in re.findall(r'<th[^>]*>(.*?)</th>', rows[0], flags=re.S)]
-        if head[:1] == ["KPI"] and head[-1:] == ["Y/Y"]:
+        if head and re.match(r"KPI\b", head[0]) and head[-1:] == ["Y/Y"]:
             kpi_tbl = (head, rows); break
-    if kpi_tbl is None:
+    if kpi_tbl is None and not no_kpi:
         iss.append("KPI Hierarchy has no deterministic 'KPI ... Y/Y' value+growth table (Rule 10/11)")
-    else:
-        head, rows = kpi_tbl
-        na = {"", "n/a", "-", "—", "na"}
-        for tr in rows[1:]:
-            cells = [_clean(c) for c in re.findall(r'<td[^>]*>(.*?)</td>', tr, flags=re.S)]
-            if len(cells) < 3: continue
-            name, printed, yy = cells[0], cells[-2], cells[-1].lower()
-            if printed.lower() not in na and yy in na:
-                iss.append(f"KPI row shows a value with NO Y/Y (Rule 10/11): {name!r}")
     for tb in re.findall(r'<table class="data[^"]*">.*?</table>', x, flags=re.S):
         cols = re.findall(r'<col style="width:([\d.]+)%"', tb)
         first_tr = re.search(r'<tr[^>]*>(.*?)</tr>', tb, flags=re.S)
@@ -374,6 +366,36 @@ def _ct_num(cell):
 
 _CT_PERIOD = re.compile(r"\[A\]\s*$")
 
+_CT_SCALE = {"T": 1e12, "B": 1e9, "BN": 1e9, "M": 1e6, "K": 1e3}
+_CELL_SCALE = {"T": 1e12, "B": 1e9, "M": 1e6, "K": 1e3, "U": 1.0}
+_SMALL_FLOOR = {"m": 1e9, "ps": 1.0}
+_DATA_M = re.compile(r'\bdata-m="([A-Z])"(?:\s+data-mk="(\w+)")?')
+_BARE_NUM = re.compile(r"^[+-]?\s*[0-9][0-9,]*(?:\.[0-9]+)?$")
+
+def cell_unit(attrs):
+    """(scale, small-base floor) of a cell the renderer printed in a house unit, else None."""
+    m = _DATA_M.search(attrs or "")
+    if not m:
+        return None
+    return _CELL_SCALE.get(m.group(1), 1.0), _SMALL_FLOOR.get(m.group(2) or "m", 0.0)
+
+def _ct_value(cell, unit=None, parse=None):
+    """(value, kind, half-unit) on the full scale; kind is 'money' for a scaled figure. A bare
+    number takes its cell's unit (`unit`, from cell_unit)."""
+    parsed = (parse or _ct_num)(cell)
+    if parsed is None:
+        return None
+    v, letter, dp = parsed
+    half = 0.5 * 10 ** -dp
+    if letter in _CT_SCALE:
+        sc = _CT_SCALE[letter]
+    elif (letter == "" and unit and unit[0] != 1.0
+          and _BARE_NUM.match(_ct_show(cell).replace("up ", "").replace("down ", "").strip())):
+        sc = unit[0]
+    else:
+        return v, letter, half
+    return v * sc, "money", half * sc
+
 def _ct_num_delta(cell):
     t = str(cell).replace("&#8593;", " ").replace("&#8595;", " ")
     t = t.replace("&uarr;", " ").replace("&darr;", " ")
@@ -467,19 +489,21 @@ def crosstable_lint(html):
         if ycol is not None:
             ylocal = {}
             for r in rows[1:]:
-                cells = re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", r, re.S)
+                cells = re.findall(r"<t[dh]([^>]*)>(.*?)</t[dh]>", r, re.S)
                 if len(cells) <= ycol: continue
-                key = _ct_canon(cells[0])
+                key = _ct_canon(cells[0][1])
                 if not key: continue
-                ylocal.setdefault(key, []).append((cells[0], cells[ycol]))
+                ylocal.setdefault(key, []).append((cells[0][1], cells[ycol]))
             for key, hits in ylocal.items():
                 if len(hits) > 1: continue
-                label, cell = hits[0]
-                parsed = _ct_num_delta(cell)
+                label, (attrs, cell) = hits[0]
+                parsed = _ct_value(cell, cell_unit(attrs), _ct_num_delta)
                 if parsed is None: continue
                 if key in seen_yoy:
                     _l, _c, _p = seen_yoy[key]
-                    if _p[1] != parsed[1] or round(_p[0], 1) != round(parsed[0], 1):
+                    if _p[1] != parsed[1] or (
+                            round(_p[0], 1) != round(parsed[0], 1) if _p[1] != "money"
+                            else abs(_p[0] - parsed[0]) > _p[2] + parsed[2] + 1e-9):
                         issues.append(
                             "SAME METRIC, TWO Y/Y FIGURES: %r prints %s in one table and %s in "
                             "another. Both are computed from the same reported figures, so a "
@@ -492,18 +516,18 @@ def crosstable_lint(html):
             continue
         local = {}
         for r in rows[1:]:
-            cells = re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", r, re.S)
+            cells = re.findall(r"<t[dh]([^>]*)>(.*?)</t[dh]>", r, re.S)
             if len(cells) <= acol:
                 continue
-            key = _ct_canon(cells[0])
+            key = _ct_canon(cells[0][1])
             if not key:
                 continue
-            local.setdefault(key, []).append((cells[0], cells[acol]))
+            local.setdefault(key, []).append((cells[0][1], cells[acol]))
         for key, hits in local.items():
             if len(hits) > 1:
                 continue
-            label, cell = hits[0]
-            parsed = _ct_num(cell)
+            label, (attrs, cell) = hits[0]
+            parsed = _ct_value(cell, cell_unit(attrs))
             if parsed is None:
                 continue
             if key in seen:
@@ -513,8 +537,7 @@ def crosstable_lint(html):
                                   % (key, re.sub(r"<[^>]+>", "", _cell).strip(),
                                      re.sub(r"<[^>]+>", "", cell).strip()))
                 else:
-                    dp = min(_p[2], parsed[2])
-                    if round(_p[0], dp) != round(parsed[0], dp):
+                    if abs(_p[0] - parsed[0]) > max(_p[2], parsed[2]) + 1e-9 * max(1.0, abs(_p[0])):
                         issues.append(
                             "SAME METRIC, TWO VALUES: %r prints %s and %s in two different "
                             "tables. Give the snapshot row a `ref` to the Results row so both "
@@ -545,26 +568,26 @@ def _dl_val(tok):
     dec = len(digits.split(".")[1]) if "." in digits else 0
     return (n, (m.group(3) or "").strip(), 0.5 * 10 ** (-dec))
 
-def _dl_rows(html):
+def _dl_rows(html, with_attrs=False):
     for tb in re.findall(r"<table[^>]*>(.*?)</table>", html, re.S):
-        trs = re.findall(r"<tr[^>]*>(.*?)</tr>", tb, re.S)
+        trs = re.findall(r"<tr([^>]*)>(.*?)</tr>", tb, re.S)
         if not trs: continue
         heads = [re.sub(r"<[^>]+>", "", h).strip()
-                 for h in re.findall(r"<th[^>]*>(.*?)</th>", trs[0], re.S)]
-        body = []
-        for tr in trs[1:]:
+                 for h in re.findall(r"<th[^>]*>(.*?)</th>", trs[0][1], re.S)]
+        body, attrs, units = [], [], []
+        for ta, tr in trs[1:]:
             if re.search(r'<tr[^>]*class="[^"]*band', tr): continue
-            tds = re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S)
-            if len(tds) == len(heads) and len(tds) > 2: body.append(tds)
-        if heads and body: yield heads, body
+            tdx = re.findall(r"<td([^>]*)>(.*?)</td>", tr, re.S)
+            tds = [c for _a, c in tdx]
+            if len(tds) == len(heads) and len(tds) > 2:
+                body.append(tds); attrs.append(ta); units.append([cell_unit(a) for a, _c in tdx])
+        if heads and body: yield (heads, body, attrs, units) if with_attrs else (heads, body)
 
 def _dl_col(heads, *pats):
     for i, h in enumerate(heads):
         for p in pats:
             if re.search(p, h, re.I): return i
     return None
-
-_DL_PERIOD = re.compile(r"^\s*(\d)Q(\d\d)\s*\[A\]|^\s*(\d)H(\d\d)\s*\[A\]|^\s*(\d{4})\s*\[A\]")
 
 def _dl_year_ago_label(lbl):
     t = str(lbl).replace("[A]", "").strip()
@@ -587,13 +610,13 @@ def _dl_year_ago_col(heads, periods):
 
 def derived_lint(html):
     issues = []
-    for heads, body in _dl_rows(html):
+    for heads, body, trattrs, tdunits in _dl_rows(html, with_attrs=True):
         ai = _dl_col(heads, r"^actual")
         ci = _dl_col(heads, r"consensus")
         di = _dl_col(heads, r"vs\s*cons|Δ")
         yi = _dl_col(heads, r"^y/y$")
         if ai is not None and ci is not None and di is not None:
-            for tds in body:
+            for tds, tra, tdu in zip(body, trattrs, tdunits):
                 name = re.sub(r"<[^>]+>", "", tds[0]).strip()
                 a, c, d = _dl_val(tds[ai]), _dl_val(tds[ci]), _dl_val(tds[di])
                 if not (a and c and d): continue
@@ -601,6 +624,16 @@ def derived_lint(html):
                     issues.append("MAGNITUDE: row %r prints Actual %s against Consensus %s - "
                                   "two magnitudes in one comparison."
                                   % (name, _dl_txt(tds[ai]), _dl_txt(tds[ci])))
+                    continue
+                full = _dl_full(tra, a, tds[ai], c, tds[ci], (tdu[ai], tdu[ci]))
+                if full and not (full[0] * full[1] < 0 or full[1] == 0):
+                    exp = 100.0 * (full[0] - full[1]) / abs(full[1])
+                    if abs(exp - d[0]) > d[2] + 1e-6:
+                        issues.append("DELTA DOES NOT RECONCILE: row %r prints a surprise of %s, "
+                                      "but the full figures behind %s against %s re-derive %+.2f. "
+                                      "The table contradicts itself."
+                                      % (name, _dl_txt(tds[di]), _dl_txt(tds[ai]),
+                                         _dl_txt(tds[ci]), exp))
                     continue
                 if a[0] * c[0] < 0 or c[0] == 0:
                     if d[1] in ("%", "pp", "bps"):
@@ -615,7 +648,7 @@ def derived_lint(html):
                     exp = 100.0 * (a[0] - c[0]) / abs(c[0])
                     tol = 100.0 * (a[2] + abs(a[0] / c[0]) * c[2]) / abs(c[0])
                 tol += d[2]
-                guard = _dl_small_base(c, tds[ci])
+                guard = _dl_small_base(c, tds[ci], tdu[ci])
                 if not guard: tol = d[2] + 1e-6
                 if not guard and _dl_txt(tds[ai]) == _dl_txt(tds[ci]) and abs(d[0]) > d[2]:
                     issues.append("UNVERIFIABLE PRECISION: row %r prints Actual and Consensus "
@@ -666,7 +699,29 @@ def derived_lint(html):
                                      _dl_txt(tds[per[-1]]), exp, tol))
     return issues
 
-def _dl_small_base(c, cell):
+_DL_FULL = re.compile(r'\bdata-ac="([^" ]+) ([^" ]+)"')
+_DL_SCALE = {"T": 1e12, "B": 1e9, "bn": 1e9, "M": 1e6, "K": 1e3}
+
+def _dl_full(tra, a, acell, c, ccell, units=(None, None)):
+    """(actual, consensus) at full scale from the row's data-ac, which the renderer writes on a
+    small-base row; None when absent or when the printed cells are not their rounding."""
+    m = _DL_FULL.search(tra or "")
+    if not m:
+        return None
+    try:
+        full = (float(m.group(1)), float(m.group(2)))
+    except ValueError:
+        return None
+    for (v, unit, half), cell, f, cu in ((a, acell, full[0], units[0]), (c, ccell, full[1], units[1])):
+        sc = (cu[0] if (cu and not unit and _BARE_NUM.match(_dl_txt(cell)))
+              else _DL_SCALE.get(unit, 1.0))
+        if abs(v * sc - f) > half * sc * (1 + 1e-9) + 1e-9 * max(1.0, abs(f)):
+            return None
+    return full
+
+def _dl_small_base(c, cell, unit=None):
+    if unit and not c[1] and _BARE_NUM.match(_dl_txt(cell)):
+        return abs(c[0]) * unit[0] < unit[1]
     if not re.search(r"[$€£¥₹]|EUR|USD|GBP|CHF|JPY|GBp", _dl_txt(cell)): return False
     return abs(c[0]) * {"T": 1e12, "B": 1e9, "bn": 1e9, "M": 1e6, "K": 1e3}.get(c[1], 1.0) < (1e9 if c[1] else 1.0)
 

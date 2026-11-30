@@ -8,17 +8,18 @@ Every statement is Historical Observation -> Supporting Numbers. No opinions, no
 earnings predictions. The model only PULLS data from the InSync MCP into input.json;
 this script does ALL math and rendering, and also writes <output>_metrics.json.
 
-DATA-SUFFICIENCY GATE: if critical data is missing the script EXITS (code 3) with a
-machine-readable INSUFFICIENT_DATA report and writes NO html. The calling model must
-relay the gaps and ASK the user; only if the user agrees, re-run with --force, which
-renders the report with a prominent warning banner.
+DATA LIMITATIONS: missing data never stops the render. A headline metric with consensus
+for under half the window, or no price history at all, renders automatically with the
+DATA LIMITATIONS banner naming the gap (and the shorter N). Only MALFORMED input (bad
+order, duplicates, non-numeric values, an implausible window) still exits 3 with
+INSUFFICIENT_DATA; --force overrides that after the user agrees.
 """
-import json, sys, os, base64, math, statistics, re
+import json, sys, os, base64, statistics, re
 import datetime as _wdt
 from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP
 
-VERSION="7.12.4"
+VERSION="7.12.16"
 
 def _brand_colors():
     _fb={"orange":"E8850C","orangeDk":"B25E08","ink":"1A1A1A","calloutBg":"F6F3EE",
@@ -317,8 +318,26 @@ for _fld in ("guidance","fy_guidance"):
                 _TOL_NOTES.append(f'{_tag}: low/high {_lo}/{_hi} disagree with mid {_g["mid"]} and its tolerance '
                                   f'({_bd[0]:.4g}-{_bd[1]:.4g}); the guide was dropped, not guessed.')
     for _g in _drop: _gl.remove(_g)
+_AUTO_HEAD=[]
+_ms0=D.get("metrics") if isinstance(D.get("metrics"),list) else []
+if _ms0 and not any(isinstance(_m,dict) and _m.get("headline") for _m in _ms0):
+    for _m in _ms0:
+        if isinstance(_m,dict) and _m.get("key") in ("eps","rev"):
+            _m["headline"]=True; _AUTO_HEAD.append(str(_m.get("label") or _m.get("key")))
 STRUCT_CRIT,STRUCT_WARN=validate(D)
 STRUCT_WARN=list(STRUCT_WARN)+_TOL_NOTES
+if _AUTO_HEAD:
+    STRUCT_WARN.append("input flagged no headline metric; the reserved eps/rev metric(s) were "
+                       "flagged as headline automatically: "+", ".join(_AUTO_HEAD)+".")
+_RU=str(D.get("rev_unit") or "").strip().upper()
+if any(isinstance(m,dict) and m.get("key")=="rev" for m in (D.get("metrics") or [])) and _RU not in ("M","B","T"):
+    print("INVALID_INPUT")
+    print(json.dumps({"ticker":D.get("ticker","?"),
+                      "critical":["rev_unit is %s. It must be the letter InSync returns most for the revenue "
+                                  "values (M, B or T)." % (repr(D.get("rev_unit")) if D.get("rev_unit") else "missing")],
+                      "action":"Set rev_unit to that letter (e.g. $106.0240B -> \"B\", KRW175.2871T -> \"T\"), "
+                               "write every revenue value in that unit, and re-run."},indent=2))
+    sys.exit(2)
 _PP=[c for c in STRUCT_CRIT if "POST-PRINT" in c]
 if _PP:
     print("INVALID_INPUT")
@@ -331,6 +350,39 @@ if STRUCT_CRIT and not FORCE:
     print(json.dumps({"ticker":D.get("ticker","?"),"critical":STRUCT_CRIT,"warnings":STRUCT_WARN,
                       "action":"Malformed input. Relay to the user; re-run with --force only to override."},indent=2))
     sys.exit(3)
+_UNI=D.get("kpi_universe")
+_KPI_MISS=[]
+if isinstance(_UNI,list) and _UNI:
+    _have={str(_m.get("ltcode")).strip() for _m in (D.get("metrics") or []) if isinstance(_m,dict) and _m.get("ltcode")}
+    _skip={}
+    for _s in (D.get("kpi_skipped") or []):
+        if isinstance(_s,dict) and str(_s.get("ltcode") or "").strip() and str(_s.get("reason") or "").strip():
+            _skip[str(_s["ltcode"]).strip()]=str(_s["reason"]).strip()
+    for _u in _UNI:
+        if not isinstance(_u,dict): continue
+        _c=str(_u.get("ltcode") or _u.get("metric") or "").strip()
+        _n=_u.get("name") or _u.get("line_item") or _c
+        if not _c or "top_kpi" not in str(_u.get("tags","")) or re.search(r"-(Y|Q|M|M1|R)$",_c): continue
+        if _c in _skip:
+            STRUCT_WARN.append(f"tagged KPI {_n} ({_c}) left out: {_skip[_c]}")
+        elif _c not in _have:
+            _KPI_MISS.append(f"{_n} ({_c})")
+elif _UNI is None:
+    STRUCT_WARN.append("kpi_universe not supplied, so the tagged top_kpi lines were not checked "
+                       "against metrics[] (paste the Step 2 search_lineitem rows as kpi_universe).")
+if _KPI_MISS:
+    if FORCE:
+        STRUCT_WARN.append("TAGGED KPI(S) MISSING, rendered with --force: "+", ".join(_KPI_MISS))
+    else:
+        print("MISSING_TAGGED_KPI")
+        print(json.dumps({"ticker":D.get("ticker","?"),"missing":_KPI_MISS,
+                          "action":"InSync tags these as the company's top KPIs but metrics[] does not carry "
+                                   "them. Add each to metrics[] (actuals + pre-print consensus per quarter, "
+                                   "Steps 2-3) and re-run. Only if InSync has no consensus history for a line, "
+                                   "list it in kpi_skipped as {\"ltcode\": ..., \"reason\": ...} instead. "
+                                   "This is a fix-and-re-run step: do not ask the user and do not use --force."},
+                         indent=2))
+        sys.exit(5)
 _EXACT_MATCH_TYPES=("exact_ticker","exact_company","exact_isin","exact_cusip")
 _RES=D.get("resolution")
 _ID_FAIL=None; _ID_FORCEABLE=False
@@ -381,7 +433,7 @@ RESTATED=set(D.get("restated_quarters",[]) or [])
 QLO=QS[0] if QS else "?"; QHI=QS[-1] if QS else "?"
 CADENCE=cadence_of(QS)
 PER_1,PER_N,PER_BY,PER_ADJ=_CADENCE_NOUN.get(CADENCE,_CADENCE_NOUN['quarterly'])
-CUR=D.get("currency","$"); REVU=D.get("rev_unit","B")
+CUR=D.get("currency","$"); REVU=_RU or "B"
 
 def _currency_gate(D, cur_declared):
     hints=set()
@@ -425,6 +477,112 @@ def rev_fmt(v):
     v=_xrf(v,2)
     return mnum(f"{CUR}{v:,.2f}{_s}")
 
+_MSCALE={"K":0.001,"M":1.0,"MM":1.0,"BN":1000.0,"B":1000.0,"T":1e6}
+_MDIV={"k":1e-3,"M":1.0,"B":1e3,"T":1e6}
+_MORDER=("k","M","B","T")
+def _munit(u,bare=False):
+    """(symbol, factor to millions) for a money-aggregate unit ("$B", "₩M", "KRW M"), else None
+    (per-share "$", %, counts, GWh...). bare=True is the revision-trail reading, where "B" / "$B" mean the
+    report currency CUR."""
+    s=str(u or "").strip()
+    m=re.match(r'^(R\$|A\$|C\$|HK\$|NT\$|S\$|[$€£¥₹₩₽₺]|[A-Z]{3})?\s*(mm|MM|bn|BN|[KMBT])$',s)
+    if not m: return None
+    sym=m.group(1)
+    if sym is None or (bare and sym=="$"):
+        if not bare: return None
+        sym=CUR
+    return sym,_MSCALE[m.group(2).upper()]
+def _mhd(sym,L): return f"({sym} {L})" if str(sym).isalpha() else f"({sym}{L})"
+def _mn(vM,L,mx=None,sign=False):
+    """vM (millions) printed in unit L: k and M whole, B and T at 2 dp (mx is not used)."""
+    d=0 if L in ("k","M") else 2
+    x=_xrf(vM/_MDIV[L],d)+0.0; t=f"{abs(x):,.{d}f}"
+    if not x: return t
+    return (("+" if x>0 else MINUS) if sign else ("" if x>0 else MINUS))+t
+def _mrng(lo,hi,L,mx=None):
+    if lo is None or hi is None or lo==hi: return _mn(lo if lo is not None else hi,L,mx)
+    if lo<0 or hi<0: return f"{_mn(lo,L,mx)} to {_mn(hi,L,mx)}"
+    return f"{_mn(lo,L,mx)}–{_mn(hi,L,mx)}"
+def _mletter(xM):
+    """The letter InSync gives an amount (in millions) by size."""
+    a=abs(xM)
+    return "T" if a>=1e6 else ("B" if a>=1e3 else ("M" if a>=1 else "k"))
+def _mcommon(xs):
+    ls=[_mletter(x) for x in xs if _isnum(x) and x]
+    if not ls: return None
+    best=max(ls.count(l) for l in set(ls))
+    return min((l for l in set(ls) if ls.count(l)==best),key=_MORDER.index)
+def _mfits(xs,L):
+    """False when a non-zero figure prints 0 in unit L or needs more than 9 digits before the point."""
+    d=0 if L in ("k","M") else 2
+    for x in xs:
+        if not _isnum(x) or not x: continue
+        q=abs(_xrf(x/_MDIV[L],d))
+        if q==0 or len(str(int(q)))>9: return False
+    return True
+REPORT_U={"L":"M","sym":CUR}
+def _mpick(xs,sym=None):
+    """The unit a money row prints in: the report unit, or (row exception) the row's own most common
+    letter when a figure would print 0 / need more than 9 digits, or the row is in another currency."""
+    L=REPORT_U["L"]
+    if (sym is None or sym==REPORT_U["sym"]) and _mfits(xs,L): return L
+    return _mcommon(xs) or L
+def _inunit(sym,L): return L==REPORT_U["L"] and sym==REPORT_U["sym"]
+def _mrow(sym,L):
+    """The row-label suffix: none in the report unit, else the row's own unit, " (₩B)"."""
+    return "" if _inunit(sym,L) else " "+_mhd(sym,L)
+def _uhead(flag):
+    """The table's unit, once, on its first header, when a row prints in the report unit."""
+    return (" "+_mhd(REPORT_U["sym"],REPORT_U["L"])[:-1]+" unless stated)") if flag else ""
+def _report_unit_D():
+    """Most common letter (tie -> smaller) of the money levels the tables are built from: money
+    metrics' actuals, consensus and next-quarter range, money guides (low, high, actual), and the
+    revision trail's money rows. "M" when there are none."""
+    xs=[]
+    def add(v,f):
+        if _isnum(v) and v: xs.append(v*f)
+    for m in D.get("metrics") or []:
+        if m.get("pct_metric") or m.get("key")=="eps": continue
+        mm=_munit("$"+str(REVU or ""),bare=True) if m.get("key")=="rev" else _munit(str(m.get("unit") or "").strip())
+        if not mm: continue
+        for k in ("actuals","consensus"):
+            for v in (m.get(k) or {}).values(): add(v,mm[1])
+        for k in ("min","max"): add((m.get("next_range") or {}).get(k),mm[1])
+    for g in (D.get("guidance") or [])+(D.get("fy_guidance") or []):
+        mm=_munit(g.get("unit") or "")
+        if mm:
+            for k in ("low","high","actual"): add(g.get(k),mm[1])
+    _ku={k.get("key"):k.get("unit","") for k in (D.get("revision_kpis") or []) if not k.get("pct")}
+    _rv=_munit("$"+str(REVU or ""),bare=True)
+    for r in D.get("revision_trail") or []:
+        if _rv: add(r.get("rev"),_rv[1])
+        for kk,u in _ku.items():
+            mm=_munit(u,bare=True)
+            if mm: add((r.get("kpis") or {}).get(kk),mm[1])
+    return _mcommon(xs) or "M"
+REPORT_U["L"]=_report_unit_D()
+def _isps(u):
+    t=str(u or "").strip()
+    return bool(t) and (t in ("$","€","£","¥","₹","₩") or t==str(CUR).strip())
+def _psdiv(ref):
+    a=abs(ref or 0)
+    return (1e6,"M") if a>=1e6 else ((1e3,"k") if a>=1e3 else (1.0,""))
+def _psnum(v,ref=None):
+    f=_psdiv(v if ref is None else ref)[0]; x=_xrf(v/f,2)+0.0
+    return f"{MINUS if x<0 else ''}{abs(x):,.2f}"
+def _psband(lo,hi,ref=None):
+    if lo<0 or hi<0: return f"{_psnum(lo,ref)} to {_psnum(hi,ref)}"
+    return f"{_psnum(lo,ref)}–{_psnum(hi,ref)}"
+def _psl(u,ref):
+    """' ($)', ' (₩ k)': the per-share row's mark and letter, for its label."""
+    L=_psdiv(ref)[1]; t=str(u or "").strip()
+    return " ("+" ".join(x for x in (t,L) if x)+")"
+def _W_SURP(nq): return [1.85]+[0.56]*nq+[0.56]
+def _W_FYG(nc,hasact): return [1.75]+[(2.4 if hasact else 3.4)/max(1,nc)]*nc+[0.85]+([1.15] if hasact else [])
+def _W_FYS(np_,ncu): return [1.45]+[0.70]*(np_+1+ncu)
+def _W_QG(n): return [1.5]+[4.85/max(1,n)]*n+[1.0]
+def _W_DISP(): return [2.3,1.7,1.2,1.2]
+def _W_REV(nd): return [1.55]+[4.0/max(1,nd)]*nd+[0.85]
 def esc(s): return str(s).replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
 def surprise(a,c,pct):
     if a is None or c is None or c==0: return None
@@ -459,9 +617,17 @@ def sgn(v,dp=1,tol=0.0):
     if v==0: return f"{0:.{dp}f}","mut"
     return mnum(f"{v:+.{dp}f}"), ("mut" if abs(v)<=tol else ("g" if v>0 else "r"))
 def _usd(v,ref=None):
-    _m=abs(v if ref is None else ref)<1; v=_xrf(v*1000 if _m else v,2); _u="M" if _m else "B"
-    if v==0: return f"{CUR}0.00{_u}","mut"
-    return (("+" if v>0 else MINUS)+f"{CUR}{abs(v):,.2f}{_u}"), ("g" if v>0 else "r")
+    if not isinstance(ref,tuple): ref=(CUR,1000.0,_mpick([v*1000.0],CUR),abs(v)*1000.0)
+    _s,_f,_L,_mx=ref; t=_mn(v*_f,_L,_mx,True)
+    if t[0] not in ("+",MINUS): return t,"mut"
+    return t,("g" if t[0]=="+" else "r")
+def _ulab(a):
+    r=a.get("uref") if a.get("sfmt")=="usd" else None
+    return _mrow(r[0],r[2]) if isinstance(r,tuple) else ""
+def _ain(a):
+    """True when a surprise row prints its dollar gaps in the report unit."""
+    r=a.get("uref") if a.get("sfmt")=="usd" else None
+    return isinstance(r,tuple) and _inunit(r[0],r[2])
 def fmt_s(v,pct,dp=1,ref=None):
     if v is None: return "n/a"
     if pct=="usd": return _usd(v,ref)[0]
@@ -477,7 +643,6 @@ def col_s(v,pct,lb=False,neu=False,tol=0.0,dp=1,ref=None):
     t,c=sgn(v,dp,tol)
     if lb and c in ("g","r"): c="r" if c=="g" else "g"
     return span(f"{t}{' ppt' if pct else '%'}",c)
-def avg(l): return sum(l)/len(l) if l else None
 
 def _load_polarity_registry():
     try:
@@ -579,8 +744,9 @@ def analyze(m):
         return f"{chr(0x2212) if (v<0 and _a) else ''}{_pre}{_a:,.{_r}f}{_s}"
     rlo=statistics.median(mins) if mins else None
     rhi=statistics.median(maxs) if maxs else None
+    _dsrc=None
     if rlo is not None and rhi is not None:
-        rng_str=_dband(rlo,rhi)
+        rng_str=_dband(rlo,rhi); _dsrc=("rng",rlo,rhi)
     else:
         rng_str="n/a"
     dp=CONFIG["disp_pct"]; dv=CONFIG["disp_val"]
@@ -597,22 +763,44 @@ def analyze(m):
         _cv=[cons[q] for q in QS if cons.get(q) is not None]
         _cm=statistics.median(_cv) if _cv else None
         d_rng=(f"{_pt(_cm)} (no range published)" if _cm is not None else "no range published")
+        _dsrc=(("pt",_cm) if _cm is not None else None)
         d_width="n/a"; d_disp="n/a"
     _nr=m.get("next_range") or {}
     if _isnum(_nr.get("min")) and _isnum(_nr.get("max")) and _isnum(_nr.get("cons")) and _nr["cons"]:
         _n0,_n1,_nc=_nr["min"],_nr["max"],_nr["cons"]
-        d_rng=_dband(_n0,_n1)
+        d_rng=_dband(_n0,_n1); _dsrc=("rng",_n0,_n1)
         _nw=abs(_n1-_n0) if pct else abs(_n1-_n0)/abs(_nc)*100.0
         d_width=(mnum(f"~{_xrf(_nw,sdp):.{sdp}f} ppt") if pct else mnum(f"~{_xrf(_nw,1):.1f}%"))
         if pct: d_disp="High" if _nw>=dp["high"] else ("Moderate" if _nw>=dp["mod"] else "Low")
         else: d_disp="High" if _nw>=dv["high"] else ("Moderate" if _nw>=dv["mod"] else ("Low–Moderate" if _nw>=dv["lomod"] else ("Low" if _nw>=dv["low"] else "Very low")))
         no_disp=False
-    return dict(sfmt=("usd" if _dg else pct),neu=bool(m.get("neutral")),lb=_lib_of(m),pct=pct,surs=surs,anom=anom,
+    d_unit=""; d_in=False
+    _mm=None if (pct or m["key"]=="eps") else (_munit("$"+str(REVU or ""),bare=True) if m["key"]=="rev" else _munit(_mu))
+    if _mm and _dsrc:
+        _ms,_mf=_mm; _xs=[x*_mf for x in _dsrc[1:]]; _mx=max(abs(x) for x in _xs)
+        def _dtxt(L):
+            if _dsrc[0]=="pt": return _mn(_xs[0],L,_mx)
+            return f"{_mn(_xs[0],L,_mx)} to {_mn(_xs[1],L,_mx)}" if _xs[0]<0 else f"{_mn(_xs[0],L,_mx)}–{_mn(_xs[1],L,_mx)}"
+        _L=_mpick(_xs,_ms)
+        d_rng=_dtxt(_L)+(" (no range published)" if _dsrc[0]=="pt" else ""); d_unit=_mrow(_ms,_L); d_in=_inunit(_ms,_L)
+    if m["key"]=="eps" and not pct and _dsrc:
+        _pv=[x for x in _dsrc[1:] if _isnum(x)]; _pr=max(abs(x) for x in _pv)
+        d_rng=(_psnum(_pv[0],_pr)+" (no range published)" if _dsrc[0]=="pt" else _psband(_pv[0],_pv[1],_pr))
+        d_unit=_psl(CUR,_pr)
+    _um=(_munit(_mu) or (CUR,1000.0)) if _dg else None
+    return dict(sfmt=("usd" if _dg else pct),d_unit=d_unit,d_in=d_in,usdm=_um,neu=bool(m.get("neutral")),lb=_lib_of(m),pct=pct,surs=surs,anom=anom,
                 psurs=psurs,sdp=sdp,tol=tol,uref=max([abs(v) for v in surs.values() if v is not None] or [0]),beats=beats,misses=misses,inline=inline,n=nn,avg=av,rel=rel,direction=direction,
                 disagree=disagree,thin=thin,width=w_str,wide_q=_wide,wmed_pct=wmed,wnum=wmed,rng_str=rng_str,rlo=rlo,rhi=rhi,label=m["label"],key=m["key"],variant=(m.get("variant") or None),
                 brokers=brokers,no_disp=no_disp,d_rng=d_rng,d_width=d_width,d_disp=d_disp,
                 headline=m.get("headline",False),basis=m.get("basis","adjusted"),zerocross=zerocross)
 METR=[analyze(m) for m in D["metrics"]]
+for _a in METR:
+    if _a["sfmt"]=="usd":
+        _s,_f=_a["usdm"]
+        _vs=[v*_f for q,v in _a["psurs"].items() if v is not None and q not in _a["anom"]]+([_a["avg"]*_f] if _a["avg"] is not None else [])
+        _mx=max([abs(v) for v in _vs] or [0])
+        _L=_mpick(_vs,_s)
+        _a["uref"]=(_s,_f,_L,_mx)
 
 _LB_BY_NAME={str(m.get("label","")).strip().lower():bool(m.get("lower_is_better"))
              for m in D["metrics"] if m.get("lower_is_better") is not None}
@@ -683,8 +871,6 @@ for a in METR:
 
 _CURSYM="$€£¥"
 _PCTU=("%","pp","ppt","bp","bps","x")
-def _gnum(v):
-    return f"{_xrf(v,0):,.0f}" if abs(v)>=10000 else f"{v:g}"
 def _gscale(ref,u):
     u=(u or "").strip()
     m=re.match(r'^(['+_CURSYM+r'])\s*(mm|MM|[KkMmBbTt])?$',u)
@@ -704,6 +890,7 @@ def _gfix(v,u,ref=None):
     return mnum(f"{_xrf(v,2):,.2f}")
 def gval(v,u,ref=None):
     if v is None: return "n/a"
+    if _isps(u): return _psnum(v,ref)
     f,u=_gscale(v if ref is None else ref,u); v=v/f; ref=None if ref is None else ref/f
     u=(u or "").strip()
     if u in _PCTU: return f"{_gfix(v,u,ref)}{u}"
@@ -715,6 +902,8 @@ def gval(v,u,ref=None):
 def grange(lo,hi,u,ref=None):
     if lo is None and hi is None: return "n/a"
     if ref is None: ref=max([abs(x) for x in (lo,hi) if x is not None])
+    if _isps(u):
+        return _psnum(lo if lo is not None else hi,ref) if (lo is None or hi is None or lo==hi) else _psband(lo,hi,ref)
     f,u=_gscale(ref,u); ref=ref/f
     lo=None if lo is None else lo/f; hi=None if hi is None else hi/f
     if lo is None or hi is None or lo==hi: return gval(lo if lo is not None else hi,u,ref)
@@ -812,9 +1001,7 @@ def med(l):
     l=[x for x in l if x is not None]
     return statistics.median(l) if l else None
 mixed_units=(len(units)>1)
-bh_list=[r["bh"] for r in q_rows]; bm_list=[r["bm"] for r in q_rows]
-med_bh=None if mixed_units else med(bh_list); med_bm=None if mixed_units else med(bm_list)
-med_ph=med([r["ph"] for r in q_rows]); med_pm=med([r["pm"] for r in q_rows])
+bh_list=[r["bh"] for r in q_rows]
 _ou={r["unit"] for r in OUT_R}
 med_bh_out=(None if len(_ou)>1 else med([r["bd"] for r in OUT_R])); med_ph_out=med([r["pd"] for r in OUT_R])
 med_absmiss_cmp=med([abs(r["bm"]) for r in CMP_R])
@@ -833,6 +1020,28 @@ for (ml,un),rs in _bygm.items():
                      med_bm=med([r["bm"] for r in rs]),med_pm=med([r["pm"] for r in rs]),
                      med_absmiss=med([abs(r["bm"]) for r in rs])))
 gmed.sort(key=lambda g:(g["kind"]!="outcome",-g["n"],g["m"]))
+_QG_COLS=[q for q in QS if any(r["fp"]==q for r in q_rows)][-CONFIG.get("qg_max_cols",4):]
+_QGD={}
+for _g in gmed:
+    _mm=_munit(_g["unit"])
+    if not _mm: continue
+    _ms,_mf=_mm; _rs=[r for r in q_rows if r["m"]==_g["m"] and r["unit"]==_g["unit"] and r["fp"] in _QG_COLS]
+    if not _rs: continue
+    _mx=max(abs(x)*_mf for r in _rs for x in (r["lo"],r["hi"],r["act"]))
+    _QGD[(_g["m"],_g["unit"])]=(_ms,_mf,_mpick([x*_mf for r in _rs for x in (r["lo"],r["hi"],r["act"])],_ms),_mx)
+def _qg_act(r,un,_rf):
+    d=_QGD.get((r["m"],un))
+    return _mn(r["act"]*d[1],d[2],d[3]) if d else gval(r["act"],un,_rf)
+def _qg_rng(r,un,_rf):
+    d=_QGD.get((r["m"],un))
+    return _mrng(r["lo"]*d[1],r["hi"]*d[1],d[2],d[3]) if d else grange(r["lo"],r["hi"],un,_rf)
+def _qg_unit(ml,un,ref=None):
+    d=_QGD.get((ml,un))
+    if not d and _isps(un): return _psl(un,ref).strip()
+    return (_mrow(d[0],d[2]).strip() if d else (f"({un})" if un else ""))
+def _qg_in(ml,un):
+    d=_QGD.get((ml,un))
+    return bool(d) and _inunit(d[0],d[2])
 
 PRED_W_CUSTOM=False; _pw_bad=False
 _pw_in=D.get("pred_weights")
@@ -973,6 +1182,7 @@ def fy_current_grid(max_cols=CONFIG.get("chg_max_cols",4)):
     _mk_cur=sorted({g.get("metric") for g in fy if _fy_year(g.get("fiscal_period"))==CUR_FY and g.get("metric")},
                    key=lambda k: fy_label.get(k,k))
     _acts=FY_ACT.get(str(CUR_FY),{}) or {}
+    _hasact=any(_isnum(_acts.get(k)) for k in _mk_cur)
     for mk in _mk_cur:
         ents=sorted([g for g in fy if g.get("metric")==mk and _fy_year(g.get("fiscal_period"))==CUR_FY],
                     key=lambda x:str(x.get("guide_date","")))
@@ -980,9 +1190,19 @@ def fy_current_grid(max_cols=CONFIG.get("chg_max_cols",4)):
         u=fy_unit.get(mk,"") or ""
         valmap={}; chg={}; prev=None; nchg=0
         _rf=_grref(max([abs(x) for g in ents for x in (g.get("low"),g.get("high"),_acts.get(mk)) if _isnum(x)] or [0]) or None,u.strip() in ("%","pp","ppt"),mk,fy_label.get(mk),ents[0].get("ltcode"))
+        _mm=_munit(u); mu=""; _L=None; uin=False
+        if _mm:
+            _ms,_mf=_mm; _av=_acts.get(mk)
+            _shown=[g for g in ents if str(g.get("guide_date")) in kept and g.get("low") is not None]
+            _mx=max([abs(x)*_mf for g in _shown for x in (g.get("low"),g.get("high")) if _isnum(x)]+([abs(_av)*_mf] if _isnum(_av) else []) or [0])
+            _gt=lambda lo,hi,L: _mrng(lo*_mf,None if hi is None else hi*_mf,L,_mx)
+            _L=_mpick([x*_mf for g in _shown for x in (g.get("low"),g.get("high")) if _isnum(x)]
+                      +([_av*_mf] if _isnum(_av) else []),_ms)
+            mu=_mrow(_ms,_L); uin=_inunit(_ms,_L)
+        elif _isps(u): mu=_psl(u,_rf)
         for g in ents:
             d=str(g.get("guide_date")); lo,hi=g.get("low"),g.get("high"); mid=((lo or 0)+(hi or 0))/2
-            valmap[d]=(("n/a" if lo is None else grange(lo,hi,u,_rf)),mid)
+            valmap[d]=(("n/a" if lo is None else (_gt(lo,hi,_L) if _L else grange(lo,hi,u,_rf))),mid)
             _c2=("mut" if prev is None else ("g" if mid>prev+1e-9 else ("r" if mid<prev-1e-9 else "mut")))
             if _c2 in ("g","r"): nchg+=1
             chg[d]=_c2; prev=mid
@@ -1000,13 +1220,14 @@ def fy_current_grid(max_cols=CONFIG.get("chg_max_cols",4)):
         av=_acts.get(mk); acell=None
         if _isnum(av):
             _last=ents[-1]; _lo,_hi=_last.get("low"),_last.get("high")
-            if _lo is None or _hi is None: acell=(gval(av,u,_rf),"mut")
+            _avt=_mn(av*_mf,_L,_mx) if _L else gval(av,u,_rf)
+            if _lo is None or _hi is None: acell=(_avt,"mut")
             else:
                 _cls="g" if av>_hi+1e-9 else ("r" if av<_lo-1e-9 else "mut")
                 _mk2="▲ " if _cls=="g" else ("▼ " if _cls=="r" else "")
-                acell=(_mk2+gval(av,u,_rf),_cls)
+                acell=(_mk2+_avt,_cls)
         if not kmids and acell is None: continue
-        rows.append(dict(m=fy_label.get(mk,mk),cells=cells,net=net,ncls=ncls,nchg=nchg,act=acell))
+        rows.append(dict(m=fy_label.get(mk,mk),mu=mu,uin=uin,cells=cells,net=net,ncls=ncls,nchg=nchg,act=acell))
     if not rows: return None
     rows.sort(key=lambda r:(-r["nchg"], r["act"] is None, r["m"]))
     _cap=CONFIG.get("fy_max_rows",8); held=[]
@@ -1048,6 +1269,21 @@ def fy_year_split():
         _lb=bool(_LB_GUIDE.get(str(mk), _LB_BY_NAME.get(str(fy_label.get(mk,mk)).strip().lower(),False)))
         _rf=max([abs(x) for yr,cols in ((prev,cols_prev),(cur,cols_cur)) for g in fy if g.get("metric")==mk and _fy_year(g.get("fiscal_period"))==yr and _col(g) in cols for x in (g.get("low"),g.get("high"))]+[abs(x) for x in [(FY_ACT.get(str(prev),{}) or {}).get(str(mk))] if _isnum(x)] or [0]) or None
         _rf=_grref(_rf,u.strip() in ("%","pp","ppt"),mk,fy_label.get(mk))
+        _mm=_munit(u); mu=""; _L=None; uin=False
+        if _mm:
+            _ms,_mf=_mm
+            _pa=(FY_ACT.get(str(prev),{}) or {}).get(str(mk))
+            _sh=[g for yr,cols in ((prev,cols_prev),(cur,cols_cur)) for g in fy if g.get("metric")==mk
+                 and _fy_year(g.get("fiscal_period"))==yr and _col(g) in cols and g.get("low") is not None]
+            _mx=max([abs(x)*_mf for g in _sh for x in (g.get("low"),g.get("high")) if _isnum(x)]+([abs(_pa)*_mf] if _isnum(_pa) else []) or [0])
+            def _lines(g,L):
+                lo,hi=g.get("low"),g.get("high")
+                if hi is None or lo==hi: return ["▲ "+_mn(lo*_mf,L,_mx)]
+                return ["▲ "+_mn(lo*_mf,L,_mx)+"–",_mn(hi*_mf,L,_mx)]
+            _L=_mpick([x*_mf for g in _sh for x in (g.get("low"),g.get("high")) if _isnum(x)]
+                      +([_pa*_mf] if _isnum(_pa) else []),_ms)
+            mu=_mrow(_ms,_L); uin=_inunit(_ms,_L)
+        elif _isps(u): mu=_psl(u,_rf)
         blocks=[]
         for yr,cols in ((prev,cols_prev),(cur,cols_cur)):
             ents=sorted([g for g in fy if g.get("metric")==mk and _fy_year(g.get("fiscal_period"))==yr],key=lambda x:str(x.get("guide_date","")))
@@ -1063,7 +1299,10 @@ def fy_year_split():
                 lo,hi=g.get("low"),g.get("high"); mid=((lo or 0)+(hi or 0))/2
                 d=("" if prevmid is None else ("up" if mid>prevmid+1e-9 else ("dn" if mid<prevmid-1e-9 else "")))
                 cls=("mut" if not d else (("r" if _lb else "g") if d=="up" else ("g" if _lb else "r")))
-                _txt=grange(lo,hi,u,_rf) if (lo is None or hi is None or lo==hi) else (gval(lo,u,_rf)+"–\n"+gval(hi,u,_rf))
+                if _L and lo is not None:
+                    _txt=(_mn(lo*_mf,_L,_mx) if (hi is None or lo==hi) else (_mn(lo*_mf,_L,_mx)+"–\n"+_mn(hi*_mf,_L,_mx)))
+                else:
+                    _txt=grange(lo,hi,u,_rf) if (lo is None or hi is None or lo==hi) else (gval(lo,u,_rf)+"–\n"+gval(hi,u,_rf))
                 cells.append((_txt,cls if d else "",d)); prevmid=mid
             act=None
             if yr==prev:
@@ -1072,12 +1311,12 @@ def fy_year_split():
                     lg=at[max(at,key=lambda c:cols.index(c))]; lo,hi=lg.get("low"),lg.get("high")
                     beat=(av<lo-1e-9) if _lb else (av>hi+1e-9); miss=(av>hi+1e-9) if _lb else (av<lo-1e-9)
                     arrow="▲ " if av>hi+1e-9 else ("▼ " if av<lo-1e-9 else "")
-                    act=(arrow+gval(av,u,_rf),"g" if beat else ("r" if miss else ""))
-                elif _isnum(av): act=(gval(av,u,_rf),"")
+                    act=(arrow+(_mn(av*_mf,_L,_mx) if _L else gval(av,u,_rf)),"g" if beat else ("r" if miss else ""))
+                elif _isnum(av): act=((_mn(av*_mf,_L,_mx) if _L else gval(av,u,_rf)),"")
             blocks.append(dict(year=yr,cols=cols,cells=cells,act=act,has=bool(at)))
         if not any(b["has"] for b in blocks): continue
         _m=by_key.get(_mkey(mk)); lab=(_m["label"] if _m else str(fy_label.get(mk,mk)).replace("FY ","",1))
-        out.append(dict(label=lab,blocks=blocks))
+        out.append(dict(label=lab,mu=mu,uin=uin,blocks=blocks))
     return dict(rows=out,early=sorted(set(early)),prev=prev,cur=cur) if out else None
 _FYS=fy_year_split() if fy else None
 _NOCONS=[a for a in METR if not a["n"] and not a.get("headline")]
@@ -1124,7 +1363,7 @@ for _m in STRUCT_WARN: defs.append({"level":"warn","msg":_m})
 head=[a for a in METR if a["headline"]]
 for a in head:
     cov=a["n"]/N if N else 0
-    if cov<CONFIG["cov_critical"]: defs.append({"level":"critical","msg":f'{a["label"]}: consensus for only {a["n"]} of {N} quarters (<{int(CONFIG["cov_critical"]*100)}%).'})
+    if cov<CONFIG["cov_critical"]: defs.append({"level":"critical","msg":f'{a["label"]}: consensus for only {a["n"]} of {N} quarters (<{int(CONFIG["cov_critical"]*100)}%); its surprise statistics rest on N={a["n"]}, not {N}.'})
     elif cov<1:
         _rm=raw_by_key.get(a["key"]) or {}
         _ac,_cs=_rm.get("actuals") or {},_rm.get("consensus") or {}
@@ -1152,7 +1391,7 @@ if _isdate:
                  "(\"Pre 2Q26\", \"Post 2Q26\") so columns mean the same thing on every ticker."})
 if D.get("revision_trail") and not (D.get("revision_kpis")) and len(nonhead)>0:
     defs.append({"level":"warn","msg":"Revision Momentum shows EPS + Revenue only: no revision_kpis were supplied though this company has KPI metrics. Pull the top KPIs' forward next-quarter estimate history and add revision_kpis so the table is not a 2-row fallback."})
-if len(react)==0: defs.append({"level":"critical","msg":"No price history in any window; the print-day reaction range cannot be shown."})
+if len(react)==0: defs.append({"level":"critical","msg":"No price history in any window; the print-day reaction range is left out of this report."})
 elif len(react)<N/2: defs.append({"level":"warn","msg":f"Price reaction available for only {len(react)} of {N} quarters."})
 for _a in METR:
     if _a.get("variant"): _a["label"]=f'{_a["label"]} [{_a["variant"]}]'
@@ -1199,11 +1438,7 @@ if nq==0: defs.append({"level":"warn","msg":"No quantitative quarterly guidance 
 critical=[d for d in defs if d["level"]=="critical"]
 
 if critical and not FORCE:
-    print("INSUFFICIENT_DATA")
-    print(json.dumps({"ticker":TICK,"critical":[d["msg"] for d in critical],
-                      "warnings":[d["msg"] for d in defs if d["level"]=="warn"],
-                      "action":"Relay these gaps to the user and ask whether to generate anyway; if yes, re-run with --force."},indent=2))
-    sys.exit(3)
+    print("DATA_LIMITATIONS "+json.dumps({"ticker":TICK,"critical":[d["msg"] for d in critical]}),file=sys.stderr)
 
 def strongest():
     rated=[a for a in METR if a["rel"] in ("High","Medium") and a["avg"] and not a["headline"] and a["sfmt"]!="usd"]
@@ -1265,17 +1500,8 @@ if nc.get("eps") is not None:
         facts.append(f'Into {esc(NEXTQ)}: consensus {HEAD_SHORT} <b>{eps_fmt(nc["eps"])}</b>{_rv} (no quantitative guide).')
 summary="  ".join(facts) if facts else "Insufficient consensus history to summarize."
 
-RATED=("High","Medium","Low")
-REL_WORD={"High":"Strong","Medium":"Moderate","Low":"Weak"}
-REL={"High":span("Strong","g"),"Medium":span("Moderate","y"),"Low":span("Weak","mut"),
-     "n/a":span("None detected","mut")}
 DIS={"High":span("High","r"),"Moderate":span("Moderate","y"),"Low–Moderate":span("Low–Moderate","y"),
      "Low":span("Low","mut"),"Very low":span("Very low","mut"),"n/a":span("n/a","mut")}
-def dirspan(v,rated=True):
-    if not rated: return span(v,"mut")
-    if v.startswith("Under"): return span(v,"g")
-    if v.startswith("Over"): return span(v,"r")
-    return span(v,"mut")
 def _cls(i,numcols,leftcols):
     if i==0 or i in leftcols: return ""
     return "num" if i in numcols else "ctr"
@@ -1293,8 +1519,6 @@ def card(title,tag,inner,collapsed=False,col=None):
 def star(a): return " *" if (a and a.get("basis")=="reported") else ""
 def _exq(a): return "†" if (a and a.get("anom")) else ""
 def _nocons(a): return not (a and a.get("n"))
-def _rel_cell(a): return "no consensus" if _nocons(a) else None
-def _conf_cell(a): return "" if _nocons(a) else None
 _EXQ=[(a["label"],list(a["anom"])) for a in METR if a.get("anom")]
 _BIG=[(a["label"],q,a["psurs"][q]) for a in METR if not a["pct"] and a["sfmt"]!="usd" for q in QS
       if a["surs"].get(q) is not None and abs(a["surs"][q])>CONFIG["big_surprise"]]
@@ -1307,7 +1531,6 @@ _exq_note=("" if not _EXQ else
            +"; ".join(f'{l} ({", ".join(q)})' for l,q in _EXQ)
            +". The rating for those rows rests on the remaining quarters only.")
 
-relorder={"High":0,"Medium":1,"Low":2,"n/a":3}
 _MIDX={str(m.get("key")):i for i,m in enumerate(D.get("metrics",[]) or [])}
 def _row_rank(key):
     k=str(key)
@@ -1318,23 +1541,6 @@ def _row_rank(key):
     g=1 if c.startswith("IS_") else (2 if c.startswith("BS_") else (3 if c.startswith("CF_") else 0))
     return (g,2,_MIDX.get(k,999))
 sc=sorted(METR,key=lambda a:_row_rank(a["key"]))
-def _bias_txt(a):
-    if _nocons(a): return "no consensus"
-    tol=0.005 if a.get("sfmt")=="usd" else (CONFIG["beat_tol"]["pct"] if a["pct"] else CONFIG["beat_tol"]["val"])
-    vs=[a["surs"][q] for q in QS if q not in a["anom"] and a["surs"].get(q) is not None]
-    lo=sum(1 for v in vs if v>tol); hi=sum(1 for v in vs if v<-tol); n=len(vs)
-    w=REL_WORD.get(a["rel"]) if a["rel"] in RATED else None
-    if not w or lo==hi: t="None"
-    else: t=f"{w}: too {'low' if lo>hi else 'high'} ({max(lo,hi)} of {n})"
-    if a.get("conf") not in (None,"High"): t+=" · limited data"
-    return t
-CONF={"High":span("High","g"),"Medium":span("Medium","y"),"Low":span("Low","mut"),"n/a":span("n/a","mut")}
-sc_rows=[[esc(a["label"])+star(a),str(a["n"])+_exq(a),(f'{a["beats"]} above / {a["misses"]} below' if a["neu"] else f'{a["beats"]}B / {a["misses"]}M / {a["inline"]}I'),col_s(a["avg"],a["sfmt"],a["lb"],a["neu"],0.0,a["sdp"],a["uref"]),
-          dirspan(a["direction"],a["rel"] in RATED),
-          (_rel_cell(a) or REL.get(a["rel"],a["rel"])),
-          (_conf_cell(a) if _conf_cell(a) is not None else CONF.get(a["conf"],a["conf"]))] for a in sc]
-scorecard=table(["Metric","N","Beat/Miss/In-line","Avg surprise","Direction","Consensus Bias Strength","Confidence"],
-                sc_rows,numcols=(1,3))
 _ND=any(a["rel"]=="n/a" and not _nocons(a) for a in METR)
 notes=[]
 if any(star(a) for a in METR): notes.append('* Reported (GAAP) basis; Adjusted not available.')
@@ -1354,12 +1560,12 @@ if sk and (not epsa or sk["key"]!=epsa["key"]) and (not rev or sk["key"]!=rev["k
     ch.append((f'{esc(sk["label"])} surprise ({"ppt" if sk["pct"] else "%"})',_bc("missRed"),"line",series(sk)))
 _surp_rows=[]
 for a in sc:
-    _r=[esc(a["label"])+star(a)]
+    _r=[esc(a["label"])+star(a)+_ulab(a)]
     for q in QS:
         _r.append('<span class="mut">⚠</span>' if q in a["anom"] else (col_s(a["psurs"].get(q),a["sfmt"],a["lb"],a["neu"],a["tol"],a["sdp"],a["uref"]) if a["psurs"].get(q) is not None else '<span class="mut">n/a</span>'))
     _r.append(col_s(a["avg"],a["sfmt"],a["lb"],a["neu"],0.0,a["sdp"],a["uref"]))
     _surp_rows.append(_r)
-_surp_table=table(["Metric"]+[esc(q) for q in QS]+["Avg"],_surp_rows,numcols=tuple(range(1,len(QS)+2)))
+_surp_table=table(["Metric"+esc(_uhead(any(_ain(a) for a in sc)))]+[esc(q) for q in QS]+["Avg"],_surp_rows,numcols=tuple(range(1,len(QS)+2)))
 _chart_toggle=('<div class="toggle"><button class="tgl active" data-t="chart">▮ Chart</button>'
                '<button class="tgl" data-t="table">▤ Table</button></div>')
 _chart_inner=(_chart_toggle
@@ -1404,11 +1610,11 @@ else:
     gc_table='<div class="note">No quantitative guidance mapped for this window (company may guide only annually, in growth terms, or not at all).</div>'
 fy_detail=""
 if _grid:
-    _heads=([f"FY{str(CUR_FY)[-2:]} metric guided"]+[esc(q) for q in _grid["cols"]]+["Net vs first"]
+    _heads=([f"FY{str(CUR_FY)[-2:]} metric guided"+esc(_uhead(any(_rw.get("uin") for _rw in _grid["rows"])))]+[esc(q) for q in _grid["cols"]]+["Net vs first"]
             +(["Actual vs final guide"] if _grid["has_act"] else []))
     _rows=[]
     for _rw in _grid["rows"]:
-        _r=[esc(_rw["m"])]
+        _r=[esc(_rw["m"]+_rw.get("mu",""))]
         for (s,cls,_dir) in _rw["cells"]:
             _r.append(span((("▲ " if _dir=="g" else ("▼ " if _dir=="r" else ""))+esc(s)),cls) if cls in ("g","r") else f'<span class="mut">{esc(s)}</span>' if s=="·" else esc(s))
         _r.append(span(_rw["net"],_rw["ncls"]))
@@ -1432,12 +1638,12 @@ if _FYS:
         e=esc(t).replace("\n","<br>")
         return f'<span class="{cls}">{e}</span>' if cls in ("g","r") else (f'<span class="mut">{e}</span>' if t=="·" else e)
     _r0=_FYS["rows"][0]["blocks"]; _cp,_cc=_r0[0]["cols"],_r0[1]["cols"]
-    _h1=(f'<tr><th rowspan="2">FY guide</th><th class="ctr" colspan="{len(_cp)+1}">FY{_FYS["prev"]}</th>'
+    _h1=(f'<tr><th rowspan="2">FY guide{esc(_uhead(any(_r.get("uin") for _r in _FYS["rows"])))}</th><th class="ctr" colspan="{len(_cp)+1}">FY{_FYS["prev"]}</th>'
          f'<th class="ctr" colspan="{len(_cc)}">FY{_FYS["cur"]}</th></tr>')
     _h2='<tr>'+''.join(f'<th class="ctr">{esc(c)}</th>' for c in _cp)+'<th class="ctr">Actual</th>'+''.join(f'<th class="ctr">{esc(c)}</th>' for c in _cc)+'</tr>'
     _body=[]
     for _r in _FYS["rows"]:
-        _fyP,_fyC=_r["blocks"]; _td=[f'<td>{esc(_r["label"])}</td>']
+        _fyP,_fyC=_r["blocks"]; _td=[f'<td>{esc(_r["label"]+_r.get("mu",""))}</td>']
         for (t,cls,d) in _fyP["cells"]:
             _td.append(f'<td class="ctr">{_fyc(((("▲ " if d=="up" else ("▼ " if d=="dn" else ""))+t) if t!="·" else t),cls)}</td>')
         _NA='<span class="mut">n/a</span>'
@@ -1450,30 +1656,30 @@ if _FYS:
                f"Actual = FY{_FYS['prev']} reported figure; · = no full-year guide recorded at that print. ▲ raised / ▼ cut vs the print before; green = good for holders, red = bad. "
                f"Actual ▲ = beat the last FY{_FYS['prev']} guide.</div>"
                f"<table><thead>{_h1}{_h2}</thead><tbody>{''.join(_body)}</tbody></table>")
-_gfmt=gval
 qg_detail=""
 if q_rows:
     _qall=[q for q in QS if any(r["fp"]==q for r in q_rows)]
     _qmax=CONFIG.get("qg_max_cols",4)
     _qcols=_qall[-_qmax:]
     _qdrop=_qall[:len(_qall)-len(_qcols)]
-    _qh=["Guided metric"]+[esc(q) for q in _qcols]+["Beat the guide"]
+    _qh=["Guided metric"+esc(_uhead(any(_qg_in(g["m"],g["unit"]) for g in gmed)))]+[esc(q) for q in _qcols]+["Beat the guide"]
     _qbody=[]
     for g in gmed:
         ml,un=g["m"],g["unit"]
         rs={r["fp"]:r for r in q_rows if r["m"]==ml and r["unit"]==un}
         _rf=max(abs(x) for q in _qcols if q in rs for x in (rs[q]["lo"],rs[q]["hi"],rs[q]["act"])) if any(q in rs for q in _qcols) else None; _rf=_grref(_rf,un in ("%","pp","ppt"),ml)
         _tag=' <span class="mut">· comparability</span>' if g["kind"]=="comparability" else ''
-        row=[esc(ml)+(f' <span class="mut">({esc(un)})</span>' if un else '')+_tag]
+        _qu=_qg_unit(ml,un,_rf)
+        row=[esc(ml)+(f' <span class="mut">{esc(_qu)}</span>' if _qu else '')+_tag]
         for q in _qcols:
             r=rs.get(q)
             if not r: row.append('<span class="mut">·</span>'); continue
             beat=_gbeat(r); miss=_gmiss(r)
             cls="g" if beat else ("r" if miss else "mut")
             mark="▲ " if r["act"]>r["hi"] else ("▼ " if r["act"]<r["lo"] else "")
-            _actcell=(span(esc(mark+_gfmt(r["act"],un,_rf))+(" ⚠" if r["outlier"] else ""),cls) if cls in ("g","r")
-                      else esc(_gfmt(r["act"],un,_rf))+(" ⚠" if r["outlier"] else ""))
-            row.append(_actcell+f'<div class="mut" style="font-size:9px;line-height:1.15">g {esc(grange(r["lo"],r["hi"],un,_rf))}</div>')
+            _actcell=(span(esc(mark+_qg_act(r,un,_rf))+(" ⚠" if r["outlier"] else ""),cls) if cls in ("g","r")
+                      else esc(_qg_act(r,un,_rf))+(" ⚠" if r["outlier"] else ""))
+            row.append(_actcell+f'<div class="mut" style="font-size:9px;line-height:1.15">g {esc(_qg_rng(r,un,_rf))}</div>')
         row.append(f'{g["exceed"]} of {g["n"]}' if g["kind"]=="outcome"
                    else f'<span class="mut">in range</span> {g["inrange"]} of {g["n"]}')
         _qbody.append(row)
@@ -1509,11 +1715,11 @@ else:
 guidecard=card("Guidance Track Record",_gc_sub,_gc_inner,col=1)
 
 dis=list(sc)
-dis_rows=[[esc(a["label"])+star(a)+(" ⚠" if (a["thin"] and not a["no_disp"]) else ""),
+dis_rows=[[esc(a["label"])+star(a)+esc(a.get("d_unit",""))+(" ⚠" if (a["thin"] and not a["no_disp"]) else ""),
            a.get("d_rng","n/a"),a["d_width"],DIS.get(a["d_disp"],a["d_disp"])] for a in dis]
 _NXR=any((m.get("next_range") or {}).get("max") is not None for m in D.get("metrics",[]))
 _NXD=max([str((m.get("next_range") or {}).get("asof","")) for m in D.get("metrics",[])] or [""])
-distab=table(["Metric",(f"{NEXTQ} range (min–max)" if _NXR else "Typical range (min–max)"),
+distab=table(["Metric"+esc(_uhead(any(a.get("d_in") for a in dis))),(f"{NEXTQ} range (min–max)" if _NXR else "Typical range (min–max)"),
               ("Range width" if _NXR else "Median range width"),"Disagreement"],dis_rows,numcols=(1,))
 _disbase=((f'<b>{NEXTQ} range</b> = lowest to highest analyst estimate for the next print ({NEXTQ}). <b>Range width</b> = that range as a % of consensus (ppt for % metrics).')
           if _NXR else
@@ -1534,18 +1740,37 @@ def _revpol(net,key):
     if a.get("neu"): return (t,"mut")
     if a.get("lb"): return (t,"r" if c=="g" else "g")
     return net
-def _revnet(vals,pct,unit,ref=None):
+def _rev_md(vals,unit):
+    """Money row of the Revision Momentum grid: (symbol, factor to M, unit k/M/B/T, row max in M), the
+    report unit or the row's own (_mpick); None for per-share, % and non-money rows."""
+    _mm=_munit(unit,bare=True)
+    xs=[v for v in vals if _isnum(v)]
+    if not _mm or not xs: return None
+    _s,_f=_mm; _mx=max(abs(x)*_f for x in xs)
+    md=(_s,_f,_mpick([x*_f for x in xs],_s),_mx)
+    if _inunit(md[0],md[2]): _REV_IN.append(True)
+    return md
+_REV_IN=[]
+def _pmove(a,b,md):
+    """% move between two money levels, from the full values."""
+    return (b-a)/abs(a)*100.0 if a else None
+def _revnet(vals,pct,unit,ref=None,md=None):
     xs=[v for v in vals if _isnum(v)]
     if len(xs)<2: return ("n/a","mut")
     a,b=xs[0],xs[-1]; _r=max(abs(x) for x in xs) if ref is None else ref; _d=2 if (pct and _r<5) else 1
     if pct:
         t,c=sgn(_r1chg(a,b,unit,True,_d),_d); return (f'{t} ppt',c)
     if a==0: return ("n/a","mut")
+    if md:
+        _p=_pmove(a,b,md)
+        if _p is None: return ("n/a","mut")
+        t,c=sgn(_p); return (f'{t}%',c)
     t,c=sgn(_r1chg(a,b,unit,ref=_r)); return (f'{t}%',c)
-def _revfmt(v,pct,unit,ref=None):
+def _revfmt(v,pct,unit,ref=None,md=None):
     if not _isnum(v): return '<span class="mut">·</span>'
     if ref is None: ref=v
     if pct: _d=2 if abs(ref)<5 else 1; return mnum(f'{_xrf(v,_d):.{_d}f}%')
+    if md: return _mn(v*md[1],md[2],md[3])
     u=(unit or "")
     if u.upper() in ("$T","T"): v=_xrf(v,2); return mnum(f'{CUR}{v:,.2f}T')
     if u.upper() in ("$M","M"):
@@ -1553,17 +1778,18 @@ def _revfmt(v,pct,unit,ref=None):
     if u.upper().endswith("B") or u.upper()=="$B": v,_s=_mb(v,"B",ref); v=_xrf(v,2); return mnum(f'{CUR}{v:,.2f}{_s}')
     if u and u not in ("$","€","£","¥"):
         return mnum(f'{_xrf(v,2):,.2f} {esc(u)}' if abs(ref)<1000 else f'{_xrf(v,0):,.0f} {esc(u)}')
-    v=_xrf(v,2)
-    return mnum(f'{CUR}{v:.2f}')
+    return _psnum(v,ref)
 if rt:
     dates=[r.get("date","") for r in rt]
     heads=[(r.get("label") or r.get("date",""))+(" ⚠" if r.get("thin") else "") for r in rt]
     _rthin=any(r.get("thin") for r in rt)
+    del _REV_IN[:]
     def _revrow(label,getv,pct,unit,key=None):
         vals=[getv(r) for r in rt]; _rf=_grref(max([abs(v) for v in vals if _isnum(v)] or [0]),pct,label,key)
-        cells=[_revfmt(v,pct,unit,_rf) for v in vals]
-        net,ncls=_revpol(_revnet(vals,pct,unit,_rf),key)
-        return [esc(label)]+cells+[span(net,ncls)]
+        md=None if pct else _rev_md(vals,unit)
+        cells=[_revfmt(v,pct,unit,_rf,md) for v in vals]
+        net,ncls=_revpol(_revnet(vals,pct,unit,_rf,md),key)
+        return [esc(label+(_mrow(md[0],md[2]) if md else (_psl(CUR,_rf) if (not pct and unit in ("$","€","£","¥")) else "")))]+cells+[span(net,ncls)]
     def _rlab(key,fallback):
         m=raw_by_key.get(key)
         return (m.get("label")+star(m)) if m else fallback
@@ -1574,10 +1800,10 @@ if rt:
         _rr.append((_kk,_revrow(_rlab(_kk,k.get("label",_kk or "?")),(lambda kk:(lambda r:(r.get("kpis") or {}).get(kk)))(_kk),k.get("pct",False),k.get("unit",""),_kk)))
     _rr=[_x for _k,_x in sorted(_rr,key=lambda t:_row_rank(t[0]))]
     _rmiss=[a["label"] for a in METR if a["key"] not in ("eps","rev") and a["key"] not in {k.get("key") for k in rkpis}]
-    _rmheads=[f"Metric ({esc(NEXTQ)}E)"]+[esc(x) for x in heads]+["Net move"]
+    _rmheads=[f"Metric ({esc(NEXTQ)}E)"+esc(_uhead(bool(_REV_IN)))]+[esc(x) for x in heads]+["Net move"]
     rmtab=table(_rmheads,_rr,numcols=tuple(range(1,len(_rmheads))))
     e0,e1=rt[0].get("eps"),rt[-1].get("eps"); r0,r1=rt[0].get("rev"),rt[-1].get("rev")
-    edir=(_revnet([r.get("eps") for r in rt],False,"$")[0] if e0 and e1 else "n/a"); rdir=(_revnet([r.get("rev") for r in rt],False,"$"+str(REVU))[0] if r0 and r1 else "n/a")
+    edir=(_revnet([r.get("eps") for r in rt],False,"$")[0] if e0 and e1 else "n/a"); rdir=(_revnet([r.get("rev") for r in rt],False,"$"+str(REVU),None,_rev_md([r.get("rev") for r in rt],"$"+str(REVU)))[0] if r0 and r1 else "n/a")
     _asof=(" · ".join(f'{esc(h)}: {esc(d)}' for h,d in zip(heads,dates)) if any(r.get("label") for r in rt) else f'{esc(dates[0])} → {esc(dates[-1])}')
     rmcard=card("Revision Momentum",f"How the {esc(NEXTQ)} Street consensus has moved, by print",col=1,inner=
         rmtab+f'<div class="note"><b>Street consensus, not company guidance.</b> Net move = last vs first ({NEXTQ} {HEAD_SHORT} {edir}, revenue {rdir}).'
@@ -1628,13 +1854,15 @@ if _dw:
     _w,_l=max(_dw)
     _extra.append(f'Street most split on {esc(_l)} for {esc(NEXTQ)} (range ~{_xrf(_w,1):.1f}% of consensus).')
 if rt and len(rt)>=2:
-    def _mv(a,b,u="",ref=None): return None if not (_isnum(a) and _isnum(b)) or a==0 else _r1chg(a,b,u,ref=ref)
+    def _mv(a,b,u="",ref=None,md=None):
+        if not (_isnum(a) and _isnum(b)) or a==0: return None
+        return _pmove(a,b,md) if md else _r1chg(a,b,u,ref=ref)
     _rref=lambda g: max([abs(g(r)) for r in rt if _isnum(g(r))] or [0])
-    _ev=_mv(rt[0].get("eps"),rt[-1].get("eps"),"$"); _rv2=_mv(rt[0].get("rev"),rt[-1].get("rev"),"$"+str(REVU),_rref(lambda r:r.get("rev")))
+    _ev=_mv(rt[0].get("eps"),rt[-1].get("eps"),"$"); _rv2=_mv(rt[0].get("rev"),rt[-1].get("rev"),"$"+str(REVU),_rref(lambda r:r.get("rev")),_rev_md([r.get("rev") for r in rt],"$"+str(REVU)))
     _ku={str(k.get("key")):k.get("unit","") for k in (D.get("revision_kpis") or [])}
     _pctk={str(k.get("key")) for k in (D.get("revision_kpis") or []) if k.get("pct")}
     _pctk|={m["key"] for m in D["metrics"] if m.get("pct_metric")}
-    _km=[(abs(v),k,v) for k in (rt[0].get("kpis") or {}) if k not in _pctk for v in [_mv(rt[0]["kpis"].get(k),(rt[-1].get("kpis") or {}).get(k),_ku.get(k,""),_rref(lambda r,k=k:(r.get("kpis") or {}).get(k)))] if v is not None]
+    _km=[(abs(v),k,v) for k in (rt[0].get("kpis") or {}) if k not in _pctk for v in [_mv(rt[0]["kpis"].get(k),(rt[-1].get("kpis") or {}).get(k),_ku.get(k,""),_rref(lambda r,k=k:(r.get("kpis") or {}).get(k)),_rev_md([(r.get("kpis") or {}).get(k) for r in rt],_ku.get(k,"")))] if v is not None]
     _t=[]
     if _ev is not None: _t.append(f"{HEAD_SHORT} {mnum(sgn(_ev)[0])}%")
     if _rv2 is not None: _t.append(f"revenue {mnum(sgn(_rv2)[0])}%")
@@ -1874,7 +2102,7 @@ if not NOPDF:
     from reportlab.pdfbase import pdfmetrics as _pm
     from reportlab.pdfbase.ttfonts import TTFont as _TT
     from reportlab.pdfbase.pdfmetrics import registerFontFamily as _rff
-    from reportlab.platypus import (BaseDocTemplate,PageTemplate,Frame,Paragraph,Spacer,Table,TableStyle,Image as _Img,HRFlowable,KeepTogether,PageBreak)
+    from reportlab.platypus import (BaseDocTemplate,PageTemplate,Frame,Paragraph,Spacer,Table,TableStyle,Image as _Img,HRFlowable,KeepTogether)
     from reportlab.lib.styles import ParagraphStyle
     OR=_bc("orange"); INK=_bc("ink"); CAL=_bc("calloutBg"); GN=_bc("beatGreen"); RD=_bc("missRed")
     GY=_bc("inlineGray"); TB=_bc("tableBorder"); HB=_bc("headerBg")
@@ -1912,7 +2140,7 @@ if not NOPDF:
     def scol(v,pct,lb=False,neu=False,tol=0.0,dp=1,ref=None):
         if v is None:return Paragraph("n/a",cc)
         t=fmt_s(v,pct,dp,ref); v=_xrf(v,dp) if pct!="usd" else v
-        if abs(v)<=tol or (pct=="usd" and t.startswith(CUR+"0.00")): v=0.0
+        if abs(v)<=tol or (pct=="usd" and _usd(v,ref)[1]=="mut"): v=0.0
         _good=(v<-1e-9) if lb else (v>1e-9); _bad=(v>1e-9) if lb else (v<-1e-9)
         col=GN if _good else (RD if _bad else GY)
         if neu: col="#1e3a8a"
@@ -2060,18 +2288,13 @@ if not NOPDF:
     _qc_db=db
     if [d for d in defs if d["level"]=="critical"]:
         story.append(Spacer(1,6)); story.append(_qc_db)
-    scr=[[P(a["label"]+(" *" if a.get("basis")=="reported" else "")),P(str(a["n"])+_exq(a),cc),
-          P((f'{a["beats"]} above/{a["misses"]} below' if a["neu"] else f'{a["beats"]}B/{a["misses"]}M/{a["inline"]}I'),cc),scol(a["avg"],a["sfmt"],a["lb"],a["neu"],0.0,a["sdp"],a["uref"]),
-          P(a["direction"],cc),
-          P(_rel_cell(a) or ("None detected" if a["rel"]=="n/a" else REL_WORD.get(a["rel"],a["rel"])),cc),
-          P(_conf_cell(a) if _conf_cell(a) is not None else a["conf"],cc)] for a in sc]
-    sqhead=["Metric"]+QS+["Avg"]
+    sqhead=["Metric"+_uhead(any(_ain(a) for a in sc))]+QS+["Avg"]
     sqrows=[]
     for a in sc:
-        row=[P(a["label"]+star(a),cell)]
+        row=[P(a["label"]+star(a)+_ulab(a),cell)]
         for q in QS: row.append(Paragraph(f'<font color="{GY}">⚠</font>',cc) if q in a["anom"] else scol(a["psurs"].get(q),a["sfmt"],a["lb"],a["neu"],a["tol"],a["sdp"],a["uref"]))
         row.append(scol(a["avg"],a["sfmt"],a["lb"],a["neu"],0.0,a["sdp"],a["uref"])); sqrows.append(row)
-    cwq=[1.85*inch]+[0.56*inch]*len(QS)+[0.56*inch]
+    cwq=[w*inch for w in _W_SURP(len(QS))]
     story+=[sec(f"Surprise by {PER_1.title()}: Where the Street Has Been Over / Under"),tbl(sqhead,sqrows,cwq,numc=tuple(range(1,len(sqhead)))),
             Paragraph("Surprise = actual − pre-print consensus (% for value metrics, ppt for % metrics); green = good for holders, red = bad."
                       + (" * Reported (GAAP) basis; Adjusted not available." if any(a.get("basis")=="reported" for a in METR) else "")
@@ -2098,7 +2321,7 @@ if not NOPDF:
                     if t.startswith(_g): return mark(_g)+xesc(t[len(_g):])
                 return xesc(t)
             _r0=_FYS["rows"][0]["blocks"]; _cp,_cc=_r0[0]["cols"],_r0[1]["cols"]; _np,_ncu=len(_cp),len(_cc)
-            r1=[Paragraph("FY guide",hd),Paragraph(f'FY{_FYS["prev"]}',hdc)]+[""]*_np+[Paragraph(f'FY{_FYS["cur"]}',hdc)]+[""]*(_ncu-1)
+            r1=[Paragraph("FY guide"+xesc(_uhead(any(_r.get("uin") for _r in _FYS["rows"]))),hd),Paragraph(f'FY{_FYS["prev"]}',hdc)]+[""]*_np+[Paragraph(f'FY{_FYS["cur"]}',hdc)]+[""]*(_ncu-1)
             r2=[""]+[Paragraph(c,hdc) for c in _cp]+[Paragraph("Actual",hdc)]+[Paragraph(c,hdc) for c in _cc]
             _rows=[r1,r2]
             def _cell(t,cls,d):
@@ -2107,11 +2330,11 @@ if not NOPDF:
                 return Paragraph(f'<font color="{_clr.get(cls,INK)}">{_t}</font>',cc)
             for _r in _FYS["rows"]:
                 _fyP,_fyC=_r["blocks"]
-                row=[P(_r["label"])]+[_cell(*x) for x in _fyP["cells"]]
+                row=[P(_r["label"]+_r.get("mu",""))]+[_cell(*x) for x in _fyP["cells"]]
                 row.append(Paragraph(f'<font color="{_clr.get(_fyP["act"][1],INK)}">{_mk(_fyP["act"][0])}</font>',cc) if _fyP["act"] else Paragraph(f'<font color="{GY}">n/a</font>',cc))
                 row+=[_cell(*x) for x in _fyC["cells"]]
                 _rows.append(row)
-            _cw=[1.45*inch]+[0.70*inch]*(_np+1+_ncu); _sw=sum(_cw); _cw=[w/_sw*FULLW for w in _cw]
+            _cw=[w*inch for w in _W_FYS(_np,_ncu)]; _sw=sum(_cw); _cw=[w/_sw*FULLW for w in _cw]
             _t=Table(_rows,colWidths=_cw,repeatRows=2)
             _st=[("SPAN",(0,0),(0,1)),("SPAN",(1,0),(_np+1,0)),("SPAN",(_np+2,0),(_np+1+_ncu,0)),
                  ("BACKGROUND",(0,0),(-1,1),_c.HexColor(HB)),("LINEBELOW",(0,1),(-1,1),.7,_c.HexColor("#BBBBBB")),
@@ -2132,11 +2355,11 @@ if not NOPDF:
             _fyp=len({g.get("guide_date") for g in fy if _fy_year(g.get("fiscal_period"))==CUR_FY})
             _clr={"g":GN,"r":RD,"mut":GY}
             _hasact=_grid_pdf["has_act"]
-            _gh=([f"FY{str(CUR_FY)[-2:]} metric guided"]+[f'{q}' for q in _grid_pdf["cols"]]+["Net vs first"]
+            _gh=([f"FY{str(CUR_FY)[-2:]} metric guided"+_uhead(any(_rw.get("uin") for _rw in _grid_pdf["rows"]))]+[f'{q}' for q in _grid_pdf["cols"]]+["Net vs first"]
                  +(["Actual vs final guide"] if _hasact else []))
             _grows=[]
             for _rw in _grid_pdf["rows"]:
-                r=[P(_rw["m"])]
+                r=[P(_rw["m"]+_rw.get("mu",""))]
                 for (s,cls,_dir) in _rw["cells"]:
                     r.append(Paragraph(f'<font color="{_clr.get(cls,GY)}">{xesc(s)}</font>',cc) if cls in ("g","r") else P(s,cc))
                 r.append(Paragraph(f'<font color="{_clr.get(_rw["ncls"],GY)}">{_rw["net"]}</font>',cc))
@@ -2146,7 +2369,7 @@ if not NOPDF:
                 _grows.append(r)
             _nc=len(_grid_pdf["cols"])
             _midw=2.4 if _hasact else 3.4
-            _gw=[1.75*inch]+[ (_midw/max(1,_nc))*inch ]*_nc+[0.85*inch]+([1.15*inch] if _hasact else [])
+            _gw=[w*inch for w in _W_FYG(_nc,_hasact)]
             gtab=tbl(_gh,_grows,_gw,numc=tuple(range(1,len(_gh))))
             _dp=(f' ({_grid_pdf["dropped"]} earlier FY{str(CUR_FY)[-2:]} print{"s" if _grid_pdf["dropped"]!=1 else ""} before {_grid_pdf["oldest"]} not shown.)' if _grid_pdf["dropped"] else '')
             _fb=(f"FY{_fy_live} guidance has only just been initiated, so this shows the completed FY{CUR_FY}. " if FY_FALLBACK else "")
@@ -2159,7 +2382,6 @@ if not NOPDF:
                               S("n",fontSize=7,leading=9,textColor=_c.HexColor(INK))),
                     Spacer(1,2),gtab]
         if nq:
-            gm=", ".join(sorted({r["m"] for r in q_rows}))
             _qbits=[]
             if nq_out: _qbits.append(f"on the {nq_out} outcome guide{'s' if nq_out!=1 else ''} the actual {'beat the guide' if _COST_OUT else 'exceeded the high end'} {exceed_out} of {nq_out} ({_xrf(exceed_out/nq_out*100,1):.1f}%)")
             if nq_cmp: _qbits.append(f"the {nq_cmp} comparability guide{'s' if nq_cmp!=1 else ''} ({strip(', '.join(_cmp_names))}) landed inside the guided range {inrange_cmp} of {nq_cmp} ({_xrf(inrange_cmp/nq_cmp*100,1):.1f}%)")
@@ -2170,28 +2392,28 @@ if not NOPDF:
             _qall_p=[q for q in QS if any(r["fp"]==q for r in q_rows)]
             _qcols=_qall_p[-CONFIG.get("qg_max_cols",4):]
             _qdrop_p=_qall_p[:len(_qall_p)-len(_qcols)]
-            _gf=gval
-            _qh=["Guided metric"]+[q for q in _qcols]+["Beat the guide"]
+            _qh=["Guided metric"+_uhead(any(_qg_in(g["m"],g["unit"]) for g in gmed))]+[q for q in _qcols]+["Beat the guide"]
             _qbody=[]
             _cw=(4.85/max(1,len(_qcols)))*inch
             for g in gmed:
                 ml,un=g["m"],g["unit"]; rs={r["fp"]:r for r in q_rows if r["m"]==ml and r["unit"]==un}
                 _rf=max(abs(x) for q in _qcols if q in rs for x in (rs[q]["lo"],rs[q]["hi"],rs[q]["act"])) if any(q in rs for q in _qcols) else None; _rf=_grref(_rf,un in ("%","pp","ppt"),ml)
-                row=[P(ml+(f' ({un})' if un else '')+(' · comparability' if g["kind"]=="comparability" else ''))]
+                _qu=_qg_unit(ml,un,_rf)
+                row=[P(ml+(f' {_qu}' if _qu else '')+(' · comparability' if g["kind"]=="comparability" else ''))]
                 for q in _qcols:
                     r=rs.get(q)
                     if not r: row.append(P("·",cc)); continue
                     beat=_gbeat(r); miss=_gmiss(r)
                     col=GN if beat else (RD if miss else INK)
                     mk=mark("▲ ") if r["act"]>r["hi"] else (mark("▼ ") if r["act"]<r["lo"] else "")
-                    _gr=xesc(grange(r["lo"],r["hi"],un,_rf))
-                    if _pm.stringWidth("g "+grange(r["lo"],r["hi"],un,_rf),cc.fontName,6)>(_cw-8.5):
+                    _gr=xesc(_qg_rng(r,un,_rf))
+                    if _pm.stringWidth("g "+_qg_rng(r,un,_rf),cc.fontName,6)>(_cw-8.5):
                         _gr=_gr.replace("–","–<br/>",1)
-                    row.append(Paragraph(f'<font color="{col}">{mk}{xesc(_gf(r["act"],un,_rf))}</font>{mark(" ⚠") if r["outlier"] else ""}'
+                    row.append(Paragraph(f'<font color="{col}">{mk}{xesc(_qg_act(r,un,_rf))}</font>{mark(" ⚠") if r["outlier"] else ""}'
                                          f'<br/><font color="{GY}" size="6">g {_gr}</font>',cc))
                 row.append(P(f'{g["exceed"]} of {g["n"]}' if g["kind"]=="outcome"
                              else f'in range {g["inrange"]} of {g["n"]}',cc)); _qbody.append(row)
-            gd=tbl(_qh,_qbody,[1.5*inch]+[_cw]*len(_qcols)+[1.0*inch],numc=tuple(range(1,len(_qcols)+1)))
+            gd=tbl(_qh,_qbody,[w*inch for w in _W_QG(len(_qcols))],numc=tuple(range(1,len(_qcols)+1)))
             extra=""
             if _qdrop_p: extra+=f' Not shown as columns: {strip(", ".join(_qdrop_p))} (still counted).'
             if outliers: extra+=f" ⚠ Extreme surprise (>{CONFIG['outlier_mult']:g}× median): "+", ".join(f'{strip(r["m"])} {r["fp"]} ({sgn(r["bh"],2)[0]})' for r in outliers)+"; verify filing for reclassification."
@@ -2214,7 +2436,7 @@ if not NOPDF:
                 _qbul.append(Paragraph(f'<b>{_lbl}</b>{_fps}<b>:</b> {_txt}',_qst,bulletText="•"))
             _grp=((sec_flow(f"Guidance Track Record: {_hsub}") if _qual_only else [])+_qhead+_qbul)
             story+= (keep_if_fits(_grp) if _keep_blocks else _grp)
-    dr=[[P(a["label"]+star(a)+mark(" ⚠" if (a["thin"] and not a["no_disp"]) else "")),
+    dr=[[P(a["label"]+star(a)+a.get("d_unit","")+mark(" ⚠" if (a["thin"] and not a["no_disp"]) else "")),
          P(a.get("d_rng","n/a"),cc),P(a["d_width"],cc),P(a["d_disp"],cc)] for a in dis]
     _dnote=((f"{NEXTQ} range = lowest to highest analyst estimate for the next print; Range width = that range as a % of consensus (ppt for % metrics).")
             if _NXR else
@@ -2224,27 +2446,29 @@ if not NOPDF:
         _dnote+=(" Where the panel published no high-low range, the consensus level is shown and dispersion is "
                  "left unscored: a band with no width measures nothing about how much the Street disagrees.")
     _dgrp=(sec_flow("Estimate Dispersion: Where the Street Disagrees")
-           +[tbl(["Metric",(f"{NEXTQ} range (min–max)" if _NXR else "Typical range (min–max)"),"Range width","Disagreement"],dr,[2.3*inch,1.7*inch,1.2*inch,1.2*inch],numc=(1,)),
+           +[tbl(["Metric"+_uhead(any(a.get("d_in") for a in dis)),(f"{NEXTQ} range (min–max)" if _NXR else "Typical range (min–max)"),"Range width","Disagreement"],dr,[w*inch for w in _W_DISP()],numc=(1,)),
              Paragraph(_dnote,S("n",fontSize=6.6,leading=8,textColor=_c.HexColor(GY)))])
     story+= (keep_if_fits(_dgrp) if CONFIG.get("keep_blocks_together",True) else _dgrp)
     if rt:
         _clr={"g":GN,"r":RD,"mut":GY}
         _rdates=[r.get("date","") for r in rt]
-        def _revfmt_pdf(v,pct,unit,ref=None):
+        def _revfmt_pdf(v,pct,unit,ref=None,md=None):
             if not _isnum(v): return "·"
             if ref is None: ref=v
             if pct: _d=2 if abs(ref)<5 else 1; return mnum(f'{_xrf(v,_d):.{_d}f}%')
+            if md: return _mn(v*md[1],md[2],md[3])
             u=(unit or "")
             if u.upper() in ("$T","T"): v=_xrf(v,2); return mnum(f'{CUR}{v:,.2f}T')
             if u.upper() in ("$M","M"): v,_s=_mb(v,"M",ref); v=_xrf(v,2); return mnum(f'{CUR}{v:,.2f}{_s}')
             if u.upper().endswith("B") or u.upper()=="$B": v,_s=_mb(v,"B",ref); v=_xrf(v,2); return mnum(f'{CUR}{v:,.2f}{_s}')
             if u and u not in ("$","€","£","¥"): return mnum(f'{_xrf(v,2):,.2f} {strip(u)}' if abs(ref)<1000 else f'{_xrf(v,0):,.0f} {strip(u)}')
-            v=_xrf(v,2)
-            return mnum(f'{CUR}{v:.2f}')
+            return _psnum(v,ref)
+        del _REV_IN[:]
         def _revrow_pdf(label,getv,pct,unit,key=None):
             vals=[getv(r) for r in rt]; _rf=_grref(max([abs(v) for v in vals if _isnum(v)] or [0]),pct,label,key)
-            row=[P(label)]+[P(_revfmt_pdf(v,pct,unit,_rf),cc) for v in vals]
-            net,ncls=_revpol(_revnet(vals,pct,unit,_rf),key)
+            md=None if pct else _rev_md(vals,unit)
+            row=[P(label+(_mrow(md[0],md[2]) if md else (_psl(CUR,_rf) if (not pct and unit in ("$","€","£","¥")) else "")))]+[P(_revfmt_pdf(v,pct,unit,_rf,md),cc) for v in vals]
+            net,ncls=_revpol(_revnet(vals,pct,unit,_rf,md),key)
             row.append(Paragraph(f'<font color="{_clr.get(ncls,GY)}">{net}</font>',cc))
             return row
         _rheads=[(r.get("label") or r.get("date",""))+(" ⚠" if r.get("thin") else "") for r in rt]
@@ -2255,9 +2479,9 @@ if not NOPDF:
             _kk2=k.get("key")
             _rr2.append((_kk2,_revrow_pdf(_rlab(_kk2,k.get("label",_kk2 or "?")),(lambda kk:(lambda r:(r.get("kpis") or {}).get(kk)))(_kk2),k.get("pct",False),k.get("unit",""),_kk2)))
         _rr2=[_x for _k,_x in sorted(_rr2,key=lambda t:_row_rank(t[0]))]
-        _rh=[f"Metric ({NEXTQ}E)"]+[h for h in _rheads]+["Net move"]
+        _rh=[f"Metric ({NEXTQ}E)"+_uhead(bool(_REV_IN))]+[h for h in _rheads]+["Net move"]
         _nd=len(_rheads)
-        _rw=[1.55*inch]+[ (4.0/max(1,_nd))*inch ]*_nd+[0.85*inch]
+        _rw=[w*inch for w in _W_REV(_nd)]
         _asof_pdf=(" · ".join(f'{h}: {d}' for h,d in zip(_rheads,_rdates)) if any(r.get("label") for r in rt) else "")
         _vgrp=(sec_flow(f"Revision Momentum: How the {NEXTQ} Street Consensus Has Moved")
                +[Paragraph("Street consensus, not company guidance. Net move = last vs first."

@@ -158,6 +158,8 @@ mean and standard deviation are not robust to the thing being detected.
 
 - `null` means not reported. It is drawn as a gap and labelled `n/a`, and the
   source line gains "n/a = not reported". It is never zero.
+  In a mix (100%) chart, a period with any segment missing draws no bar and reads
+  `n/a`: it is never shown as shares of a partial total.
 - Interpolation happens only when the caller asks for it, and is recorded in the
   manifest warnings.
 - Derived series (growth, margin, surprise, rebase) are computed in `fmt.py` and

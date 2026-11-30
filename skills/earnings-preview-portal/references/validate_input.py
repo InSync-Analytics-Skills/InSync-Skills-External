@@ -461,10 +461,9 @@ if True:
     if non_usd and not px_cur and not _truthy(declared):
         W("PRICE-BASIS", "the fundamentals are NON-USD and the price series carries no currency " +
           "token, so the price basis cannot be verified.",
-          "Set meta.currency_price to the ISO code the price series is quoted in. This is exactly " +
-          "where a listing-versus-reporting split hides: an issuer can report CNY and list HKD, and " +
-          "every price-derived line on the card is then wrong by the cross. If they differ, supply " +
-          "meta.fx_price_to_report and compute will convert the price legs (§0b).")
+          "Set meta.currency_price to the ISO code the price series is quoted in, so the price prints " +
+          "with its own currency symbol. Nothing is converted: price and 52-week range stay in the " +
+          "quoted currency and every other figure stays as InSync returned it (§0b).")
     suf_m = re.search(_S + r"([A-Z][A-Z0-9])\Z", _s(_or(_g(meta, "ticker"), "")).strip(_TRIM).upper(), _A)
     MKT = {"TT": "TWD", "HK": "HKD", "KS": "KRW", "JP": "JPY", "CH": "CNY", "LN": "GBP", "GR": "EUR",
            "FP": "EUR", "SW": "CHF", "BZ": "BRL", "IN": "INR", "SP": "SGD", "AU": "AUD", "CN": "CAD"}
@@ -505,6 +504,21 @@ if True:
           "§9's ET-timestamp evidence exists only for US releases, so the field silently defaults " +
           "to after_close - on a non-US listing the two conventions can differ by many points and flip two signs. " +
           'Set "unknown" for a non-US listing and compute reports BOTH readings.')
+
+if True:
+    _mk = _g(mcp, "market")
+    _has_si = (isinstance(_mk, dict) and "short_interest" in _mk) or (isinstance(mcp, dict) and "short_interest" in mcp)
+    if not _has_si:
+        notes.append("SHORT-INTEREST: no get_short_interest reply in mcp.market.short_interest; the valuation " +
+                     "card prints \"Short Interest: n/a\" (data-collection.md §3). Not an error.\n")
+    _id = _g(meta, "identity")
+    _reg = [x for x in (_g(meta, "country"), _g(meta, "region"),
+                        _g(_id, "country") if isinstance(_id, dict) else None,
+                        _g(_id, "region") if isinstance(_id, dict) else None) if isinstance(x, str) and x.strip()]
+    if _has_si and not _reg:
+        notes.append("SHORT-INTEREST: no company region recorded (meta.region / meta.country from the ticker " +
+                     "lookup), so a US-listed non-US company (an ADR) would print a % of float computed on " +
+                     "ordinary shares. Copy the lookup row's region into meta.region.\n")
 
 if True:
     ac = [_s(x) for x in rows(_g(meta, "absent_confirmed"))]
@@ -548,7 +562,9 @@ if True:
 if True:
     P = rows(_g(meta, "prints"))
     if not P:
-        E("PRINTS", "meta.prints is empty.", "Beat History and the reaction series are built from it (get_call_date).")
+        W("PRINTS", "meta.prints is empty: no reported print history (a new listing has none).",
+          "compute omits Beat History and the reaction series with a warning. Re-run get_call_date if " +
+          "the issuer HAS reported; otherwise say in the read-out that there is no print history yet.")
     else:
         dates = [d for d in ((_g(p, "call_date") if _truthy(p) else p) for p in P) if _truthy(d)]
         for i in range(1, len(dates)):
@@ -558,11 +574,12 @@ if True:
                 break
         future = [p for p in P if _truthy(p) and _truthy(_g(p, "call_date")) and _lt(TODAY, _s(_g(p, "call_date")))]
         if future:
-            E("PRINTS", str(len(future)) + " entry in meta.prints has a FUTURE call date (" +
+            W("PRINTS", str(len(future)) + " entry in meta.prints has a FUTURE call date (" +
               ", ".join(_s(_g(p, "q")) + " " + _s(_g(p, "call_date")) for p in future) + ").",
               "meta.prints is REPORTED prints only - get_call_date returns future scheduled dates " +
-              "mixed in with historical ones and no flag separating them. The upcoming call belongs " +
-              "in meta.upcoming.")
+              "mixed in with historical ones and no flag separating them. compute takes it out of the " +
+              "beat history and, when meta.upcoming has no date, uses it as the expected earnings date " +
+              "(with a warning). Better: move it to meta.upcoming yourself.")
         if len(P) < 6:
             W("PRINTS", "only " + str(len(P)) + " print(s) supplied; the beat history is built on 6.",
               "Fetch 6 if InSync has them, and say in the read-out how far back the series reaches - " +

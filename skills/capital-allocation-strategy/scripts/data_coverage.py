@@ -91,11 +91,12 @@ def _codes_present(rows):
 from compute_capalloc import quarterly_depth
 
 
-def coverage_report(rows, engine=None):
+def coverage_report(rows, engine=None, acq_codes=None):
     have = _codes_present(rows)
     exempt = SECTOR_EXEMPT.get((engine or "").upper(), set())
     missing, present = [], []
-    for concept, codes in EXPECTED.items():
+    expected = dict(EXPECTED, acquisitions=list(acq_codes or EXPECTED["acquisitions"]))
+    for concept, codes in expected.items():
         hit = [c for c in codes if c in have]
         (present if hit else missing).append(
             {"concept": concept, "codes": codes, "found": hit})
@@ -115,7 +116,7 @@ def _ordered(s):
     return sorted(s, key=_period_key)
 
 
-def corroborate(rows):
+def corroborate(rows, acq_codes=None):
     def series(code):
         out = {}
         for r in rows:
@@ -128,7 +129,7 @@ def corroborate(rows):
 
     problems = []
     acq = {}
-    for c in EXPECTED["acquisitions"]:
+    for c in (acq_codes or EXPECTED["acquisitions"]):
         acq.update(series(c))
     acq_total = sum(abs(v) for v in acq.values())
 

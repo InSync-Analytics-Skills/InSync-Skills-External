@@ -36,5 +36,5 @@ Every example here is generic or invented; no real company figures ship in this 
 | build_dataset exit 3: a later period has reported | the database may lag the company: ask the user which quarter to review; `--confirm-stale "<reason>"` only on their choice |
 | build_dataset exit 4: identity | the search match is not exact or a payload row belongs to another issuer: re-resolve the ticker, refetch |
 | Valuation a day older than estimates | build_dataset reads its DATE (or `--valuation-date`) |
-| Units in trillions (banks) | parsed automatically; a row reaching $1T prints in T |
+| Units in trillions (banks) | parsed automatically; prose tokens reaching $1T print in T; tables use the report's most common InSync unit (T for a bank reporting in trillions) |
 | Non-USD reporter or prices in pence | currency is read from the values; prices file `"currency": "GBPence"` is scaled to pounds; mixed currencies are refused |

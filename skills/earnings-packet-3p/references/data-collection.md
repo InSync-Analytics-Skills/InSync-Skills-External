@@ -24,8 +24,11 @@ its own. A request whose arguments come from a reply waits for that reply.
 
 **Server error (502, 5xx): wait 30, 60, 120, then 240 seconds before each retry, never
 longer.** The conversation cache expires after about five minutes, and a longer wait pays to
-rewrite the whole context. After the fourth retry, stop and report. On "Rate limit exceeded",
-stop and report.
+rewrite the whole context. This backoff is for a core call (the company lookup or the company's
+main financial data): after the fourth retry, stop and report. The peer estimates call
+(section 9) is the exception: retry once, then one company per call, never a stop. On "Rate limit
+exceeded" / `rate_limited`, or a server error on any other call: wait 60 seconds and resend once; if
+it still fails, skip that call's optional section with a note and continue.
 
 Fiscal period grammar: `1Q25`, `2026`, `1H25`, `9M25`. **`FY26` is rejected**, an annual
 period is the bare 4-digit year.
@@ -46,7 +49,7 @@ compare the response against. See section 6. Then:
 {"tool_name":"get_call_date","tool_arguments":{"ticker_id":"<id>","fiscal_period":"<8 past quarters + target>","limit":"20"}}
 ```
 
-Capture `ticker_id`, `latest_fiscal_quarter` and **subindustry**, the subindustry
+Save the reply as returned as `mcp/lookup.json` (its `region` sets the short-interest form, section 7b). Capture `ticker_id`, `latest_fiscal_quarter` and **subindustry**, the subindustry
 resolves `sector_key`, which drives everything downstream.
 
 **A restated issuer's `latest_fiscal_quarter` is stale.** The pointer stops at the last
@@ -70,8 +73,18 @@ earliest period whose call date has not. `references/restatement.py` implements 
 max 15 keywords, `limit` max 20 and applied per keyword. `queries:"all"` lists only
 KPI-tagged items, so a specific keyword search with NO filter is what finds the rest.
 **If `queries:"all", filter:"top_kpi"` returns an empty set, the issuer has no tagged KPI
-universe and you must fall back to sector keyword search**; it comes back empty for some
-issuers, so an empty result is not a reason to stop.
+universe**; it comes back empty for some issuers, so an empty result is not a reason to stop.
+The shared KPI rule then picks the segment, segment-profit and KPI rows, never you:
+
+1. Search keywords with NO filter for the segment and driver lines, and save each reply as
+   returned under `mcp/` as `search_<n>.json`.
+2. `python3 <skill-dir>/references/kpi_pool.py --codes --industry "<i>" --subindustry "<s>"`
+   prints the codes to add to the probe below (a bank, insurer, REIT, asset manager, utility
+   or managed-care issuer gets its sector list), 50 to a line: one line per call.
+3. Save the probe replies as returned: target-quarter estimates as `mcp/target_<n>.json`,
+   actuals as `mcp/actuals_<n>.json`. Batch the calls; the account limit is 50 calls a minute.
+4. `python3 <skill-dir>/references/kpi_pool.py --industry "<i>" --subindustry "<s>" --target <target>`
+   writes `kpi_pool.json` and prints the pool in order, each line with its band (SKILL.md Step 5).
 
 Start with `queries:"all", filter:"top_kpi"` to see what the company itself leads on,
 then search keywords for the spine and segment codes.
@@ -138,7 +151,7 @@ Around a print those can return a 1-2 broker partial update as "the" consensus (
 
 - **Page until `has_more` is false.** The window holds several vintages per code and period.
 - **Flag form.** The InSync standalone MCP takes the nested `"latest":{"enabled":false}` and
-  rejects the flat form; the FactSet wrapper takes the flat `"latest_enabled": false`. If one
+  rejects the flat form; some MCP gateways take the flat `"latest_enabled": false`. If one
   form is rejected, retry the same call with the other.
 - **Empty window.** A code and period that returns no rows is re-fetched ONCE with a 120-day
   window (`updatedate_start` = today-120d). Still nothing: it has no forward estimate.
@@ -209,7 +222,10 @@ rather than left to judgement.
 ```
 
 Adjusted closes. You need t-1, t, t+1 and t+5 around each of the last eight print dates,
-plus the index on the same dates.
+plus the index on the same dates. **Record the `CURRENCY` field of the company's price rows
+as `meta.price_ccy` (its symbol: `USD` → `$`, `HKD` → `HK$`, `CNY` → `¥`).** The closes
+print in that currency, which can differ from the reporting currency (`meta.ccy`). Never
+convert either one.
 
 **`limit` on this tool caps at 100, not 500.** A single call spanning two years for two
 tickers is rejected outright. Fetch one window per print date instead, roughly t-4 to
@@ -244,6 +260,21 @@ question. Record the rung in `warnings`.
 Coverage varies: the US market index resolves; some home indexes return `No matches found`
 under every name tried. An absent local index is an InSync coverage gap, not a reason to leave the benchmark
 undisclosed.
+
+## 7b. Short interest, in the market-data request
+
+```json
+{"tool_name":"get_short_interest","tool_arguments":{"ticker_id":"<id>","start_date":"3m"}}
+```
+
+Send it in the SAME request as the market-data windows (it counts toward the 50 calls a
+minute) and save the reply exactly as returned as `mcp/short_interest.json`. FINRA data, US
+listings only, twice a month, published 7-8 business days after the settlement date.
+`build_computed.py --build` reads it (field names case-insensitively, newest settlement date)
+with the company `region` from `mcp/lookup.json`, and writes `short_interest` into
+`packet_computed.json`; the renderer prints ONE row under the section 7 multiples. No data
+returns `data: []` and a note: that is `n/a`, never a stop. On a timeout or 5xx retry once,
+then leave it: the row prints `n/a`.
 
 ## 8. Valuation
 
@@ -300,6 +331,32 @@ Do not present it as forward-looking: leave the NTM cell empty and footnote it.
 `<CY periods>` is the current and the next calendar year (they fill `cy26_*` and `cy27_*`).
 `calendarize: true` is **mandatory**. Capture each peer's same-store definition and
 quarter length for the caveat.
+
+**Currency (peer-table currency rule, the one exception to no-conversion).** This is ONE call
+over the lead and every peer (`ticker_id: "<lead>,<peers>"`). InSync returns the money figures
+in USD and stamps the rate it used in `meta.conversion` (`[{currency, date, rate}]`, USD = local / rate; the 6.0.0 server stamps
+`[{from, to, date, rate}]`, to = from x rate; both are read, and the rate prints as stamped). Paste `meta.conversion` as returned into `raw_mcp.json` `peer_conversion`;
+`build_computed.py` prints one line per converted currency under the table ("Peer figures in
+USD as converted by InSync (KRW at 1,356.57, 30 Sep 2026)"), none when nothing was converted.
+Print what InSync returns: never convert, record a figure's currency as its symbol in
+`peers.<t>.<key>_ccy` (or `peers.<t>.ccy` for all its money figures) when it differs from the
+lead's reporting currency, and never compute a figure across two currencies. `get_valuation`
+multiples and yields do not depend on currency; a market cap keeps the currency it comes back
+in. Same peers, metrics, columns and order as always.
+
+**If the one call errors.**
+- A value missing for one company does NOT fail the call: InSync returns no row for it and the
+  cell stays null (it prints as missing).
+- A code InSync does not have fails the WHOLE call at once (`status: "error"`,
+  `validation_error`, "LTCODE(s) not found in database: X"). Drop the code(s) it names and
+  re-send once. A peer that comes back with NO rows from the one call (InSync can return none for a company that restated) is fetched again on its own, in its own currency, before its cells may show n/a.
+- A timeout or 5xx: wait a few seconds and retry once. Never wait indefinitely.
+- If it still fails, fetch the estimates one company per call (the lead too) and set
+  `raw_mcp.json` `peer_fetch` to `"per_company"`. Those figures stay in each company's own
+  currency with its own symbol (`<key>_ccy`), and the table note says so.
+- Never stop the report and never blank the table: a peer with no data keeps its row in
+  `raw_mcp.json` `peers` (an empty object is fine) with every cell missing, and only when NO
+  peer has any data does section 8 print one line, "No comparable peer data in InSync".
 
 **Recent prints.** The calendarized call ignores the history setting and returns no
 `BROKERCOUNT`, so for a company that has just reported it can return a one- or two-broker
@@ -358,6 +415,7 @@ with a pydantic validation error.
 | `get_estimates` | 100 | `latest:{enabled:false}` plus an update-date window for revisions and for every forward period |
 | `get_guidance` | 100 | paginate on `has_more`; a 60-row page is safer than a 100-row one |
 | `get_market_data` | **100** | one window per print date |
+| `get_short_interest` | - | `start_date: "3m"`, one call, saved as `mcp/short_interest.json` |
 | `get_valuation` | 500 | request by CATEGORY to survive a dead metric |
 | `get_call_date` | 20 | returns the upcoming print too |
 

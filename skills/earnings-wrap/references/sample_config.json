@@ -295,7 +295,7 @@
   ],
   "note": "Values by quarter with the printed-quarter Y/Y (level = % change, rate = pp change). Source: InSync MCP."
  },
- "kpiCap": "[A] reported actuals. Segment revenue in $B; margins in %. Source: InSync MCP.",
+ "kpiCap": "[A] reported actuals. Segment revenue in $M; margins in %. Source: InSync MCP.",
  "guidanceTone": "Guidance - tone: Strong (2Q27 revenue guided to $35.0B)",
  "guidance": [
   "**Revenue.** 2Q27 revenue guided to $35.0B (±2%), above the current quarter.",

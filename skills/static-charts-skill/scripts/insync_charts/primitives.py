@@ -243,7 +243,9 @@ def stacked_bar(fig: Figure, ax: plt.Axes, spec: ChartSpec) -> Handles:
     normalise = bool(spec.opt("normalise", spec.chart_type.endswith("mix")))
 
     vals = [[0.0 if v is None else v for v in s.values] for s in series]
+    gap = [any(i >= len(s.values) or s.values[i] is None for s in series) for i in range(n)]
     if normalise:
+        vals = [[0.0 if g else v for v, g in zip(row, gap)] for row in vals]
         totals = [sum(col) for col in zip(*vals)] if vals else []
         vals = [[(v / t * 100.0 if t else 0.0) for v, t in zip(row, totals)] for row in vals]
 
@@ -282,10 +284,15 @@ def stacked_bar(fig: Figure, ax: plt.Axes, spec: ChartSpec) -> Handles:
         names.append(s.name)
 
     base = [p + q for p, q in zip(pos_base, neg_base)]
+    if normalise:
+        for i in (i for i, g in enumerate(gap) if g):
+            chrome.na_marker(ax, i)
     if spec.opt("total_labels", not normalise and n <= 12):
+        whole = [t for t, g in zip(base, gap) if not g]
         for i, t in enumerate(base):
             chrome.data_label(ax, i, max(pos_base[i], t),
-                              fmt.fmt_value(t, series[0].unit, compact=True, peak=_peak(base)))
+                              "n/a" if gap[i] else
+                              fmt.fmt_value(t, series[0].unit, compact=True, peak=_peak(whole or base)))
 
     chrome.grid(ax)
     chrome.category_ticks(ax, labels)

@@ -5,10 +5,14 @@ Every string this module returns is byte-identical to what an earlier JavaScript
 
     num(v, d)        v.toLocaleString('en-US', {min/maxFractionDigits: d}), U+2212 for minus, no -0
     cell(v, fmt)     the per-format cell string ('$M', '$M:M|B|T', '$', '$3', '%', '%2', 'x', 'k', '#B')
-    rowfmt(vals, f)  house rule R3/R4: one money unit per row, a rate row under 5% at two decimals
+    rowfmt(vals, f)  one money unit per row (prose forms), a rate row under 5% at two decimals
+    mcell / rowUnit  table money: the report's unit (money_unit.py; k/M whole, B/T 2 dp), a row
+                     that would print 0 or need >9 digits in its own letter (ownMark on its name)
+    pcell / perMark  per-share / per-unit / counts: the row's own letter, 2 dp, mark on the name
+    mbox             box money (a peer cell): symbol + number + letter
     xfmt(v)          the house multiple: two decimals
     gcell(v, isPct)  a signed change: '+1.2%' / '−35 bps'
-    setCcy / ccy / setScale / scale / scaleLabel / printed / record
+    setCcy / ccy / setScale / scaleLabel / printed / record
 
 load() reads packet_computed.json and packet_narrative.json from the working directory;
 render_packet.py calls it, so another
@@ -30,6 +34,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 from jscompat import js_str, js_number, js_json, _utf16_key, _js_json_error, _JSErr, _pint, _bad_const
 from jscompat import UNDEFINED as UNDEF
+import money_unit as MU
 
 
 class JSError(Exception):
@@ -161,20 +166,6 @@ def js_eq(a, b):
 
 def js_abs(x):
     return abs(to_num(x))
-
-
-def jfloor(x):
-    x = to_num(x)
-    if is_nan(x) or (isinstance(x, float) and math.isinf(x)):
-        return x
-    return math.floor(x)
-
-
-def jceil(x):
-    x = to_num(x)
-    if is_nan(x) or (isinstance(x, float) and math.isinf(x)):
-        return x
-    return math.ceil(x)
 
 
 def utf16len(s):
@@ -454,6 +445,19 @@ def ccy():
     return CCY
 
 
+PRICE_CCY = '$'
+
+
+def setPriceCcy(s):
+    global PRICE_CCY
+    if jt(s):
+        PRICE_CCY = jstr(s)
+
+
+def priceCcy():
+    return PRICE_CCY
+
+
 SCALE = 'B'
 
 
@@ -478,12 +482,8 @@ def js_json_wf(v, indent=None):
     return _LONE.sub(lambda m: '\\u%04x' % ord(m.group(0)), js_json(v, indent))
 
 
-def scale():
-    return SCALE
-
-
 def scaleLabel():
-    return CCY + ', unit (M / B / T) per row'
+    return ccyMark() + MUNIT + ' unless a table header states otherwise'
 
 
 def cell(v, fmt):
@@ -527,6 +527,72 @@ def rowfmt(vals, f):
     return f
 
 
+MUNIT = 'M'
+PER_FMTS = ('$', '$3', 'k', '#B')
+
+
+def setMoneyUnit(u):
+    global MUNIT
+    MUNIT = u if u in MU.DIV_M else 'M'
+
+
+def moneyUnit():
+    return MUNIT
+
+
+def ccyMark(sym=UNDEF):
+    s = CCY if nn(sym) else jstr(sym)
+    return s + ' ' if re.match('^[A-Za-z]{2,}\\Z', s) else s
+
+
+def unitLabel(u=UNDEF):
+    return '(' + ccyMark() + (MUNIT if nn(u) else jstr(u)) + ' unless stated)'
+
+
+def rowUnit(vals, company=UNDEF):
+    """(unit, own) for one money row: the report's unit, or the row's own letter (own=True)."""
+    return MU.row_unit([to_num(v) for v in (vals or []) if is_num(v)], MUNIT if nn(company) else company)
+
+
+def ownMark(u, own=True):
+    return (' (' + ccyMark() + u + ')') if own else ''
+
+
+def mcell(v, u=UNDEF):
+    if v is None or v is UNDEF:
+        return '–'
+    return record(MU.money_text(to_num(v), MUNIT if nn(u) else u))
+
+
+def isPer(f):
+    return isinstance(f, str) and f in PER_FMTS
+
+
+def perLetter(vals, f):
+    return MU.per_letter([to_num(v) for v in (vals or []) if is_num(v)], f)
+
+
+def perMark(f, letter):
+    m = MU.per_mark(f, letter, ccyMark())
+    return (' (' + m + ')') if m else ''
+
+
+def pcell(v, f, letter):
+    if v is None or v is UNDEF:
+        return '–'
+    return record(MU.per_text(to_num(v), f, letter))
+
+
+def mbox(v, u, sym=UNDEF):
+    if v is None or v is UNDEF:
+        return '–'
+    if not is_num(v):
+        return record(jstr(v))
+    s = MU.money_text(to_num(v), u)
+    mk = ccyMark(sym)
+    return record(MINUS + mk + s[1:] + u if s[:1] == MINUS else mk + s + u)
+
+
 def xfmt(v):
     if v is None or v is UNDEF:
         return '–'
@@ -547,6 +613,33 @@ def gzero(v, isPct):
     if v is None or v is UNDEF:
         return False
     return to_locale(js_abs(v), 0 if jt(isPct) else 1) in ('0', '0.0')
+
+
+_SI_MON = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
+
+
+def siText(si):
+    """The section 7 short-interest cell from packet_computed.json `short_interest`
+    (SHORT_INTEREST_SPEC.md); an older input has none and prints n/a. Values as InSync returns
+    them: days to cover at 1 dp, per cent of float at 2 dp, the change vs the prior report
+    signed at 1 dp. The per cent is dropped for a non-US company (an ADR: InSync computes it on
+    the ordinary shares) and where InSync returns none."""
+    if not isinstance(si, dict):
+        return 'n/a'
+    us = si.get('us')
+    dtc, pct = si.get('days_to_cover'), si.get('pct_float')
+    pct = pct if is_num(pct) and us is not False else None
+    if not si.get('asof') or not (is_num(dtc) or pct is not None):
+        return 'n/a (US listings only)' if us is False else 'n/a'
+    m = re.match('^([0-9]{4})-([0-9]{2})-([0-9]{2})', jstr(si.get('asof')))
+    d = ('%d %s %s' % (int(m.group(3)), _SI_MON[int(m.group(2)) - 1], m.group(1))
+         if m and 1 <= int(m.group(2)) <= 12 else jstr(si.get('asof')))
+    parts = ([num(dtc, 1) + ' days'] if is_num(dtc) else []) \
+        + ([num(pct, 2) + '% of float'] if pct is not None else [])
+    t = ' / '.join(parts) + ' (as of ' + d + ')'
+    if is_num(si.get('change_pct')):
+        t += ' · ' + gcell(si.get('change_pct'), False) + ' vs prior report'
+    return t
 
 
 def gcell(v, isPct):

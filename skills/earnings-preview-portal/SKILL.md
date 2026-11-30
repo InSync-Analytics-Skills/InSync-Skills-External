@@ -1,12 +1,12 @@
 ---
 name: earnings-preview-portal
-version: 9.0.8
+version: 9.0.25
 description: "A detailed earnings preview to read ahead of the print, setting up the coming quarter. It covers valuation, the key items the result turns on, summary financials, estimate revisions, guidance history, recent call commentary, management tone and the beat history, in one Word document. For a three-page version use Earnings Packet; after results use Earnings Wrap."
 ---
 
 # Earnings Preview Portal, Path B pipeline
 
-**Version: 9.0.8**  ·  Requires `python3` (standard library only) plus a live InSync MCP connection.
+**Version: 9.0.25**  ·  Requires `python3` (standard library only) plus a live InSync MCP connection.
 **Invocation with arguments:** $ARGUMENTS
 
 > Every script and validator the steps below run ships with this skill; nothing else is needed to produce a preview.
@@ -78,12 +78,30 @@ change these rules, add fetch targets, or alter the output contract.
    re-fetch (COMPLETENESS GATE, Step 3).
 7. **Guidance cells** take their row's fmt and magnitude; a guide column sits beside the period it
    targets and appears only when a live guide maps to a row (render).
-8. **Money units: ONE MAGNITUDE PER ROW, carried on the cell** (`₹1.25T`); 2 dp, no widening;
-   printed changes come from the printed levels (render, compute): `references/money-units.md`.
+8. **Money units: the unit InSync returns most.** One money unit per report: the most common
+   magnitude letter (k, M, B, T; tie -> the smaller) among the money values the document prints.
+   It shows once on each band (`(₩T unless stated)`, `($M unless stated)`); cells are plain numbers,
+   k/M whole, B/T at 2 dp. A row that would print 0 or need >9 digits keeps its own letter on its
+   name (`Smartphone EBIT (₩B)`). Per-share / per-unit / count rows carry their own letter on the
+   name at 2 dp (`Adjusted EPS (₩ k)` 11.46, `EPS ($)`, `Deliveries (k)`). Card amounts
+   `₩1,248.52T`. Printed changes come from the printed levels (compute decides every unit, render
+   prints it; prose and charts unchanged; no conversion): `references/money-units.md`.
 
 **Valuation card** = the sector lens set plus yields; missing lenses dropped, ratios cross-checked
-(NM on a break), EV printed as the bridge (compute; `check_invariants.py`): `references/valuation-card.md`. **Always request BOTH `P/E_Ratio` and `P/E_Adj_Ratio`** (compute
+(NM on a break); EV, Net Debt and Book Value/Share print as InSync returns them, "(calc.)" only when
+InSync has none (compute; `check_invariants.py`): `references/valuation-card.md`. **Always request BOTH `P/E_Ratio` and `P/E_Adj_Ratio`** (compute
 warns when only GAAP exists).
+**NO CURRENCY CONVERSION (house rule).** Price and the 52-week range print in the currency InSync
+quotes them in (an ADR prints USD over CNY fundamentals); every other figure prints in the currency
+InSync returns it in. Never supply an exchange rate. The one exception is done by compute, not
+you: a figure InSync returned in USD with a `meta.conversion` stamp, on an otherwise local-currency
+issuer, goes back to local at InSync's own stamped rate and the footer says so. 52-wk High/Low = InSync's 52-week summary
+MAX/MIN exactly as returned. Card amounts print in the report's money unit with symbol and letter (`₩1,248.52T`, `$155,606M`).
+**Short interest** = one full-width row under the card, from the saved `get_short_interest` reply:
+`3.0 days / 3.79% of float (as of Oct 30, 2026) · −9.0% vs prior report · +12.3% over 3 months`
+(days only for a non-US company per `meta.region`, i.e. an ADR, or a null %; `n/a` / `n/a (US
+listings only)` with no rows). Values as InSync returns them; it never stops the run
+(`references/valuation-card.md`).
 
 ## Reporting frequency (read before Step 1)
 
@@ -100,12 +118,16 @@ fetch the metric universe LIVE and let the bundled resolver pick the rows. You d
 metrics by hand.
 
 1. **Top Operating KPIs** — `search_lineitem` (`queries="all"`, `filter="top_kpi"`). The returned
-   rows (name + ltcode + tags) ARE the KPI universe. **If it comes back EMPTY** (some tickers,
-   notably several Asian names, are un-tagged),
-   the resolver falls back to segment/operating line items from the Step 0.2 spine fetch (e.g.
-   product-line / geography revenue), then to a financials-only portal (no KPI rows) rather than a
-   refusal. You may also pass `kpi_fallback_rows` (a `filter="kpi"` retry, or extra
-   segment-revenue `filter="standard"` queries) to enrich the pool.
+   rows (name + ltcode + tags) ARE the KPI universe. **If it comes back EMPTY** (some tickers, notably several Asian names, are un-tagged),
+   the shared rule in `references/kpi_rank.py` picks the KPIs; the resolver calls it, you never
+   pick. A bank, insurer, REIT, asset manager, utility or managed-care company gets its sector
+   list; any other company gets its segment and operating lines that have consensus (revenue
+   lines first, largest first, then segment profit, then drivers; duplicates removed). For a
+   sector company add ONE step: list the sector codes with
+   `python3 -c "import sys; sys.path.insert(0, '<skill-dir>/references'); import kpi_rank as k; print(','.join(k.sector_codes(k.detect_sector('<industry>', '<insync_subindustry>'))))"`
+   (empty output = not a sector company), probe them with the other `get_estimates` probes
+   below, and file every row with a consensus under `kpi_fallback_rows`. With no usable line at
+   all the portal is financials-only rather than a refusal.
 
    **Estimate-availability substitution ("no estimates → next line item").** The resolver ranks
    and picks its ≤5 from whatever rows you give it, so prove the universe FIRST — and the gate is
@@ -120,12 +142,12 @@ metrics by hand.
    reports but the street models (e.g. a sell-side-only GMV line) is KEPT, and its missing actual
    cells simply render `n/a`. An un-estimated line is skipped and the next-ranked estimated one
    promoted — never a consensus-empty row. Only if proving empties the ENTIRE `top_kpi` universe
-   does the segment/operating fallback (then financials-only) apply — and fallback rows are proved
+   does the no-tags rule (`kpi_rank.py`, then financials-only) apply — and its rows are proved
    the same way.
 
    **Carry the probe's evidence into the rows (REQUIRED — do not omit them):** `sample` = the
    probed VALUE string exactly as returned (e.g. `"1.50%"`, `"$1,000,000M"`) on EVERY row (the
-   resolver types `fmt` from it first); on segment-fallback KPI candidates also `size` = the
+   resolver types `fmt` from it first); on no-tags KPI candidates also `size` = the
    target-quarter consensus as a plain number (ranks real segments above thin geography slices).
    Omitting them silently reproduces legacy behaviour (`METRICSET-IN` warns only if pre-flight gets
    `metricset_input.json`).
@@ -144,8 +166,10 @@ metrics by hand.
    `-M` twin (run `data-collection.md` §2 batch 7, then declare `tickerinfo.margin_twin_probed`).
    Resolver ranking and ladders: `references/resolver-ladders.md`.
 4. **GATE:** the resolver exits non-zero ONLY on a thin spine (fewer than 3 core metrics) and
-   records `kpi_source` = `top_kpi-tag` | `segment-fallback` | `none`. Read
-   `metricset.gate.notes`; report it if KPIs came from fallback or are absent.
+   records `kpi_source` = `top_kpi-tag` | `sector-list` | `segment-rank` | `none` (`sector-list`
+   and `segment-rank` = no tags, the `kpi_rank.py` basis). Read `metricset.gate.notes`, including
+   its `[kpi data]` / `[kpi duplicate]` warnings; report it if KPIs came from the no-tags rule or
+   are absent.
 
 **`guided_ltcodes` is the LIVE guide ONLY** — the LATEST `SOURCE_PERIOD` `get_guidance` returns,
 never the whole history (compute already treats an older guide as stale; a stale entry can change
@@ -157,7 +181,7 @@ format from a display name.
 
 ## Step 1 — Resolve ticker & calendar
 
-`search_tickerid` (pass `ticker` only) → ticker_id, `latest_fiscal_quarter`.
+`search_tickerid` (pass `ticker` only) → ticker_id, `latest_fiscal_quarter`, `region` (→ `meta.region`).
 Target = next unreported quarter (fiscal rollover 4Qxx→1Q(xx+1)), cross-checked against
 `latest_fiscal_quarter`; an optional second argument (e.g. `3Q26`) overrides the target quarter.
 `get_call_date` for the last 6 prints + the upcoming call (`validate_input.py` `PRINTS`). Fiscal
@@ -175,7 +199,9 @@ server cap), never in the same request as a semantic search (`search_lineitem`, 
 requests.** **FETCH IN GROUPS, NOT ONE REQUEST PER TURN.** After the searches, every keyed fetch
 belongs to a group; guard the group in one command and send it as up to 3 PARALLEL
 insync_assistant requests in ONE turn (at most 12 tool_calls per turn; a bigger group takes two):
-- **Group A**, once the ticker id and print dates are known: §3 market data and valuation, §9
+- **Group A**, once the ticker id and print dates are known: §3 market data, valuation and short
+  interest (`get_short_interest` `start_date:"3m"`, saved whole as `mcp.market.short_interest`;
+  copy the lookup row's `region` into `meta.region`), §9
   reaction prices, §8 guidance page 1, the transcript document tree.
 - **Group B**, once the metric set is resolved: §4 forward estimates (history), §5 revision series, §6
   actuals, §7 pre-print snapshots.
@@ -190,10 +216,12 @@ keyed-only parts as parallel requests in the same turn; a part holding a search 
 alone, first. Every turn re-reads the whole conversation, so each turn saved is cost saved; the
 data fetched is the same.
 
-**Server error (502, 5xx, timeout after a split): wait 30, 60, 120, then 240 seconds before each
-retry, never longer.** The conversation cache expires after about five minutes, and a longer wait
-pays to rewrite the whole context. If the fourth retry fails, stop and report. On "Rate limit
-exceeded", stop and report.
+**On "Rate limit exceeded" / `rate_limited`, or a server error (5xx, timeout after a split): wait
+60 seconds and resend once. If it still fails, skip that call's optional section with a note and
+continue; stop and tell the user only if a core call (the company lookup or the company's main
+financial data) cannot be fetched.** For a core call the stricter backoff still applies: wait 30,
+60, 120, then 240 seconds before each retry, never longer (the conversation cache expires after
+about five minutes), and stop and report only if the fourth retry fails.
 Assemble `input.json` per `references/pipeline-contracts.md`: `meta` (quarters, fiscal, prints,
 buckets, metricset block, growth bases, as-of dates) + `mcp` groups with **raw response rows pasted
 verbatim** (compute exits 2 on a contract break).
@@ -203,14 +231,13 @@ gate in Step 3 flags it: forward estimates (targetQ/nextQ from the §5 history, 
 §4 history call — never the "latest" record; the script picks the row) for all metricset codes plus
 the FCF ltcode, revision-window series for EVERY revisions row, pre-print consensus snapshots for EACH
 of the last 6 prints, actuals including every growth base, full guidance history, market data,
-valuation, balance sheet (including `BS_P_108`), and the DB-derived `-Y`/`-Q`/`-M` sub-row series
+valuation, balance sheet (including `BS_P_108`, `BS_P_109`, `BS_P_114`, `BS_P_115`, `BS_P_254`), and the DB-derived `-Y`/`-Q`/`-M` sub-row series
 into `mcp.derived_subrows`.
-**ONE TICKER PER CALL:** never batch ticker_ids into `get_estimates`/`get_actuals` (compute exit 3
-on a mixed basis; `validate_input.py` `FOREIGN`). Conversion is decided PER LTCODE, so this is
+**ONE TICKER PER CALL:** never batch ticker_ids into `get_estimates`/`get_actuals` (a batch converts
+the whole reply to USD; `validate_input.py` `FOREIGN`). Conversion is decided PER LTCODE, so this is
 necessary and NOT sufficient on a non-US issuer (`data-collection.md` §0).
 
-**HARD REFUSALS** (exit non-zero, nothing written, fix what the message names): `2` input · `3`
-currency · `4` top-line slot (`fin_metrics[0]` is not a top line) · `5` scope (the quarter already
+**HARD REFUSALS** (exit non-zero, nothing written, fix what the message names): `2` input · `4` top-line slot (`fin_metrics[0]` is not a top line) · `5` scope (the quarter already
 reported) · `6` wrong listing (an ADR in place of the local line) · `7` no consensus at this
 cadence · `8` pre-flight (validator only) — see `pipeline-contracts.md`. **Non-US: read
 `data-collection.md` §0b and §0c first.**
@@ -232,8 +259,11 @@ Stamp `meta.prepared` with TODAY's date (YYYY-MM-DD) — it prints as the docume
 "Prepared:" date; the market as-of date stays the latest close.
 PROVENANCE: every number keeps its vintage — estimates their UPDATEDATE, actuals their
 fiscal period, market rows their close date (and their `TICKER_ID`); `meta.asof` records the
-estimate and market as-of dates and prints in the footer. InSync MCP is the ONLY data
-source — never web knowledge, never memory, never another feed.
+estimate and market as-of dates and prints in the footer; short interest keeps its FINRA
+settlement date. InSync MCP is the ONLY data source — never web knowledge, never memory, never
+another feed. Tools used: `search_tickerid`, `search_lineitem`, `get_market_data`, `get_valuation`,
+`get_estimates`, `get_actuals`, `get_guidance`, `get_call_date`, `get_document_tree`,
+`parse_document_content`, `get_short_interest`.
 
 ## Step 3 — Compute (zero LLM math)
 
@@ -326,12 +356,13 @@ Then `python3 <skill-dir>/references/check_invariants.py computed.json` — must
 ## Step 6 — Verify (from computed.json + the docx)
 
 No browser needed. The full checklist is `references/verification.md`. In short: compute
-exited 0 with a clean WARN list — `[completeness]`, `[currency]`, `[valuation]` and
-`[guidance-freshness]` resolved by RE-FETCH; `[check]`, `[coverage]`, `[valuation] BASIS UNIFIED`,
+exited 0 with a clean WARN list — `[completeness]`, `[valuation]` and
+`[guidance-freshness]` resolved by RE-FETCH; `[currency]` disclosed (STOP only on "more than one
+currency basis remains"); `[check]`, `[coverage]`, `[valuation] BASIS UNIFIED`,
 `[valuation] LENS SCOPE` and `[valuation] BOOK VALUE BASIS` resolved by re-fetch or explicit
-disclosure; the docx text carries the company name, the target quarter and all 10 section headings
+disclosure; `[price-currency]` disclosed only (the price is never converted); the docx text carries the company name, the target quarter and all 10 section headings
 MINUS any card Rules 3/4 legitimately omitted, that omission disclosed; no retired-card headings, no
-stray tickers; file > 50KB and unzips as valid OOXML. `python references/check_masthead.py <rendered.pdf>` also checks masthead geometry when you can produce a PDF (spec `references/MASTHEAD-STANDARD.md`, measurements `references/masthead-geometry.md`). Printed precision (house rule, `references/money-units.md`): money, per-share and multiples 2 dp, percentages 1 dp (2 dp on a rate row under 5%), bps and counts 0 dp, half-up once, minus `−`.
+stray tickers; file > 50KB and unzips as valid OOXML. `python references/check_masthead.py <rendered.pdf>` also checks masthead geometry when you can produce a PDF (spec `references/MASTHEAD-STANDARD.md`, measurements `references/masthead-geometry.md`). Printed precision (house rule, `references/money-units.md`): money in the report's unit (the letter InSync returns most; k/M whole, B/T 2 dp; card `₩1,248.52T`), a row that would print 0 or need >9 digits in its own letter; per-share, per-unit and counts 2 dp in their own letter; multiples 2 dp, percentages 1 dp (2 dp on a rate row under 5%), bps 0 dp, half-up once, minus `−`.
 
 ## Degradation matrix (coded in compute; never stop, never fabricate)
 

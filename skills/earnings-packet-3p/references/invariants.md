@@ -114,9 +114,8 @@ must know while authoring:
   `house-format.md`). Removing the vertical borders blinds validator passes 2, 5 and 6, which
   find a table by them, so `validate_rules_style.py` re-derives those three from the
   horizontal rules.
-- **The house rounding rule** (v7.12.5, `house-format.md`): money in $M / $B / $T with ONE
-  unit per row, picked by the row's largest value (`fmt.rowfmt`; peer-table cells each by their own), two decimals; per-share and
-  multiples two decimals; percentages one decimal, two on a rate row under 5%; U+2212 for a
+- **The house rounding rule** (`house-format.md`): money in tables in the report's unit, the letter InSync returns most (tie -> smaller), once on the header (`(₩T unless stated)`, `($M unless stated)`), k/M whole and B/T at 2 dp; a row that would print 0 or need >9 digits keeps its own letter on its name (`Smartphone EBIT (₩B)`); per-share, per-unit and counts at 2 dp in the row's own letter on its name (`Adjusted EPS (₩ k)`, `EPS ($)`, `Deliveries (k)`); boxes (tiles, peer cells) carry the symbol and the letter (`₩1,248.52T`); prose keeps `$22.97B` (`money_unit.py`, `fmt.mcell` /
+  `fmt.pcell` / `fmt.mbox`); multiples two decimals; percentages one decimal, two on a rate row under 5%; U+2212 for a
   negative; half-up once. `meta.money_scale` is still validated but no longer moves a cell.
   Verbatim guidance text is quoted as published and never re-rounded.
 - **Every label carries its unit** where the values are percentages; mixed-unit columns carry

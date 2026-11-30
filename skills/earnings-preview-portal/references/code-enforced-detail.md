@@ -61,8 +61,7 @@ compute script extracts rows generically and parses formatted value strings itse
 ### Compute refusals, no hardcoding, what compute computes, WARN triage
 
 ~~~~text
-**A non-zero exit is a REFUSAL, not a crash**: `2` input contract, `3` mixed
-currency, `4` `fin_metrics[0]` is not a top line, `5` the quarter already reported. Fix what
+**A non-zero exit is a REFUSAL, not a crash**: `2` input contract, `4` `fin_metrics[0]` is not a top line, `5` the quarter already reported. Fix what
 the message names; table in `references/pipeline-contracts.md`.
 
 **Never hardcode a figure anywhere.** You do no arithmetic: every delta, growth rate, margin
@@ -155,14 +154,15 @@ data that InSync actually has are not acceptable in the output.
 ## Step 6 — Verify (from computed.json + the docx)
 
 No browser needed. The full checklist is `references/verification.md`. In short: compute
-exited 0 with a clean WARN list — `[completeness]`, `[currency]`, `[valuation]` and
-`[guidance-freshness]` resolved by RE-FETCH; `[check]`, `[coverage]`, `[valuation] BASIS UNIFIED`, `[valuation] LENS SCOPE` and
+exited 0 with a clean WARN list — `[completeness]`, `[valuation]` and
+`[guidance-freshness]` resolved by RE-FETCH; `[currency]` disclosed (STOP only on "more than one
+currency basis remains"); `[check]`, `[coverage]`, `[valuation] BASIS UNIFIED`, `[valuation] LENS SCOPE` and
 `[valuation] BOOK VALUE BASIS` resolved by re-fetch or explicit disclosure; no nulls in revisions or
 evolution cells that should hold data; the docx text carries the company name, the target
 quarter and all 10 section headings MINUS any card Rules 3/4 legitimately omitted, that
 omission disclosed; no retired-card
 headings, no stray tickers; file
-> 50KB and unzips as valid OOXML. `python references/check_masthead.py <rendered.pdf>` also checks masthead geometry when you can produce a PDF; the normative spec is `references/MASTHEAD-STANDARD.md`, measurements in `references/masthead-geometry.md`. **Printed precision:** money, per-share and multiples 2 dp, percentages 1 dp (2 dp on a rate row under 5%), bps and counts 0 dp, rounded once half-up, negatives `−$1.20B` (`references/money-units.md`).
+> 50KB and unzips as valid OOXML. `python references/check_masthead.py <rendered.pdf>` also checks masthead geometry when you can produce a PDF; the normative spec is `references/MASTHEAD-STANDARD.md`, measurements in `references/masthead-geometry.md`. **Printed precision:** money in the report's unit (the letter InSync returns most; k/M whole, B/T 2 dp), a row that would print 0 or need >9 digits in its own letter; per-share, per-unit and counts 2 dp in their own letter; multiples 2 dp, percentages 1 dp (2 dp on a rate row under 5%), bps 0 dp, rounded once half-up, negatives `−` (`references/money-units.md`).
 ~~~~
 
 ## From `references/valuation-card.md`
@@ -178,10 +178,12 @@ positive FCF Yield appended when a rule omits them so no card sheds a line; adju
 lens, basis recorded, a lens InSync lacks DROPPED not dashed, and each one cross-checked
 against the same ratio recomputed from the page's own cells — `NM` on an order-of-magnitude
 break. `NM` also for a negative FCF Yield or a Dividend Yield of exactly 0. `Net Debt / EBITDA`
-shows when net debt is positive and EBITDA exists. Always request BOTH `P/E_Ratio` and
-`P/E_Adj_Ratio`. The printed Enterprise Value is the BRIDGE (market cap + net debt) so the
-card's own lines reconcile; the vendor EV and the gap are recorded as `ev_insync` / `ev_gap`
-and warned above max(0.1%, $50M). Detail: `references/valuation-card.md`.
+shows when net debt is positive: InSync's own NTM `Net_Debt_EBITDA_Ratio`, calculated (marked
+"(calc.)") only when InSync returns none. Always request BOTH `P/E_Ratio` and
+`P/E_Adj_Ratio`. Enterprise Value, Net Debt and Book Value/Share print as InSync returns them
+(EV, `BS_P_109`/`BS_P_115`, `BS_P_254`); one is calculated only when InSync has none, marked
+"(calc.)". Market cap + net debt is still compared with InSync's EV as a run warning only
+(`ev_gap`, above max(0.1%, $50M)); nothing about it prints. Detail: `references/valuation-card.md`.
 ~~~~
 
 ## From `references/beat-history-rules.md`
@@ -229,7 +231,7 @@ and warned above max(0.1%, $50M). Detail: `references/valuation-card.md`.
 ### Rule 8: money units
 
 ~~~~text
-8. **Money units: ONE MAGNITUDE PER ROW, carried on the cell** (`₹1.25T`) — the Wrap/Flash vocabulary; 2 dp, no widening. Rule, rationale and gates: `references/money-units.md`.
+8. **Money units: the unit InSync returns most** (one money unit per report, the most common letter, tie -> smaller, on the band: `(₩T unless stated)`; k/M whole, B/T 2 dp; a row that would print 0 or need >9 digits keeps its own letter on its name; per-share / per-unit / counts in their own letter at 2 dp; card `₩1,248.52T`). Rule and rationale: `references/money-units.md`.
 ~~~~
 
 ## From `references/reporting-frequency.md`
@@ -263,8 +265,8 @@ metrics. **Missing line-item VOCABULARY is not missing DATA:** a bank with no li
 literally named "EBITDA" is NOT a stop case — a ladder fills the profit slot and the run
 proceeds. Only when every ladder also matches nothing — a genuinely spine-less ticker — report
 "insufficient financials in InSync for <ticker>" and stop. A MISSING top_kpi tag is NOT
-a stop condition: many names (e.g. several Asian tickers) carry no `top_kpi` tag at all. In that case the resolver falls back
-to segment/operating line items for KPIs, and if there are none it degrades to a
+a stop condition: many names (e.g. several Asian tickers) carry no `top_kpi` tag at all. In that case the resolver ranks KPIs with
+the shared `kpi_rank.py` rule, and if none survives it degrades to a
 financials-only portal (see Step 0). Only an absent financial spine blocks the run.
 ~~~~
 
@@ -273,12 +275,12 @@ financials-only portal (see Step 0). Only an absent financial spine blocks the r
 ~~~~text
 1. **Top Operating KPIs** — `search_lineitem` (`queries="all"`, `filter="top_kpi"`).
    The returned rows (name + ltcode + tags) ARE the KPI universe. **If it comes back EMPTY** (some tickers, notably
-   several Asian names, are un-tagged), the resolver falls back automatically: it
-   derives KPIs from the segment/operating line items in the financial-spine fetch
-   (Step 0.2) — e.g. product-line or geography revenue. You
-   may also pass `kpi_fallback_rows` (a `filter="kpi"` retry, or extra segment-revenue
-   `filter="standard"` queries) to enrich the pool. If no segment/operating lines exist
-   either, the portal is built financials-only (no KPI rows) rather than refused.
+   several Asian names, are un-tagged), the resolver picks KPIs with the shared rule in
+   `references/kpi_rank.py`: the sector list for a bank / insurer / REIT / asset manager /
+   utility / managed-care company (probe `kpi_rank.sector_codes(...)` and file the rows with a
+   consensus under `kpi_fallback_rows`), else the segment and operating lines with consensus,
+   ranked by the script. If none survives, the portal is built financials-only (no KPI rows)
+   rather than refused.
 ~~~~
 
 ### Step 0.3-0.4: resolver ranking, fmt inference, multiples, GATE
@@ -298,8 +300,8 @@ the valuation multiples from `assets/valuation_rules.json` keyed on the ticker's
 `insync_subindustry`. Same MCP responses -> same metric set, every run. 4. **GATE:**
 `resolve_metricset.py` exits non-zero ONLY when the financial spine is too thin (fewer than 3
 core metrics). A missing `top_kpi` tag does NOT fail the gate — the resolver records
-`kpi_source` = `top_kpi-tag` | `segment-fallback` | `none` and emits a NOTE. Read
-`metricset.gate.notes`; report it if KPIs came from fallback or are absent.
+`kpi_source` = `top_kpi-tag` | `sector-list` | `segment-rank` | `none` and emits a NOTE. Read
+`metricset.gate.notes`; report it if KPIs came from the no-tags rule or are absent.
 ~~~~
 
 ### guided_ltcodes, metricset paste, fmt authority
@@ -343,7 +345,7 @@ rules; tables with HORIZONTAL RULES ONLY (#BBBBBB under a header row, #EEEEEE ha
 between body rows, no vertical gridlines and no outer box), #EDEDED header bands, #F5F0E8
 zebra on alternate body rows, #F6F3EE callout blocks; SIGN COLOUR on a CHANGE cell that renders
 an explicit sign (#1E7A34 +, #B02A1F −) while every LEVEL stays ink #1A1A1A **including a
-negative (`−$1.20B`)**, and a change rounding to
+negative (`−1,200`)**, and a change rounding to
 zero at the printed precision takes #6E6E6E and NO sign glyph;
 (Estimate)/(Actual) sub-labels on Summary Financials, Calibri numbers, THE SETUP
 bar, the 10 sections in locked order (Valuation, Summary Financials, Earnings Setup,

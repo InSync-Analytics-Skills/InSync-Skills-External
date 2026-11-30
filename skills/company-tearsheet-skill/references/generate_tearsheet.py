@@ -444,7 +444,6 @@ V_CENTER, V_TOP, V_BOTTOM = 'center', 'top', 'bottom'
 SINGLE, NONE = 'single', 'none'
 
 thinBorder = {'style': SINGLE, 'size': 2, 'color': C.RULE_R}
-headRule = {'style': SINGLE, 'size': 5, 'color': C.RULE_H}
 boxBorder = {'style': SINGLE, 'size': 1, 'color': C.BORDER}
 borders = {'top': boxBorder, 'bottom': boxBorder, 'left': boxBorder, 'right': boxBorder}
 noBorders = {'top': {'style': NONE}, 'bottom': {'style': NONE}, 'left': {'style': NONE}, 'right': {'style': NONE}}
@@ -841,6 +840,25 @@ def buildTitleBar():
     return [mastheadRow, spacer(60), orangeRule]
 
 
+
+
+def unitHeader(rows):
+    """'(₩T unless stated)' when a row of the table prints in the company unit, else ''."""
+    mu = G(data, 'money_unit')
+    lab = G(mu, 'label') if isinstance(mu, dict) else UNDEF
+    if not jt(lab) or not any(isinstance(r, dict) and jt(G(r, 'in_unit')) for r in rows):
+        return ''
+    return '(%s unless stated)' % jstr(lab)
+
+
+def plainCell(row, k):
+    """A cell as printed: a plain-number row's leading sign (also inside 'Beat (-12)') as a true minus."""
+    t = jor(G(row, k), '') if isinstance(row, dict) else ''
+    if isinstance(row, dict) and jt(G(row, 'plain')):
+        return re.sub('(^|\\()-',lambda m: m.group(1) + '−', jstr(t))
+    return t
+
+
 def buildMarketBar():
     items = jarr(jor(G(data, 'market_snapshot'), []), 'slice')
     colCount = min(len(items), 6)
@@ -861,21 +879,6 @@ def buildMarketBar():
     return Table(CONTENT_W, cols, [TableRow(cells)])
 
 
-_MONEY_RE = re.compile('^(-?)(' + _DOT + '*?)([\\d,]+(?:\\.\\d+)?)' + _S + '*([MBT])\\Z', re.ASCII)
-
-
-def resolveFinUnit(rows):
-    ms = [_MONEY_RE.match(jtrim(jstr(jor(G(r, 'value'), '')))) for r in rows]
-    units = {m.group(4) for m in ms if m}
-    if len(units) != 1:
-        return {'header': 'Latest', 'values': [jor(G(r, 'value'), '') for r in rows]}
-    st = jtrim(next((m.group(2) for m in ms if m and m.group(2)), ''))
-    return {
-        'header': 'Latest (%s%s%s)' % (st, ' ' if utf16len(st) > 1 else '', units.pop()),
-        'values': [m.group(1) + m.group(3) if m else jor(G(r, 'value'), '') for m, r in zip(ms, rows)],
-    }
-
-
 def buildBusinessAndFinancials():
     leftW = 5800
     rightW = CONTENT_W - leftW
@@ -886,7 +889,7 @@ def buildBusinessAndFinancials():
     ]
 
     kf = jarr(jor(G(data, 'key_financials'), []))
-    finUnit = resolveFinUnit(kf)
+    finUnit = {'header': unitHeader(kf), 'values': [plainCell(r, 'value') for r in kf]}
 
     def yoyColour(row):
         t = jtrim_of(jor(G(row, 'yoy'), ''))
@@ -914,7 +917,9 @@ def buildBusinessAndFinancials():
         TableRow([
             cell([p('KEY FINANCIALS', size=12, color=C.BLACK, bold=True)], 2100, shading=C.HEADBG,
                  borders=noBorders, margins={'top': 30, 'bottom': 30, 'left': 60, 'right': 40}),
-            cell([p(finUnit['header'], size=11, color=C.BLACK, bold=True, align=RIGHT)], 1400, shading=C.HEADBG,
+            cell([p('Latest', size=11, color=C.BLACK, bold=True, align=RIGHT)]
+                 + ([p(finUnit['header'], size=10, color=C.BLACK, bold=True, align=RIGHT)]
+                    if finUnit['header'] else []), 1400, shading=C.HEADBG,
                  borders=noBorders, margins={'top': 30, 'bottom': 30, 'left': 40, 'right': 60}),
             cell([p('YoY', size=11, color=C.BLACK, bold=True, align=RIGHT)], 1100, shading=C.HEADBG,
                  borders=noBorders, margins={'top': 30, 'bottom': 30, 'left': 40, 'right': 60}),
@@ -936,13 +941,20 @@ _RE_BEAT = re.compile('\\bBeat\\b', re.I | re.ASCII)
 def buildKPIs():
     kpis = jarr(jor(G(data, 'operational_kpis'), []), 'slice')[:6]
     if not kpis:
-        return p('')
+        return Table(CONTENT_W, [CONTENT_W], [
+            TableRow([cell([p('OPERATIONAL KPIs', size=12, color=C.BLACK, bold=True)], CONTENT_W,
+                           shading=C.HEADBG, borders=noBorders)]),
+            TableRow([cell([p('No KPI data in InSync for this period.', size=13, color=C.GRAY_D)], CONTENT_W,
+                           shading=C.WHITE, borders=bottomOnly)]),
+        ])
 
     hasTier = any(jt(G(k, 'tier')) for k in kpis)
     colWidths = [3000, 900, 1500, 1700, 1600, 2100] if hasTier else [3600, 1800, 1800, 1800, 1800]
     o = 1 if hasTier else 0
+    unitHead = unitHeader(kpis)
     headerRow = TableRow([
-        cell([p('OPERATIONAL KPIs', size=12, color=C.BLACK, bold=True)], colWidths[0], shading=C.HEADBG, borders=noBorders),
+        cell([p('OPERATIONAL KPIs' + (' ' + unitHead if unitHead else ''), size=12, color=C.BLACK, bold=True)],
+             colWidths[0], shading=C.HEADBG, borders=noBorders),
     ] + ([cell([p('Tier', size=11, color=C.BLACK, bold=True, align=CENTER)], colWidths[1], shading=C.HEADBG, borders=noBorders)]
          if hasTier else []) + [
         cell([p('Latest Q', size=11, color=C.BLACK, bold=True, align=RIGHT)], colWidths[1 + o], shading=C.HEADBG, borders=noBorders),
@@ -972,13 +984,15 @@ def buildKPIs():
             yoyColor = C.BEAT_GREEN if jtrim_of(yoyTxt).startswith('-') else C.MISS_RED
         else:
             yoyColor = sign(yoyTxt)
+        valTxt, vsTxt = plainCell(kpi, 'value'), plainCell(kpi, 'vs_est')
         dataRows.append(TableRow([
-            cell([p(jor(G(kpi, 'name'), ''), size=14, color=C.BLACK)], colWidths[0], shading=bg, borders=bottomOnly),
+            cell([p(jstr(jor(G(kpi, 'name'), '')) + jstr(jor(G(kpi, 'unit'), '')), size=14, color=C.BLACK)],
+                 colWidths[0], shading=bg, borders=bottomOnly),
         ] + ([cell([p(jor(G(kpi, 'tier'), ''), size=12, color=C.GRAY_D, align=CENTER)], colWidths[1], shading=bg,
                    borders=bottomOnly)] if hasTier else []) + [
-            cell([p(jor(G(kpi, 'value'), ''), size=14, color=C.BLACK, bold=True, align=RIGHT)], colWidths[1 + o],
+            cell([p(valTxt, size=14, color=C.BLACK, bold=True, align=RIGHT)], colWidths[1 + o],
                  shading=bg, borders=bottomOnly),
-            cell([p(jor(G(kpi, 'vs_est'), ''), size=13, color=surpriseColor, align=RIGHT)], colWidths[2 + o],
+            cell([p(vsTxt, size=13, color=surpriseColor, align=RIGHT)], colWidths[2 + o],
                  shading=bg, borders=bottomOnly),
             cell([p(jor(G(kpi, 'yoy'), ''), size=13, color=yoyColor, align=RIGHT)], colWidths[3 + o],
                  shading=bg, borders=bottomOnly),
@@ -993,7 +1007,7 @@ def buildValuationBar():
     items = jarr(jor(G(data, 'valuation_metrics'), []), 'slice')
     colCount = min(len(items), 6)
     if colCount == 0:
-        return p('')
+        return p('No valuation data in InSync for this period.', size=13, color=C.GRAY_D, align=CENTER)
     colW = CONTENT_W // colCount
     colWidths = [colW] * colCount
     colWidths[colCount - 1] = CONTENT_W - (colW * (colCount - 1))
@@ -1161,13 +1175,21 @@ def buildCompsAndSupplyChain():
                     spacing={'before': 30})
                   if hasRank and rankKeys else None)
 
+    fxNotes = [p(jstr(t), size=8, color=C.GRAY_D, spacing={'before': 20})
+               for t in (G(data, 'peer_fx_note') if isinstance(G(data, 'peer_fx_note'), list) else [])]
+    if jt(G(data, 'peer_no_data')):
+        compsBlock = [p('PEER COMPS', size=11, color=C.BLACK, bold=True),
+                      p('No comparable peer data in InSync', size=13, color=C.GRAY_D)]
+    else:
+        compsBlock = ([compsTable, rankLegend] if rankLegend else [compsTable]) + fxNotes
+
     supplyContent = [
         p('SUPPLY CHAIN & ECOSYSTEM', size=12, color=C.BLACK, bold=True, font=FONTS.TITLE, spacing={'after': 60}),
         p(jor(G(data, 'supply_chain'), ''), size=13, color=C.GRAY_D, spacing={'after': 40}),
     ]
 
     return Table(CONTENT_W, [leftW, rightW], [TableRow([
-        cell([compsTable, rankLegend] if rankLegend else [compsTable], leftW, borders=noBorders, vAlign=V_TOP,
+        cell(compsBlock, leftW, borders=noBorders, vAlign=V_TOP,
              margins={'top': 60, 'bottom': 60, 'left': 20, 'right': 80}),
         cell(supplyContent, rightW, borders=noBorders, vAlign=V_TOP,
              margins={'top': 60, 'bottom': 60, 'left': 80, 'right': 80}),

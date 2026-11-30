@@ -49,8 +49,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from jscompat import (js_str, js_json, js_parse_float, js_keys, js_stdio,
                       js_write, UNDEFINED)
-from polarity import polarity_of, polarity_declared as _polarity_declared
+from polarity import polarity_of
 from polarity import registry_status as _pol_registry_status
+from kpi_rank import rank_kpis, detect_sector, sector_codes, reporting_currency
 
 polarityOf = polarity_of
 
@@ -772,18 +773,77 @@ def pickMargin(rows, predicate):
     return c[0] if c else None
 
 
-_RANK = {"dropped_multiple": UNDEFINED, "topped_up": UNDEFINED}
+_RANK = {"dropped_multiple": UNDEFINED, "topped_up": UNDEFINED, "basis": None, "warnings": []}
 _SDKM = _t(r"^(SD_|KM_)")
 _TOTREV = _t(r"^Total Revenue$", "i")
 _KIND_RE = _t(r"revenue|sales|gmv|bookings|volume|units|subscrib|members?|deliver", "i")
-_GEO_CODE = _t(r"^SD_P_Geo")
-_GEO_NAME = _t(r"^(US|International|Japan|Europe|China|Americas|EMEA|APAC|Asia|Rest of World|ROW)\b|International Revenue|- Revenue by Geography", "i")
 _SIZE_RX = _jsre(r"([0-9][0-9,.]*)\s*([TBMk])\b")
 _GUIDE_SUFFIX = _jsre(r"-(Y|Q|M|BY)$")
 _SCALE = {"t": 1e12, "b": 1e9, "m": 1e6, "k": 1e3}
 
 
-def rankTopKpis(rows, fallbackPool, guided_ltcodes):
+def _kpiRow(r, fmt):
+    return {"name": r["name"], "ltcode": r["ltcode"], "fmt": fmt,
+            "polarity": polarityOf(r["ltcode"], r["name"]), "flow": flowOf(r["ltcode"], r["name"]),
+            "pctrev": pctrevOf(r["ltcode"], r["name"])}
+
+
+_FIN_CODES = set()
+
+
+def noTagKpis(fallbackPool, ti):
+    """No top_kpi tags: the shared kpi_rank.py rule picks and orders; this takes the top 5,
+    skipping only rows the document cannot render (a multiple). Every pooled row is already
+    estimate-gated before the resolver runs, so has_consensus is True."""
+    ind = _js_string(_js_or(_js_get(ti, "industry"), ""))
+    sub = _js_string(_js_or(_js_get(ti, "insync_subindustry"), _js_get(ti, "subindustry"), ""))
+    sec = set(sector_codes(detect_sector(ind, sub)))
+    seen, cands = set(), []
+    for r in fallbackPool:
+        lc = r["ltcode"]
+        if lc in seen or lc in _FIN_CODES:
+            continue
+        if lc not in sec and (not _SDKM(lc) or isDerived(lc) or _TOTREV(r["name"])):
+            continue
+        seen.add(lc)
+        cands.append({"ltcode": lc, "name": r["name"], "tags": r["tags"], "has_consensus": True,
+                      "value": sizeOf(r), "_row": r})
+    _probe = [{"ltcode": r.get("ltcode"), "VALUE": _js_string(r.get("sample", "")), "_kind": "estimate"}
+              for r in fallbackPool]
+    res = rank_kpis(cands, ind, sub, reporting_currency(_probe), rows=_probe)
+    _RANK["basis"], _RANK["warnings"] = res["basis"], list(res["warnings"])
+    out = []
+    for c in res["kpis"]:
+        r = c["_row"]
+        fmt = fmtOf(r["ltcode"], r["name"], r["sample"], r.get("fmt", UNDEFINED))
+        if fmt == "X":
+            _RANK["dropped_multiple"] = _js_concat(_RANK["dropped_multiple"] or [],
+                                                   r["name"] + " (" + _js_string(r["sample"]) + ")")
+            continue
+        out.append(_kpiRow(r, fmt))
+        if len(out) == 5:
+            break
+    return out
+
+
+def sizeOf(r):
+    sz = r["size"]
+    n = sz if (_is_num(sz) and math.isfinite(sz)) else None
+    if n is None:
+        return None
+    m = _SIZE_RX.search(_js_string(r["sample"] if _js_truthy(r["sample"]) else ""))
+    if not m:
+        return n
+    digits = js_parse_float(m.group(1).replace(",", ""))
+    if not math.isfinite(digits) or digits == 0:
+        return n
+    if abs(abs(n) - abs(digits)) > abs(digits) * 0.01:
+        return n
+    mult = _SCALE[m.group(2).lower()]
+    return n * mult if mult else n
+
+
+def rankTopKpis(rows, fallbackPool, guided_ltcodes, ti):
     seen, uniq, dropped_multiple = set(), [], []
     for r in rows:
         if not hasTag(r, "top_kpi"):
@@ -796,10 +856,10 @@ def rankTopKpis(rows, fallbackPool, guided_ltcodes):
         seen.add(r["ltcode"])
         uniq.append(r)
     _RANK["dropped_multiple"] = dropped_multiple
-    usedFallback = False
+    if len(uniq) == 0:
+        return {"kpis": noTagKpis(fallbackPool or [], ti), "usedFallback": True}
     toppedUp = []
     if len(uniq) < 5 and fallbackPool and len(fallbackPool):
-        usedFallback = len(uniq) == 0
         before = len(uniq)
         for r in fallbackPool:
             if not _SDKM(r["ltcode"]):
@@ -815,7 +875,7 @@ def rankTopKpis(rows, fallbackPool, guided_ltcodes):
             seen.add(r["ltcode"])
             uniq.append(r)
             toppedUp.append(r["ltcode"] + " " + r["name"])
-        if before > 0 and len(uniq) > before:
+        if len(uniq) > before:
             _RANK["topped_up"] = toppedUp
 
     def fk(r):
@@ -831,28 +891,6 @@ def rankTopKpis(rows, fallbackPool, guided_ltcodes):
         if _KIND_RE(r["name"]):
             return 3
         return 2
-
-    def isGeo(r):
-        return _GEO_CODE(r["ltcode"]) or _GEO_NAME(r["name"])
-
-    def geoW(r):
-        return 0 if (usedFallback and isGeo(r)) else 1
-
-    def sizeOf(r):
-        sz = r["size"]
-        n = sz if (_is_num(sz) and math.isfinite(sz)) else None
-        if n is None:
-            return None
-        m = _SIZE_RX.search(_js_string(r["sample"] if _js_truthy(r["sample"]) else ""))
-        if not m:
-            return n
-        digits = js_parse_float(m.group(1).replace(",", ""))
-        if not math.isfinite(digits) or digits == 0:
-            return n
-        if abs(abs(n) - abs(digits)) > abs(digits) * 0.01:
-            return n
-        mult = _SCALE[m.group(2).lower()]
-        return n * mult if mult else n
 
     def sizeCmp(a, b):
         sa, sb = sizeOf(a), sizeOf(b)
@@ -883,17 +921,14 @@ def rankTopKpis(rows, fallbackPool, guided_ltcodes):
     def cmp(a, b):
         for f in (lambda: pctW(b) - pctW(a), lambda: guidedW(b) - guidedW(a),
                   lambda: bandCmp(a, b), lambda: kindW(b) - kindW(a), lambda: tagW(b) - tagW(a),
-                  lambda: geoW(b) - geoW(a), lambda: sizeCmp(a, b)):
+                  lambda: sizeCmp(a, b)):
             v = f()
             if _js_truthy(v):
                 return v
         return _js_locale_compare(a["ltcode"], b["ltcode"])
 
-    ranked = [{"name": r["name"], "ltcode": r["ltcode"], "fmt": fk(r),
-               "polarity": polarityOf(r["ltcode"], r["name"]), "flow": flowOf(r["ltcode"], r["name"]),
-               "pctrev": pctrevOf(r["ltcode"], r["name"])}
-              for r in _js_sort(uniq, cmp)[:5]]
-    return {"kpis": ranked, "usedFallback": usedFallback}
+    ranked = [_kpiRow(r, fk(r)) for r in _js_sort(uniq, cmp)[:5]]
+    return {"kpis": ranked, "usedFallback": False}
 
 
 PCTREV_DENY = [
@@ -1197,9 +1232,11 @@ def main():
     tkr = _js_get(inp, "top_kpi_rows")
     gl = _js_get(inp, "guided_ltcodes")
     gl = gl if _js_truthy(gl) else []
-    res = rankTopKpis(rowsFrom(tkr if _js_truthy(tkr) else []), fallbackPool, gl)
-    top_kpis, usedFallback = res["kpis"], res["usedFallback"]
     spine = buildSpine(sp, gl, ti)
+    _FIN_CODES.clear()
+    _FIN_CODES.update(f["ltcode"] for f in spine["fin_metrics"])
+    res = rankTopKpis(rowsFrom(tkr if _js_truthy(tkr) else []), fallbackPool, gl, ti)
+    top_kpis, usedFallback = res["kpis"], res["usedFallback"]
     rules = loadValuationRules()
     multiples = multiplesFor(sectorOf(ti), _js_get(ti, "industry"), rules)
 
@@ -1246,7 +1283,10 @@ def main():
                      "dollars this way. Check each one against the issuer's own reporting and, if $M is " +
                      "wrong, extend fmtOf rather than editing the metric set by hand.")
     if usedFallback and top_kpis:
-        notes.append("NOTE: no top_kpi tag for this ticker; KPIs derived from segment/operating line items (verify relevance).")
+        notes.append("NOTE: no top_kpi tag for this ticker; KPIs ranked by the shared kpi_rank.py rule (" +
+                     _RANK["basis"] + ").")
+    for w in (_RANK["warnings"] if usedFallback else []):
+        notes.append("WARN: " + w)
     if len(top_kpis) == 0:
         notes.append("NOTE: no operating KPIs found in InSync for this ticker; portal degrades to financials-only.")
 
@@ -1256,7 +1296,7 @@ def main():
         "classification": classification,
         "industry": ind if _js_truthy(ind) else None,
         "source": "insync-mcp",
-        "kpi_source": "none" if len(top_kpis) == 0 else ("segment-fallback" if usedFallback else "top_kpi-tag"),
+        "kpi_source": "none" if len(top_kpis) == 0 else (_RANK["basis"] if usedFallback else "top_kpi-tag"),
         "fin_metrics": spine["fin_metrics"],
         "top_kpis": top_kpis,
         "eps_ltcode": spine["eps_ltcode"],

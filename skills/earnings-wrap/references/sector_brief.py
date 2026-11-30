@@ -3,7 +3,7 @@
 sector_brief.py - print ONLY the rules that apply to one company's sector.
 
 Why this exists. `kpi-selection-standard.md` is the authoritative sector standard and it is
-roughly 400 lines: 50 sector rows, 30 Tier-3 keyword rows, three ltcode-level spines and a
+roughly 400 lines: 50 sector rows, 30 keyword rows, three ltcode-level spines and a
 driver map. A build needs ONE row of each of those. Reading the whole file to find them costs
 about 9,000 tokens of context on every run and returns 29 sectors the issuer is not in, which
 is also 29 chances to pick up a neighbouring sector's KPI by mistake.
@@ -55,7 +55,7 @@ def _slice(text, start, stops=("\n## ", "\n### ")):
 
 
 def _keyword_row(text, sub):
-    block = _slice(text, "## Tier 3 discovery keyword sets")
+    block = _slice(text, "## KPI search keyword sets")
     rows = [ln for ln in block.split("\n") if ln.startswith("|")]
     if not rows:
         return None, []
@@ -109,7 +109,7 @@ def brief(sub):
         print("  Default debate          : %s" % d["debate"])
 
     header, rows = _keyword_row(text, sub)
-    print("\n[2] TIER 3 DISCOVERY KEYWORDS  (only needed at kpiProvenance = mcp_discovery)")
+    print("\n[2] KPI SEARCH KEYWORDS  (only needed at kpiProvenance = kpi_rank)")
     if rows:
         malformed = [ln for ln in rows if ln.count("|") - 1 >= 4]
         for ln in header + rows:
@@ -123,16 +123,10 @@ def brief(sub):
             _kw = _derive_keywords(_src)
             print("\n    search_lineitem queries (no filter, max 15):")
             print("      " + ", ".join(_kw))
-            print("\n  Search each by NAME with NO filter, PROVE every candidate with get_actuals")
-            print("  for both the printed quarter and the year-ago quarter before it enters the")
-            print("  universe, and record the keyword set and the proved ltcodes in kpiDiscovery.")
-            print("  At Tier 3 the universe is tagless, so --pick-primary refuses to rank it and")
-            print("  `primaryKpiBasis` is required: name the line the issuer's own results")
-            print("  statement leads on. Widen with the ltcode spine in [3] if these come back")
-            print("  thin.")
+            print("\n  Search them with NO filter; kpi_gate.py --rank ranks every line found (SKILL.md Step 0).")
     else:
-        print("  No keyword row matched. Use the `default` row of the Tier 3 table in")
-        print("  kpi-selection-standard.md, and prove every candidate with get_actuals.")
+        print("  No keyword row matched. Use the `default` row of the keyword table in")
+        print("  kpi-selection-standard.md; kpi_gate.py --rank ranks every line found.")
 
     printed = False
     for heading, cues in SPINES:

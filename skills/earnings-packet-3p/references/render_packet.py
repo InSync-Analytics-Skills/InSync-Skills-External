@@ -32,6 +32,7 @@ import zlib
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import fmt as F
+import money_unit as MU
 from fmt import (JSError, type_error, nn, is_num, is_nan, jt, jor, jnc, jstr, to_num, js_lt,
                  js_ge, js_gt, js_eq, js_abs, G, need, jiter, set_items, JSSet,
                  js_sort_strings, read_json_module, u16slice, utf16len, num, cell, gcell, gzero, is_rate, xfmt,
@@ -462,7 +463,6 @@ FS, ZB, BB, CAL, RRC = 'Times New Roman', 'F5F0E8', 'F0E9D8', 'F6F3EE', 'EEEEEE'
 PW, PH, MG = 12240, 15840, 720
 CW = PW - MG * 2
 TW = CW
-B_ = {'style': SINGLE, 'size': 3, 'color': BL}
 NBB = {'style': NONE}
 HRB = {'style': SINGLE, 'size': 5, 'color': BL}
 RRB = {'style': SINGLE, 'size': 2, 'color': RRC}
@@ -615,7 +615,9 @@ def main():
     OUT = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else 'earnings-packet.docx'
     M = G(C, 'meta')
     setCcy(G(M, 'ccy'))
+    F.setPriceCcy(G(M, 'price_ccy'))
     setScale(G(M, 'money_scale'))
+    F.setMoneyUnit(MU.company_unit(C if isinstance(C, dict) else {}))
     HIST, TGT, NXT, FYP, FY0, FY1 = (G(M, 'hist'), G(M, 'target'), G(M, 'next_q'), G(M, 'fy_prev'),
                                      G(M, 'fy0'), G(M, 'fy1'))
     EW = jor(G(C, 'estimate_word'), 'Consensus')
@@ -996,8 +998,33 @@ def main():
     GWs = [2258, 949, 949, 949, 949, 949, 949, 949, 949, 950]
     GH = GHL
 
+    def isM(f):
+        return js_eq(f, '$M')
+
+    def headUnit(label, anyMoney):
+        return jstr(label) + ' ' + F.unitLabel() if anyMoney else label
+
+    def rowCells(vals, f):
+        """(formatter, name mark) for one row: money in the report's unit or the row's own letter;
+        per-share / per-unit / counts in the row's own letter at 2 dp; anything else by rowfmt."""
+        if isM(f):
+            u, own = F.rowUnit(vals)
+            return (lambda v, u=u: F.mcell(v, u)), F.ownMark(u, own)
+        if F.isPer(f):
+            L = F.perLetter(vals, f)
+            return (lambda v, L=L: F.pcell(v, f, L)), F.perMark(f, L)
+        rf = rowfmt(vals, f)
+        return (lambda v, rf=rf: cell(v, rf)), ''
+
     def gridRows():
-        res = [HR(GH, GWs)]
+        mrows = []
+        for sp in CORE:
+            for x in need(G(C, 'model'), 'find', 'C.model.find'):
+                if js_eq(G(x, 'code'), sp['c']):
+                    if isM(G(x, 'fmt')):
+                        mrows.append(x)
+                    break
+        res = [HR([headUnit(GH[0], mrows)] + GH[1:], GWs)]
         for sp in CORE:
             r = None
             for x in need(G(C, 'model'), 'find', 'C.model.find'):
@@ -1007,10 +1034,10 @@ def main():
             if not jt(r):
                 continue
             _sc = (lambda v: DK) if jt(G(r, 'neg_ok')) else sc
-            cells = [TC(sp['n'], {'w': GWs[0], 'b': True})]
-            rf = rowfmt([G(G(r, 'cells'), k) for k in GK], G(r, 'fmt'))
+            fc, mk = rowCells([G(G(r, 'cells'), k) for k in GK], G(r, 'fmt'))
+            cells = [TC(jstr(sp['n']) + mk, {'w': GWs[0], 'b': True})]
             for i, k in enumerate(GK):
-                s = cell(G(G(r, 'cells'), k), rf)
+                s = fc(G(G(r, 'cells'), k))
                 cells.append(TC(s, {'w': ix(GWs, i + 1), 'al': RIGHT, 'c': _sc(G(G(r, 'cells'), k)), 'i': ESTQ.has(k)}))
             res.append(R(cells))
             if js_eq(sp['sub'], 'yoy'):
@@ -1063,18 +1090,22 @@ def main():
             o.append(NT(G(G(N, 'notes'), 'guidance')))
             return o
         gw = [3620, 766, 1723, 1723, 1340, 1628]
-        gr = [HR(['Guided item', 'Target', 'Guide as published', 'Guide low–high', EW, 'Position'], gw, [AL, AC, AC, AC, AC, AC])]
+        gm = [x for x in jiter(g, 'C.guide_vs_cons') if isM(G(x, 'unit'))]
+
+        def band_txt(x, u, sm, fn):
+            if nn(G(x, 'lo')):
+                return '–'
+            if jt(G(x, 'approx')) or js_eq(G(x, 'lo'), G(x, 'hi')):
+                return fn(G(x, 'lo'), u, sm)
+            return fn(G(x, 'lo'), u, sm) + ' – ' + fn(G(x, 'hi'), u, sm)
+
+        gr = [HR([headUnit('Guided item', gm), 'Target', 'Guide as published', 'Guide low–high', EW, 'Position'], gw, [AL, AC, AC, AC, AC, AC])]
         for x in jiter(g, 'C.guide_vs_cons'):
             cons = G(x, 'cons')
-            gu = rowfmt([G(x, 'lo'), G(x, 'hi'), cons], G(x, 'unit'))
-            ct = '–' if nn(cons) else cell(G(x, 'cons'), gu)
-            if nn(G(x, 'lo')):
-                bd = '–'
-            elif jt(G(x, 'approx')) or js_eq(G(x, 'lo'), G(x, 'hi')):
-                bd = cell(G(x, 'lo'), gu)
-            else:
-                bd = cell(G(x, 'lo'), gu) + ' – ' + cell(G(x, 'hi'), gu)
-            c1 = TC(G(x, 'item'), {'w': gw[0]})
+            fc, mk = rowCells([G(x, 'lo'), G(x, 'hi'), cons], G(x, 'unit'))
+            ct = '–' if nn(cons) else fc(cons)
+            bd = band_txt(x, None, None, lambda v, u, sm, fc=fc: fc(v))
+            c1 = TC(jstr(G(x, 'item')) + mk, {'w': gw[0]})
             c2 = TC(G(x, 'target'), {'w': gw[1], 'al': CENTER})
             c3 = TC(G(x, 'text'), {'w': gw[2], 'al': CENTER})
             c4 = TC(bd, {'w': gw[3], 'al': CENTER, 'c': RD if (js_lt(G(x, 'lo'), 0) and js_lt(G(x, 'hi'), 0)) else DK})
@@ -1095,20 +1126,21 @@ def main():
         o = SEC(4, 'Consensus Dispersion', 'where the street agrees on %s, and where it does not' % jstr(TGT))
         w = [4100, 1340, 1340, 1340, 1340, 1340]
         pl = jtrim(jstr(jor(G(G(C, 'meta'), 'prior_label'), '')))
-        rows = [HR(['Line item', 'Mean', 'Low', 'High', 'Dispersion %', jstr(TGT) + 'E vs ' + jstr(jor(pl, PYQ)) + 'A'], w,
-                   [AL, AR, AR, AR, AR, AR])]
         disp = need(G(C, 'dispersion'), 'filter', 'C.dispersion.filter')
         kept = []
         for y in disp:
             if js_includes(need(DISP_KEEP, 'includes', 'DISP_KEEP.includes'), G(y, 'code')):
                 kept.append(y)
+        dm = [x for x in kept if isM(G(x, 'fmt'))]
+        rows = [HR([headUnit('Line item', dm), 'Mean', 'Low', 'High', 'Dispersion %', jstr(TGT) + 'E vs ' + jstr(jor(pl, PYQ)) + 'A'], w,
+                   [AL, AR, AR, AR, AR, AR])]
         for x in kept:
-            f = rowfmt([G(x, 'mean'), G(x, 'min'), G(x, 'max')], G(x, 'fmt'))
+            dc, mk = rowCells([G(x, 'mean'), G(x, 'min'), G(x, 'max')], G(x, 'fmt'))
             _sc = (lambda v: DK) if jt(G(x, 'neg_ok')) else sc
-            c1 = TC(NM(G(x, 'name')), {'w': w[0]})
-            c2 = TC(cell(G(x, 'mean'), f), {'w': w[1], 'al': RIGHT, 'b': True, 'c': _sc(G(x, 'mean'))})
-            c3 = TC(cell(G(x, 'min'), f), {'w': w[2], 'al': RIGHT, 'c': _sc(G(x, 'min'))})
-            c4 = TC(cell(G(x, 'max'), f), {'w': w[3], 'al': RIGHT, 'c': _sc(G(x, 'max'))})
+            c1 = TC(jstr(NM(G(x, 'name'))) + mk, {'w': w[0]})
+            c2 = TC(dc(G(x, 'mean')), {'w': w[1], 'al': RIGHT, 'b': True, 'c': _sc(G(x, 'mean'))})
+            c3 = TC(dc(G(x, 'min')), {'w': w[2], 'al': RIGHT, 'c': _sc(G(x, 'min'))})
+            c4 = TC(dc(G(x, 'max')), {'w': w[3], 'al': RIGHT, 'c': _sc(G(x, 'max'))})
             c5 = TC('–' if nn(G(x, 'disp')) else record(num(G(x, 'disp'), 1) + '%'), {'w': w[4], 'al': RIGHT})
             c6 = TC(gcell(G(x, 'yoy'), is_rate(G(x, 'fmt'), G(x, 'name'))), {'w': w[5], 'al': RIGHT, 'c': GY if gzero(G(x, 'yoy'), is_rate(G(x, 'fmt'), G(x, 'name'))) else (GN if js_ge(G(x, 'yoy'), 0) else RD)})
             rows.append(R([c1, c2, c3, c4, c5, c6]))
@@ -1119,7 +1151,8 @@ def main():
     def s3():
         o = SEC(5, 'KPI & Operating Driver Analysis', 'segment revenue, segment profit, and the drivers the street models')
         sgw = [3140, 1532, 1532, 1532, 1532, 1532]
-        sg = [HR(['Segment'] + QH, sgw, [AL, AR, AR, AR, AR, AR])]
+        _sgm = [x for lst in (G(C, 'segments'), G(C, 'seg_ebit')) if isinstance(lst, list) for x in lst]
+        sg = [HR([headUnit('Segment', _sgm)] + QH, sgw, [AL, AR, AR, AR, AR, AR])]
 
         def segBand(t):
             sg.append(R([TC(t, {'w': sgw[0], 'b': True, 'sh': BB, 'sz': 10, 'c': DK})]
@@ -1127,10 +1160,10 @@ def main():
 
         def segRows(lst, mg):
             for x in jiter(lst, 'list'):
-                cells = [TC(G(x, 'name'), {'w': sgw[0], 'b': True})]
-                rf = rowfmt([G(G(x, 'cells'), k) for k in QK], '$M')
+                fc, mk = rowCells([G(G(x, 'cells'), k) for k in QK], '$M')
+                cells = [TC(jstr(G(x, 'name')) + mk, {'w': sgw[0], 'b': True})]
                 for i, k in enumerate(QK):
-                    s = cell(G(G(x, 'cells'), k), rf)
+                    s = fc(G(G(x, 'cells'), k))
                     cells.append(TC(s, {'w': ix(sgw, i + 1), 'al': AR, 'c': sc(G(G(x, 'cells'), k)), 'i': js_eq(k, TGT)}))
                 sg.append(R(cells))
                 if not mg:
@@ -1188,13 +1221,14 @@ def main():
         o.append(NT(note))
 
         kw = [3140, 1532, 1532, 1532, 1532, 1532]
-        kr = [HR(['Operating driver'] + QH, kw, [AL, AR, AR, AR, AR, AR])]
+        _km = [k for k in jiter(G(C, 'kpis'), 'C.kpis') if isM(G(k, 'fmt'))]
+        kr = [HR([headUnit('Operating driver', _km)] + QH, kw, [AL, AR, AR, AR, AR, AR])]
         GROWTH_SUB = JSSet(set_items(jor(G(C, 'kpi_growth_sub'), [])))
         for k in jiter(G(C, 'kpis'), 'C.kpis'):
-            cells = [TC(NM(G(k, 'name')), {'w': kw[0], 'b': True})]
-            rf = rowfmt([G(G(k, 'cells'), q) for q in QK], G(k, 'fmt'))
+            fc, mk = rowCells([G(G(k, 'cells'), q) for q in QK], G(k, 'fmt'))
+            cells = [TC(jstr(NM(G(k, 'name'))) + mk, {'w': kw[0], 'b': True})]
             for i, q in enumerate(QK):
-                txt = '–' if nn(G(G(k, 'cells'), q)) else cell(G(G(k, 'cells'), q), rf)
+                txt = '–' if nn(G(G(k, 'cells'), q)) else fc(G(G(k, 'cells'), q))
                 cells.append(TC(txt, {'w': ix(kw, i + 1), 'al': RIGHT, 'c': sc(G(G(k, 'cells'), q)), 'i': js_eq(q, TGT)}))
             kr.append(R(cells))
             if GROWTH_SUB.has(G(k, 'code')):
@@ -1229,16 +1263,17 @@ def main():
                 break
         base = base if base is not None else G(RC, 0)
         bl = G(base, 'label')
-        rows = [HR(['Line item'] + heads + ['Δ vs ' + js_lower(need(bl, 'toLowerCase', '(RC.find(...) || RC[0]).label.toLowerCase')), 'Read'],
-                   w, [AL, AR, AR, AR, AR, AR, AC])]
         revs = [x for x in need(G(C, 'revisions'), 'filter', 'C.revisions.filter') if REV_KEEP.has(G(x, 'ltcode'))]
+        _rm = [r for r in revs if isM(G(r, 'fmt'))]
+        rows = [HR([headUnit('Line item', _rm)] + heads + ['Δ vs ' + js_lower(need(bl, 'toLowerCase', '(RC.find(...) || RC[0]).label.toLowerCase')), 'Read'],
+                   w, [AL, AR, AR, AR, AR, AR, AC])]
         for r in revs:
             isP = is_rate(G(r, 'fmt'), G(r, 'name'))
-            cells = [TC(G(r, 'name'), {'w': w[0]})]
-            rf = rowfmt([G(r, G(c, 'key')) for c in RC], G(r, 'fmt'))
+            fc, mk = rowCells([G(r, G(c, 'key')) for c in RC], G(r, 'fmt'))
+            cells = [TC(jstr(G(r, 'name')) + mk, {'w': w[0]})]
             for i, c in enumerate(RC):
                 v = G(r, G(c, 'key'))
-                txt = 'n/a' if nn(v) else cell(G(r, G(c, 'key')), rf)
+                txt = 'n/a' if nn(v) else fc(v)
                 bold = js_eq(G(c, 'key'), 'latest')
                 v2 = G(r, G(c, 'key'))
                 col = GY if nn(v2) else (DK if jt(G(r, 'neg_ok')) else sc(G(r, G(c, 'key'))))
@@ -1271,7 +1306,10 @@ def main():
             c7 = TC(gcell(G(v, 'vs_3y_mean'), False) if hist3 else '–',
                     {'w': vw[6], 'al': RIGHT, 'c': GY if (not hist3 or gzero(G(v, 'vs_3y_mean'), False)) else (GN if js_ge(G(v, 'vs_3y_mean'), 0) else RD)})
             vr.append(R([c1, c2, c3, c4, c5, c6, c7]))
-        o.append(T(vw, vr, {'minFill': 0, 'key': 'valuation'}))
+        vw, vr = prune(vw, vr, {'minFill': 0, 'key': 'valuation'})
+        vr = list(vr) + [R([TC('Short Interest', {'w': vw[0], 'b': True}),
+                            TC(F.siText(G(C, 'short_interest')), {'w': sum(vw[1:]), 'span': len(vw) - 1})])]
+        o.append(T(vw, vr, {'prune': False}))
         dn = dropNote('valuation')
         notes = G(N, 'notes')
         s = jtrim(dn) + (' ' if dropNote('valuation') else '') + jstr(G(notes, 'valuation')) \
@@ -1290,93 +1328,118 @@ def main():
 
         o += SEC(8, 'Peer Comparison', '%s · valuation as of %s · consensus as of %s · calendarized'
                  % (jstr(G(PR, 'sector_label')), jstr(G(PR, 'asof_val')), jstr(G(PR, 'asof_est'))))
-        _pn = G(G(PR, 'rows'), 'length')
-        _pc = 1 + _pn if is_num(_pn) else float('nan')
-        if js_eq(_pc, 6):
-            cw = [2755, 1609, 1609, 1609, 1609, 1609]
-        elif is_num(_pn):
-            _lab = 2758
-            per = math.floor((TW - _lab) / _pn) if _pn else 0
-            cw = [_lab] + [per] * _pn
-            cw[-1] += TW - sum(cw)
+        if jt(G(PR, 'no_peer_data')):
+            o.append(NT('No comparable peer data in InSync'))
         else:
-            cw = [2758, float('nan')]
-        HD = ['Metric'] + [G(r, 't') for r in need(G(PR, 'rows'), 'map', 'PR.rows.map', True)]
-        cr = [HR(HD, cw, [AL] + [AC] * _pn, 12)]
+            _pn = G(G(PR, 'rows'), 'length')
+            _pc = 1 + _pn if is_num(_pn) else float('nan')
+            if js_eq(_pc, 6):
+                cw = [2755, 1609, 1609, 1609, 1609, 1609]
+            elif is_num(_pn):
+                _lab = 2758
+                per = math.floor((TW - _lab) / _pn) if _pn else 0
+                cw = [_lab] + [per] * _pn
+                cw[-1] += TW - sum(cw)
+            else:
+                cw = [2758, float('nan')]
+            HD = ['Metric'] + [G(r, 't') for r in need(G(PR, 'rows'), 'map', 'PR.rows.map', True)]
+            cr = [HR(HD, cw, [AL] + [AC] * _pn, 12)]
 
-        def band(t):
-            cr.append(R([TC(t, {'w': cw[0], 'b': True, 'sh': BB, 'sz': 11, 'c': DK})]
-                        + [TC('', {'w': w_, 'sh': BB}) for w_ in cw[1:]], False, {'band': True}))
+            def band(t):
+                cr.append(R([TC(t, {'w': cw[0], 'b': True, 'sh': BB, 'sz': 11, 'c': DK})]
+                            + [TC('', {'w': w_, 'sh': BB}) for w_ in cw[1:]], False, {'band': True}))
 
-        def metric(label, fn, opts):
-            cells = [TC(label, {'w': cw[0], 'b': jt(opts.get('b', UNDEF))})]
-            for i, r in enumerate(G(PR, 'rows')):
-                v = fn(r)
-                cells.append(TC(v['t'], {'w': ix(cw, i + 1), 'al': CENTER, 'b': i == 0, 'c': jor(v['c'], DK)}))
-            cr.append(R(cells))
+            def metric(label, fn, opts):
+                cells = [TC(label, {'w': cw[0], 'b': jt(opts.get('b', UNDEF))})]
+                for i, r in enumerate(G(PR, 'rows')):
+                    v = fn(r)
+                    cells.append(TC(v['t'], {'w': ix(cw, i + 1), 'al': CENTER, 'b': i == 0, 'c': jor(v['c'], DK)}))
+                cr.append(R(cells))
 
-        xmul = xfmt
-        PF = {
-            'money': lambda v, u: {'t': record(cell(v, u)), 'c': DK if js_ge(v, 0) else RD},
-            'mult': lambda v, u: {'t': record(xmul(v)), 'c': DK if js_ge(v, 0) else RD},
-            'pct1': lambda v, u: {'t': record(cell(v, u)), 'c': DK if js_ge(v, 0) else RD},
-            'pct100': lambda v, u: {'t': record(cell(to_num(v) * 100, u)), 'c': DK if js_ge(v, 0) else RD},
-            'pctchg': lambda v, u: {'t': record(gcell(v, False)), 'c': GY if gzero(v, False) else (GN if js_ge(v, 0) else RD)},
-            'ratio': lambda v, u: {'t': record(num(v, 2)), 'c': DK if js_ge(v, 0) else RD},
-            'raw': lambda v, u: ({'t': record(num(v, 2)), 'c': DK if js_ge(v, 0) else RD} if is_num(v)
-                                 else {'t': record(jstr(v)), 'c': DK}),
-        }
-        PU = {'money': '$M', 'pct1': '%', 'pct100': '%'}
+            xmul = xfmt
 
-        def runBand(label, lst):
-            band(label)
-            for m in jiter(lst, 'list'):
-                mf = G(m, 'fmt') if isinstance(G(m, 'fmt'), str) else ''
-                u = rowfmt([to_num(G(r, G(m, 'key'))) * (100 if mf == 'pct100' else 1)
-                            for r in G(PR, 'rows') if is_num(G(r, G(m, 'key')))], PU.get(mf, ''))
+            def peerSym(r, m):
+                _pc = G(r, jstr(G(m, 'key')) + '_ccy')
+                if not (isinstance(_pc, str) and _pc.strip()):
+                    _pc = G(r, 'ccy')
+                return _pc if (isinstance(_pc, str) and _pc.strip()) else UNDEF
 
-                def fn(r, m=m, u=u):
-                    v = G(r, G(m, 'key'))
-                    if nn(v):
-                        why = G(r, jstr(G(m, 'key')) + '_note')
-                        return {'t': jor(why, '–'), 'c': GY}
-                    f = PF.get(G(m, 'fmt')) if isinstance(G(m, 'fmt'), str) else None
-                    if f is None:
-                        raise type_error('PF[m.fmt] is not a function')
-                    if G(m, 'fmt') == 'money' and is_num(v):
-                        u = rowfmt([to_num(v)], '$M')
-                    return f(v, u)
-                metric(G(m, 'label'), fn, {'b': jt(G(m, 'lead'))})
+            _pms = [m for lst in (G(PR, 'val_metrics'), G(PR, 'growth_metrics'), G(PR, 'op_metrics'))
+                    for m in (lst if isinstance(lst, list) else []) if G(m, 'fmt') == 'money']
+            _prs = G(PR, 'rows') if isinstance(G(PR, 'rows'), list) else []
+            PT = MU.most_common([MU.letter_m(to_num(G(r, G(m, 'key')))) for m in _pms for r in _prs
+                                 if is_num(G(r, G(m, 'key'))) and to_num(G(r, G(m, 'key'))) != 0], 'M')
+            PROW_U = {}
+            for m in _pms:
+                PROW_U[id(m)] = MU.row_unit([to_num(G(r, G(m, 'key'))) for r in _prs if is_num(G(r, G(m, 'key')))], PT)
+            PF = {
+                'money': lambda v, u: {'t': record(F.mbox(v, u[0], u[1])), 'c': DK if js_ge(v, 0) else RD},
+                'mult': lambda v, u: {'t': record(xmul(v)), 'c': DK if js_ge(v, 0) else RD},
+                'pct1': lambda v, u: {'t': record(cell(v, u)), 'c': DK if js_ge(v, 0) else RD},
+                'pct100': lambda v, u: {'t': record(cell(to_num(v) * 100, u)), 'c': DK if js_ge(v, 0) else RD},
+                'pctchg': lambda v, u: {'t': record(gcell(v, False)), 'c': GY if gzero(v, False) else (GN if js_ge(v, 0) else RD)},
+                'ratio': lambda v, u: {'t': record(num(v, 2)), 'c': DK if js_ge(v, 0) else RD},
+                'raw': lambda v, u: ({'t': record(num(v, 2)), 'c': DK if js_ge(v, 0) else RD} if is_num(v)
+                                     else {'t': record(jstr(v)), 'c': DK}),
+            }
+            PU = {'pct1': '%', 'pct100': '%'}
 
-        runBand(jstr(G(PR, 'val_label')) + '  ·  as of ' + jstr(G(PR, 'asof_val')), G(PR, 'val_metrics'))
-        runBand(jstr(G(PR, 'growth_label')) + '  ·  consensus as of ' + jstr(G(PR, 'asof_est')), G(PR, 'growth_metrics'))
-        runBand(G(PR, 'op_label'), G(PR, 'op_metrics'))
-        o.append(T(cw, cr, {'minFill': 0.5, 'key': 'peers'}))
+            def runBand(label, lst):
+                band(label)
+                for m in jiter(lst, 'list'):
+                    mf = G(m, 'fmt') if isinstance(G(m, 'fmt'), str) else ''
+                    u = rowfmt([to_num(G(r, G(m, 'key'))) * (100 if mf == 'pct100' else 1)
+                                for r in G(PR, 'rows') if is_num(G(r, G(m, 'key')))], PU.get(mf, ''))
 
-        def shortBasis(t):
-            return re.sub(_S + '*\\([^)]*\\)', '', jstr(t))
-        cmet = None
-        for m in need(jor(G(PR, 'op_metrics'), []), 'find', '(PR.op_metrics || []).find'):
-            if jt(G(m, 'comparability')):
-                cmet = m
-                break
-        compKept = False
-        if cmet is not None:
-            lab = need(G(cmet, 'label'), 'replace', 'cmet.label.replace')
-            esc = re.sub('([.*+?^${}()|\\[\\]\\\\])', lambda mm: '\\' + mm.group(1), lab)
-            compKept = not dropped('peers', new_regexp(esc, 'i'))
-        bases = [shortBasis(G(r, 'comp_basis')) for r in need(G(PR, 'rows'), 'map', 'PR.rows.map')]
-        basesDiffer = len(JSSet(bases)) > 1
-        notes = G(N, 'notes')
-        s = jstr(G(notes, 'peers_read'))
-        if compKept and jt(G(G(N, 'notes'), 'peers_comparability')):
-            s += '. ' + jstr(G(G(N, 'notes'), 'peers_comparability'))
-            if basesDiffer:
-                s += ' (' + ' · '.join(jstr(G(r, 't')) + ' ' + bases[i] for i, r in enumerate(G(PR, 'rows'))) + ')'
-        if jt(G(G(N, 'notes'), 'peers_caveat')):
-            s += '; ' + jstr(G(G(N, 'notes'), 'peers_caveat'))
-        s += dropNote('peers')
-        o.append(NT(s))
+                    def fn(r, m=m, u=u):
+                        v = G(r, G(m, 'key'))
+                        if nn(v):
+                            why = G(r, jstr(G(m, 'key')) + '_note')
+                            return {'t': jor(why, '–'), 'c': GY}
+                        f = PF.get(G(m, 'fmt')) if isinstance(G(m, 'fmt'), str) else None
+                        if f is None:
+                            raise type_error('PF[m.fmt] is not a function')
+                        if G(m, 'fmt') == 'money':
+                            return f(v, (PROW_U.get(id(m), (PT, False))[0], peerSym(r, m)))
+                        return f(v, u)
+                    _pu = PROW_U.get(id(m))
+                    metric(jstr(G(m, 'label')) + ((' (' + _pu[0] + ')') if (_pu and _pu[1]) else ''), fn,
+                           {'b': jt(G(m, 'lead'))})
+
+            if jt(G(G(PR, 'val_metrics'), 'length')):
+                runBand(jstr(G(PR, 'val_label')) + '  ·  as of ' + jstr(G(PR, 'asof_val')), G(PR, 'val_metrics'))
+            runBand(jstr(G(PR, 'growth_label')) + '  ·  consensus as of ' + jstr(G(PR, 'asof_est')), G(PR, 'growth_metrics'))
+            runBand(G(PR, 'op_label'), G(PR, 'op_metrics'))
+            o.append(T(cw, cr, {'minFill': 0.5, 'key': 'peers'}))
+            if not jt(G(G(PR, 'val_metrics'), 'length')):
+                o.append(NT('Valuation multiples not shown: InSync returned no peer valuation multiple.'))
+            for _fx in (G(PR, 'fx_note') if isinstance(G(PR, 'fx_note'), list) else []):
+                o.append(NT(jstr(_fx)))
+
+            def shortBasis(t):
+                return re.sub(_S + '*\\([^)]*\\)', '', jstr(t))
+            cmet = None
+            for m in need(jor(G(PR, 'op_metrics'), []), 'find', '(PR.op_metrics || []).find'):
+                if jt(G(m, 'comparability')):
+                    cmet = m
+                    break
+            compKept = False
+            if cmet is not None:
+                lab = need(G(cmet, 'label'), 'replace', 'cmet.label.replace')
+                esc = re.sub('([.*+?^${}()|\\[\\]\\\\])', lambda mm: '\\' + mm.group(1), lab)
+                compKept = not dropped('peers', new_regexp(esc, 'i'))
+            bases = [shortBasis(G(r, 'comp_basis')) for r in need(G(PR, 'rows'), 'map', 'PR.rows.map')]
+            basesDiffer = len(JSSet(bases)) > 1
+            notes = G(N, 'notes')
+            s = jstr(G(notes, 'peers_read'))
+            if compKept and jt(G(G(N, 'notes'), 'peers_comparability')):
+                s += '. ' + jstr(G(G(N, 'notes'), 'peers_comparability'))
+                if basesDiffer:
+                    s += ' (' + ' · '.join(jstr(G(r, 't')) + ' ' + bases[i] for i, r in enumerate(G(PR, 'rows'))) + ')'
+            if jt(G(G(N, 'notes'), 'peers_caveat')):
+                s += '; ' + jstr(G(G(N, 'notes'), 'peers_caveat'))
+            s += dropNote('peers')
+            o.append(NT(s))
 
         b = G(C, 'move_band')
         o += SEC(9, 'Earnings Day Reaction Metrics', 'last eight prints versus the market index, adjusted closes'
@@ -1390,16 +1453,17 @@ def main():
         for p in jiter(G(C, 'reaction'), 'C.reaction'):
             c1 = TC(G(p, 'q'), {'w': rw[0], 'b': True, 'al': CENTER})
             c2 = TC(G(p, 'date'), {'w': rw[1], 'al': CENTER, 'sz': 11})
-            c3 = TC(ccy() + num(G(p, 'w_pre'), 2), {'w': rw[2], 'al': RIGHT})
-            c4 = TC(ccy() + num(G(p, 'w_day'), 2), {'w': rw[3], 'al': RIGHT})
+            c3 = TC('–' if nn(G(p, 'w_pre')) else F.priceCcy() + num(G(p, 'w_pre'), 2), {'w': rw[2], 'al': RIGHT})
+            c4 = TC('–' if nn(G(p, 'w_day')) else F.priceCcy() + num(G(p, 'w_day'), 2), {'w': rw[3], 'al': RIGHT})
             c5 = TC(gcell(G(p, 'm0'), False), {'w': rw[4], 'al': RIGHT, 'b': True, 'c': GY if gzero(G(p, 'm0'), False) else (GN if js_ge(G(p, 'm0'), 0) else RD)})
             c6 = TC(gcell(G(p, 'r0'), False), {'w': rw[5], 'al': RIGHT, 'c': GY if gzero(G(p, 'r0'), False) else (GN if js_ge(G(p, 'r0'), 0) else RD)})
             c7 = TC(gcell(G(p, 'm1'), False), {'w': rw[6], 'al': RIGHT, 'c': GY if gzero(G(p, 'm1'), False) else (GN if js_ge(G(p, 'm1'), 0) else RD)})
             c8 = TC(gcell(G(p, 'm5'), False), {'w': rw[7], 'al': RIGHT, 'c': GY if gzero(G(p, 'm5'), False) else (GN if js_ge(G(p, 'm5'), 0) else RD)})
             c9 = TC(gcell(G(p, 'r5'), False), {'w': rw[8], 'al': RIGHT, 'c': GY if gzero(G(p, 'r5'), False) else (GN if js_ge(G(p, 'r5'), 0) else RD)})
-            c10 = TC('Flat' if gzero(G(p, 'm0'), False) else ('Up' if js_ge(G(p, 'm0'), 0) else 'Down'), {'w': rw[9], 'al': CENTER, 'c': GY if gzero(G(p, 'm0'), False) else (GN if js_ge(G(p, 'm0'), 0) else RD)})
+            c10 = TC('–' if nn(G(p, 'm0')) else 'Flat' if gzero(G(p, 'm0'), False) else ('Up' if js_ge(G(p, 'm0'), 0) else 'Down'), {'w': rw[9], 'al': CENTER, 'c': GY if gzero(G(p, 'm0'), False) else (GN if js_ge(G(p, 'm0'), 0) else RD)})
             rr.append(R([c1, c2, c3, c4, c5, c6, c7, c8, c9, c10]))
-        st = ('mean absolute print-day move ' + num(G(b, 'mean_abs_1d'), 1) + '%  ·  median ' + num(G(b, 'median_abs_1d'), 1)
+        st = ('no print-day move in InSync yet, so the move band is not shown' if not jt(b) else
+              'mean absolute print-day move ' + num(G(b, 'mean_abs_1d'), 1) + '%  ·  median ' + num(G(b, 'median_abs_1d'), 1)
               + '%  ·  range ' + num(G(b, 'min_abs_1d'), 1) + '% to ' + num(G(b, 'max_abs_1d'), 1) + '%  ·  '
               + jstr(G(b, 'up')) + ' up / ' + jstr(G(b, 'down')) + ' down  ·  mean vs index ' + gcell(G(b, 'mean_rel_1d'), False)
               + '  ·  mean absolute 5-day move ' + num(G(b, 'mean_abs_5d'), 1) + '%  ·  empirical base case ±'

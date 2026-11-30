@@ -52,7 +52,7 @@ from jscompat import (js_str, js_json, js_to_fixed, js_round, js_keys, js_sort_d
                       _pint, _bad_const, UNDEFINED)
 from revision_common import STRICT_CHECKS, cur_sym, hu_fixed, money_fmt
 
-VERSION = '2.5.2'
+VERSION = '2.5.10'
 
 UNDEF = UNDEFINED
 NaN = float('nan')
@@ -62,6 +62,23 @@ _WS_CHARS = ('\t\n\x0b\x0c\r \xa0 ' + ''.join(chr(c) for c in range(0x2000, 0x
              '    　﻿')
 _WS_CLASS = '\t\n\x0b\x0c\r \xa0  -     　﻿'
 
+
+
+def _conv_stamp(o):
+    """InSync's conversion stamp (meta.conversion) anywhere in a saved reply, else None. A call that
+    mixes a line named in another currency ("... (USD)") with the company's own lines can come back
+    converted to USD as a whole, stamped here, while its notes still say "conversion failed"."""
+    st = [o]
+    while st:
+        x = st.pop()
+        if isinstance(x, dict):
+            m = x.get("meta")
+            if isinstance(m, dict) and m.get("conversion"):
+                return m["conversion"]
+            st.extend(v for v in x.values() if isinstance(v, (dict, list)))
+        elif isinstance(x, list):
+            st.extend(v for v in x if isinstance(v, (dict, list)))
+    return None
 
 def jre(src, flags=''):
     out, i, n, in_cls = [], 0, len(src), False
@@ -208,10 +225,6 @@ def jdiv(a, b):
             return NaN
         neg = (a < 0) != (math.copysign(1.0, b) < 0)
         return -INF if neg else INF
-
-
-def jabs(x):
-    return abs(N(x))
 
 
 def jsign(x):
@@ -498,20 +511,22 @@ def main():
             if not _truthy(c) or not isoOk(gp(c, 'printDate')) or not QTR.search(S(jor(gp(c, 'targetFp'), ''))):
                 stop('meta.json pastCycles entry %s needs an ISO printDate and a quarter targetFp' % js_json(c))
         meta['tickerId'] = S(meta['tickerId'])
+        q = meta['q']
+        q0 = q[0] if isinstance(q, (str, list)) and len(q) else UNDEF
+        qs = q[2:] if isinstance(q, (str, list)) else UNDEF
+        _yoy = jadd(jadd(q0, 'Q'), S(jnum(qs) - 1).rjust(2, '0'))
         if not _truthy(mg('yoyQ')):
-            q = meta['q']
-            q0 = q[0] if isinstance(q, (str, list)) and len(q) else UNDEF
-            qs = q[2:] if isinstance(q, (str, list)) else UNDEF
-            meta['yoyQ'] = jadd(jadd(q0, 'Q'), S(jnum(qs) - 1).rjust(2, '0'))
-            log('Input note: meta.json has no "yoyQ"; derived %s from q %s.' % (S(meta['yoyQ']), S(meta['q'])))
+            log('Input note: meta.json has no "yoyQ"; derived %s from q %s.' % (S(_yoy), S(meta['q'])))
+        elif S(mg('yoyQ')).upper() != S(_yoy).upper():
+            log('WARNING: meta.json "yoyQ" is %s but q %s is a year after %s; using %s for every YoY column.'
+                % (S(mg('yoyQ')), S(meta['q']), S(_yoy), S(_yoy)))
+        meta['yoyQ'] = _yoy
     PERIODS = [['q', meta['q']]]
     if _truthy(mg('fy1')):
         PERIODS.append(['fy1', meta['fy1']])
     FY0 = mg('fy0') if _truthy(mg('fy0')) else (S(jnum(mg('fy1')) - 1) if jre(r'^\d{4}$').search(S(jor(mg('fy1'), ''))) else None)
     if not _truthy(mg('fy0')) and _truthy(FY0):
         meta['fy0'] = FY0
-    kQ, kFY1, kFY0 = K(meta['q']), K(mg('fy1')), K(mg('fy0'))
-    kPP, kYOY = K(meta['printPeriod']), K(meta['yoyQ'])
     PD = S(meta['printDate'])
 
     raw, docs = [], []
@@ -538,8 +553,15 @@ def main():
         except (ValueError, RecursionError):
             continue
         docs.append(j)
+        _cv = _conv_stamp(j)
+        if _cv:
+            stop('raw/%s was converted by InSync (meta.conversion %s), so its figures are not in the '
+                 'company\'s own currency. Re-send that call without the lines named in another '
+                 'currency ("... (USD)"), fetch those in a call of their own, ingest the new reply and '
+                 'delete raw/%s.' % (f, json.dumps(_cv)[:120], f))
         n0 = len(raw)
         walk(j)
+        _kept = []
         for row in raw[n0:]:
             tid = gp(row, 'TICKER_ID')
             if nil(tid) or jtrim(S(tid)) == '':
@@ -547,16 +569,17 @@ def main():
                 continue
             if S(tid) != meta['tickerId']:
                 foreign.setdefault(f, {})[S(tid)] = True
+            _kept.append(row)
+        raw[n0:] = _kept
     if len(foreign):
         stop(('raw folder holds rows from another company (meta.json tickerId %s): ' % meta['tickerId']) +
              '; '.join('%s has TICKER_ID %s' % (f, ', '.join(s)) for f, s in ((k, foreign[k]) for k in js_keys(foreign))) +
              '. Use a new, empty raw/ folder for each ticker and run (SKILL Step 4a).')
     if len(noId):
         fl = list(dict.fromkeys(noId))
-        msg = '%d estimate/actual row(s) carry no TICKER_ID (%s), so the company they belong to cannot be checked.' % (len(noId), ', '.join(fl))
-        if STRICT_CHECKS:
-            stop(msg)
-        log('WARNING: ' + msg + ' Save MCP results verbatim with ingest_raw.py.')
+        msg = ('%d estimate/actual row(s) carry no TICKER_ID (%s), so the company they belong to cannot be checked; '
+               'those rows were excluded from the workbook.' % (len(noId), ', '.join(fl)))
+        log('WARNING: ' + msg + ' Save MCP results verbatim with ingest_raw.py. Say so in the run summary.')
     if not len(raw):
         err('No LTCODE rows found in', rawDir)
         exit_(1)
@@ -685,12 +708,6 @@ def main():
     def pkind(lt, s):
         p = _parsed(lt, s)
         return p['kind'] if p else None
-
-    def ppct(s):
-        if nil(s) or s == '':
-            return None
-        n = jpf(S(s))
-        return None if isnan(n) else n / 100
 
     hist, act, name = {}, {}, {}
     actR = {}
@@ -1171,7 +1188,7 @@ def main():
                     return
                 if cs + sufNeg[i] > hi or cs + sufPos[i] < lo:
                     return
-                lt_, c_, hv_ = rows[i]
+                _, c_, hv_ = rows[i]
                 chosen.append(i)
                 for k in range(P):
                     if hv_[k] is None:
@@ -1526,7 +1543,6 @@ def main():
     SEC_TITLES = {'seg': 'Segment Revenue', 'is': 'Income Statement', 'kpi': 'Key Metrics (KPIs)', 'bs': 'Balance Sheet', 'cf': 'Cash Flow'}
     sections = []
     scaleNotes, flowNotes = list(segNotes), list(segFlow)
-    total = 0
     ADJREV = jre(r'adjusted revenue', 'i')
     for sec in ['is', 'seg', 'kpi', 'bs', 'cf']:
         if sec == 'kpi':
@@ -1551,7 +1567,6 @@ def main():
                     scaleNotes.append('%s: estimate feed unit could not be reconciled with the reported actual (shown verbatim; treat the level with caution)' % it['label'])
             if len(it['per']):
                 items.append(it)
-                total += 1
         if len(items):
             title = SEC_TITLES[sec]
             if sec == 'seg':
@@ -1648,9 +1663,6 @@ def main():
                     ordered.append(it)
                     used.add(it['lt'])
             sec['items'] = ordered
-        total = 0
-        for s in sections:
-            total += len(s['items'])
 
     intel = {}
 
@@ -1784,9 +1796,6 @@ def main():
 
     def fmtPct(v):
         return 'n/a' if nil(v) else ('0.0%' if abs(v) < 0.0005 else (('+' if v >= 0 else '−') + tf(abs(v * 100), 1) + '%'))
-
-    def fmtPct2(v):
-        return 'n/a' if nil(v) else ('0.00%' if abs(v) < 0.00005 else (('+' if v >= 0 else '−') + tf(abs(v * 100), 2) + '%'))
 
     def fmtM(v):
         if not nil(v) and isnan(v):
@@ -2170,9 +2179,8 @@ def main():
             explained = jsum(s['v'] for s in steps)
             totalD = eps['cur'] - eps['pre']
             steps.append({'label': 'Consensus mix residual', 'v': totalD - explained, 'residual': True})
-            OPS_RE, NONOPS_RE = jre(r'Revenue growth|Gross-margin|Operating costs|Gross profit'), jre(r'Non-operating|Tax rate|Share count')
+            OPS_RE = jre(r'Revenue growth|Gross-margin|Operating costs|Gross profit')
             ops = jsum(s['v'] for s in steps if OPS_RE.search(s['label']))
-            nonOps = jsum(s['v'] for s in steps if NONOPS_RE.search(s['label']))
             quality, qNote = 'Mixed', 'mixed operating and non-operating drivers'
             if abs(totalD) > 1e-6:
                 opsShare = jdiv(ops, totalD)

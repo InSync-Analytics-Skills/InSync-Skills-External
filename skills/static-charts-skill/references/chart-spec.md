@@ -69,7 +69,8 @@ in the same spec by their `name`.
 `usd`, `usd_th`, `usd_mn`, `usd_bn`, `usd_ps`, `num`, `num_mn`, `pct`,
 `pct_pt`, `bps`, `x`, `days`, `index`, `boepd`, and for other reporting currencies
 `<ccy>_mn`, `<ccy>_bn` and `<ccy>_ps` with `<ccy>` one of `eur`, `gbp`, `jpy`,
-`chf`, `hkd`, `inr`. Any other unit is refused (it used to draw as a plain number).
+`chf`, `hkd`, `inr`, `cny`, `krw`, `twd`, `aud`, `cad`, `brl`, `sgd`, `sek`, `nok`,
+`dkk`, `zar`, `mxn`, `idr`, `thb`, `myr`, `sar`, `ils`, `pln`. Any other unit is refused (it used to draw as a plain number).
 
 Units control the axis label, the tick format and the data-label format. A plain
 number is read as already in the unit: pass millions with `usd_mn`, not units with

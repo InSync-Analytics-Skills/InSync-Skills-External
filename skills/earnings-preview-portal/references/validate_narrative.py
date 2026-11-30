@@ -12,7 +12,7 @@ WHAT IT CHECKS
   1. NUMBERS. Every numeric literal in the prose must appear in computed.json at the precision it
      was written to, or as the same value on the $M / bn scale.
   2. STYLE. No em-dashes, no bullet over ~160 rendered characters, no banned adjectives, neutral
-     third person.
+     third person; short interest worded "held short", never "sold short" or "shorted".
   3. SCOPE. No reference to a retired card, and none of the retired narrative keys.
 
 WHAT IT DELIBERATELY DOES NOT DO. It does not judge meaning; fiscal labels, bare years, dates,
@@ -208,30 +208,61 @@ if CIT is not None:
         b_allowed.add(v)
         b_allowed.add(_abs(v))
 
-    def _b_row(cells):
+    _DIV_M = {"k": 1e-3, "M": 1.0, "B": 1e3, "T": 1e6}
+    _DIV_ABS = {"k": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
+
+    def _add(tgt, v):
+        tgt.add(v)
+        tgt.add(abs(v))
+
+    def _money_row(cells, unit):
         nums = [v for v in cells if _is_num(v) and math.isfinite(v)]
         nz = [abs(v) for v in nums if v != 0]
-        if nz and 1e3 <= max(nz) < 1e6:
-            for v in nums:
-                b_allowed.add(v / 1000)
-                b_allowed.add(abs(v) / 1000)
-            return True
-        return False
+        d = _DIV_M.get(unit)
+        for v in nums:
+            if unit == "B":
+                _add(b_allowed, v / 1e3)
+            elif d is not None and unit != "M":
+                _add(allowed, v / d)
+            if nz and 1e3 <= max(nz) < 1e6:
+                _add(b_allowed, v / 1e3)
 
-    for r in _vals(_get(_or(_get(C, "summary_financials"), {}), "rows")):
-        if isinstance(r, dict) and r.get("fmt") == "$M":
-            _b_row([r.get(k) for k in ("py_q", "prior_q", "target_q", "next_q", "fy_prev", "fy0", "fy1")])
-    for r in _vals(_get(_or(_get(C, "revisions"), {}), "rows")):
-        if isinstance(r, dict) and r.get("fmt") == "$M" and not r.get("is_pct"):
+    def _per_row(cells, unit, count=False):
+        d = _DIV_ABS.get(unit)
+        if d is None:
+            return
+        for v in [v for v in cells if _is_num(v) and math.isfinite(v)]:
+            _add(b_allowed if unit == "B" else m_allowed if unit == "M" else allowed, v / d)
+            if count:
+                _add(count_allowed, v / d)
+
+    def _row(cells, r, unit_key="unit"):
+        fmt = r.get("fmt") or "$M"
+        u = r.get(unit_key)
+        if fmt in ("$", "#"):
+            _per_row(cells, u, fmt == "#")
+        elif fmt != "%":
+            _money_row(cells, u if u in _DIV_M else _or(_get(_or(_get(C, "meta"), {}), "money_unit"), "M"))
+
+    _sf = _or(_get(C, "summary_financials"), {})
+    _rv = _or(_get(C, "revisions"), {})
+    for r in _vals(_get(_sf, "rows")):
+        if isinstance(r, dict):
+            _row([r.get(k) for k in ("py_q", "prior_q", "target_q", "next_q", "fy_prev", "fy0", "fy1")], r)
+    for r in _vals(_get(_rv, "rows")):
+        if isinstance(r, dict) and not r.get("is_pct"):
             d = r.get("delta_vs_post")
-            if (_b_row([r.get(k) for k in ("pre", "post", "interq", "latest")]) and r.get("delta_unit") == "abs"
-                    and _is_num(d) and math.isfinite(d)):
-                b_allowed.add(d / 1000)
-                b_allowed.add(abs(d) / 1000)
+            dl = [d] if (r.get("delta_unit") == "abs" and _is_num(d) and math.isfinite(d)) else []
+            _row([r.get(k) for k in ("pre", "post", "interq", "latest")] + dl, r)
     for b in _vals(_get(_or(_get(C, "guidance_evolution"), {}), "blocks")):
-        if isinstance(b, dict) and not b.get("is_pct") and (b.get("fmt") or "$M") == "$M":
-            _b_row([c.get(k) for c in _vals(b.get("cols")) if isinstance(c, dict)
-                    for k in ("guide_point", "guide_hi", "guide_lo", "consensus", "actual")])
+        if isinstance(b, dict) and not b.get("is_pct"):
+            _row([c.get(k) for c in _vals(b.get("cols")) if isinstance(c, dict)
+                  for k in ("guide_point", "guide_hi", "guide_lo", "consensus", "actual")], b)
+    _vu = _or(_get(_or(_get(C, "valuation"), {}), "money_units"), {})
+    for k in ("market_cap", "total_debt", "cash", "net_debt", "ev"):
+        if isinstance(_vu, dict) and _vu.get(k):
+            _money_row([_get(_or(_get(C, "valuation"), {}), k)], _vu.get(k))
+
     def _count_row(cells):
         nums = [v for v in cells if _is_num(v) and math.isfinite(v)]
         nz = [abs(v) for v in nums if v != 0]
@@ -414,6 +445,7 @@ BROKER_COUNT = re.compile(r"\b(?:\d+(?:\s*(?:-|–|to)\s*\d+)?|one|two|three|fou
 THIN_RE = re.compile(r"\bthin(?:ly)?[\s-]+(?:coverage|covered|marks?|consensus|vintages?|estimates?)\b|"
                      r"\b(?:low|limited|sparse)[\s-]+(?:broker[\s-]+|analyst[\s-]+)?coverage\b|\bone analyst\b|"
                      r"\bsingle[\s-]+(?:broker|analyst)\b", _I)
+SHORT_WORD_RE = re.compile(r"\b(?:sold|selling|sell)[\s-]+short\b|\bshorted\b|\bshorting\b", _I)
 for s_ in strings:
     path, text, is_bullet = s_["path"], s_["text"], s_["isBullet"]
     if "—" in text:
@@ -428,6 +460,10 @@ for s_ in strings:
         flag("ADJECTIVE", path, '"' + b.group(0) + '" is a banned adjective; use a variance descriptor ' +
              '("above consensus", "compressed") or state the number. (Inside a verbatim quotation it ' +
              "would be allowed - the speaker's word is evidence, not the portal's voice.)")
+    sw = SHORT_WORD_RE.search(unquoted)
+    if sw:
+        flag("SHORT-WORDING", path, '"' + sw.group(0) + '": short interest is a position; say shares are ' +
+             '"held short", never "sold short" or "shorted" (those read as trading).')
     if VOICE_RE.search(unquoted):
         flag("VOICE", path, "neutral third person only outside a " +
              "quotation; the portal carries no house view. A verbatim transcript quote in quotation " +

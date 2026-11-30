@@ -53,6 +53,9 @@ seg_profit_label band label above segment profit
 seg_margin_label sub-row label under each segment profit row
 section_labels  OPTIONAL heading overrides, keyed by section number
 estimate_word   OPTIONAL, default "Consensus", the word for the forward number
+short_interest  OPTIONAL {asof, days_to_cover, pct_float, change_pct, region, us, src}
+                written by build_computed.py from mcp/short_interest.json +   section 7 last row
+                mcp/lookup.json, values as InSync returns them; absent -> n/a
 ```
 
 **Sub-object field names are exact.** `move_band` must supply `mean_abs_1d`,
@@ -109,8 +112,9 @@ periodicity     OPTIONAL, 'quarterly' (default), 'semi_annual' or 'annual'
 reaction_basis  OPTIONAL, 'intraday' (default) or 'after_close', drives the section 9
                 price column headers and the section subtitle
 ccy             OPTIONAL currency SYMBOL for the three money formats, default '$'
-ccy_label       OPTIONAL masthead Figures field, default derived from money_scale
-money_scale     OPTIONAL, 'B' or 'M'; validated only since v7.12.5 (each row picks its unit)
+ccy_label       OPTIONAL masthead Figures field, default '<ccy><report unit> unless a table header states otherwise'
+price_ccy       OPTIONAL currency SYMBOL for the section 9 closes, default '$'; REQUIRED when ccy is not '$'
+money_scale     OPTIONAL, 'B' or 'M'; validated only since v7.12.5 (no longer moves a cell: house unit rule, house-format.md)
 prior_label     OPTIONAL, the period the section 4 comparison column names
 ```
 
@@ -122,11 +126,12 @@ large-cap USD quarterly issuer needs none of them.
 |---|---|---|
 | `ccy` | the issuer does not report in dollars | every money cell is stamped `$` |
 | `ccy_label` | as above | the masthead states the scale in dollars |
+| `price_ccy` | `ccy` is set, or the share trades in a currency other than dollars | the section 9 closes print `$`; `check_contract.py` FAILS when `ccy` is not `$` and this is unset |
 | `prior_label` | `hist` is not four quarters | the section 4 header names `hist[0]`, two years before the target on a half-year axis, while the figure beneath it is a one-year growth rate |
 | `periodicity` | the axis is not quarterly | nothing downstream knows the grid is not four quarters |
 | `reaction_basis` | the release lands after the close, which is most US issuers | the column headed `Close on print` holds the NEXT session's close, and rule 8 calls a heading that misdescribes its table worse than a missing note |
 
-**`money_scale` (superseded in v7.12.5 by one unit per row, house-format.md; kept for history).** `'B'` divides a `$M` value by 1000 and prints
+**`money_scale` (superseded in v7.12.5 by one unit per row, now by the house unit rule in house-format.md; kept for history).** `'B'` divides a `$M` value by 1000 and prints
 two decimals with a `B`; `'M'` prints it as held, one decimal, with an `M`. On a small
 issuer at `'B'` scale **many money cells print a string identical to another cell in the
 same row**: two consecutive quarters of `$30.0M` and `$34.0M` both print `$0.03B`, a
@@ -135,14 +140,30 @@ vintage column beside a non-zero delta, and a guidance band can print beside a c
 that is above its high end, which pass 7 reports. `ccy` sets the symbol and `ccy_label` relabels the masthead; neither ever
 touched the divisor. One scale for the whole document, exactly as with the symbol, because a
 packet that mixes magnitudes down a column is what pass 7's V4 exists to catch.
-`setScale()` THROWS on any value other than `'B'` or `'M'`, and `check_contract.py` both
-validates a supplied value and NOTES an absent one where the spine's largest money level
-would print below `$1.00B`.
+`setScale()` THROWS on any value other than `'B'` or `'M'`, and `check_contract.py`
+validates a supplied value.
+
+**Peer money cells (section 8) carry each peer's own currency.** A peer row in
+`raw_mcp.json` `peers.<t>` may hold `<key>_ccy` (one figure, e.g. `mcap_ccy`) or `ccy` (every
+money figure of that peer): the symbol of the currency InSync returned the figure in (`"$"`,
+`"NT$"`). The cell prints with it, so a US peer beside a CNY issuer prints `$2,400,000M`, not
+`¥2,400,000M`. Without it the cell takes the document `ccy`. **Peer-table currency rule:** the
+peer consensus comes from ONE calendarized call over every row, and InSync returns its money in
+USD, stamping the rate in `meta.conversion`; that list goes as returned into `raw_mcp.json`
+`peer_conversion` (and `peer_fetch: "per_company"` when the one-company-per-call fallback was
+used), and `build_computed.py` writes `peers.json` `conversion` / `fetch` and `fx_note`, one line
+per converted currency, which section 8 prints under the table. The skill itself converts
+nothing and computes nothing across two currencies. A peer money
+cell is a box: symbol + number + letter, in the one unit the peer table's money figures carry
+most; a metric row that would print 0 or need >9 digits keeps its own letter (house-format.md).
 
 `ccy` is a symbol, not a code: `'€'`, not `'EUR'`. It sets the symbol for `'$M'`, `'$'`
 and `'$3'` for the whole document; there is deliberately no per-row override, because a
 packet that mixes symbols is worse than one that states a single symbol in the field
-strip. **`tiles[].value` is pre-formatted text and carries its own symbol**, so a
+strip. **The one exception is the share price.** The section 9 closes print with
+`price_ccy`, the symbol of the `CURRENCY` field on the price rows exactly as InSync returns
+them, never with `ccy`. A US ADR over CNY financials prints `$209.66` beside `¥` money
+cells. Nothing is ever converted. **`tiles[].value` is pre-formatted text and carries its own symbol**, so a
 non-dollar packet must write the symbol into the twelve tile values as well.
 
 The renderer derives every column header from `hist`, `target`, `next_q`, `fy_prev`,
@@ -187,8 +208,9 @@ strings at `'%'`, so every cell in the row shared a printed string with another 
 `check_contract.py` NOTES any `'%'` row where two materially different values collide, and
 names it, which is how an operator finds the rows that want `'%2'`. Both formats are
 rates, so a year-on-year change on either is in basis points. **`'$M'` values are held in
-MILLIONS and rendered as `$B`.** `'k'` values are held in thousands and rendered with a
-separator, which is how a count of 505 is carried as `0.505`.
+MILLIONS and rendered in the report's unit under the table's `(₩T unless stated)` header** (the letter
+InSync returns most; a row that would print 0 or need >9 digits keeps its own; house-format.md). `'k'` values are held in thousands
+and rendered at 2 dp in the row's own letter, which is how a count of 505 is carried as `0.505`.
 
 ### The fields that carry a decision
 
@@ -197,7 +219,10 @@ of six. Row 1 is always consensus EPS, guided EPS, consensus revenue, consensus 
 revenue Y/Y, EBIT Y/Y. Row 2 is always the sector's two lead multiples, dividend yield,
 FCF yield, leverage, market cap. Only the two multiples change with the sector. `value`
 is pre-formatted text because the tile is the one place the packet shows a figure without
-a column to inherit a format from.
+a column to inherit a format from. A tile whose source returned nothing (and has no
+fallback `value`), or a tile with no source at all, prints `n/a` and is named in `warnings`; a plan
+with fewer than twelve tiles is padded with `n/a` tiles, with a warning. More than twelve is still
+refused.
 
 **`sign` is REQUIRED on any tile whose value prints a negative number, and optional
 everywhere else.** This is a gate in `check_contract.py`, not a convention. The renderer
@@ -299,9 +324,14 @@ file is a ratio somebody computed by hand: `rev_growth`, `eps_growth`, the lead 
 reporting it afterwards: on a near-zero or negative growth rate the cell carries
 `not meaningful` instead of a number, which is every row of a loss-making set.
 
-Four other refusals, all naming the field: a `rows` entry the raw block does not carry, a
-`comp` populated on some rows and not others (the like-for-like row is all-or-nothing), an
-empty `rows`, and a `rows` with no `lead`. A metric key that no row can fill is reported as
+Two other refusals, both naming the field: a `comp` populated on some rows and not others
+(the like-for-like row is all-or-nothing; a row InSync returned no data for is exempt), and a
+`rows` with no `lead`. An empty `rows` is not refused: section 8 shows the lead company's row
+alone, with a build note. An empty `val_metrics` drops the valuation band, with a build note
+and a line under the table. **Never blank, never refuse on peer data:** a `rows`
+entry the raw block does not carry, or carries with no figure, keeps its column with every cell
+missing and a build note; when NO peer row has any figure, `peers.json` carries
+`no_peer_data: true` and section 8 prints one line, "No comparable peer data in InSync". A metric key that no row can fill is reported as
 a build note rather than refused, because a genuinely uncoded peer metric is a real fact
 about the set and the prune already discloses it.
 
@@ -319,7 +349,8 @@ rows[]                 one per ticker, lead company first
 
 `fmt` is one of `money | mult | pct1 | pct100 | pctchg | ratio | raw`. `pct100` takes a
 decimal and prints a percentage; `pct1` takes percentage points. `mult` applies the house
-multiple rule: two decimals. `money`, `pct1` and `pct100` take one unit / precision per metric row.
+multiple rule: two decimals. `money` prints a box per cell (symbol + number + letter, one unit per peer
+table); `pct1` and `pct100` take one precision per metric row.
 
 ### Row fields
 
@@ -441,9 +472,10 @@ declaration: the scanner exempts day-then-month and month-then-day, and a four-d
 was already exempt.
 
 **Declare the form the PAGE shows, not the underlying value.** The figure set holds display
-forms of computed values, so `3277` from a `$M` cell is in it while `$3.28B`, the string the
-table actually prints, is not. A section 10 item that writes the raw value passes the gate
-and disagrees with the table beside it, which is the one thing this section is for.
+forms of computed values. A table prints money in the report's unit (`3,277` under `($M unless
+stated)`, `3.28` under `($B unless stated)`) and prose keeps its own form (`$3.28B`); both are display forms of the same value, and
+every check that compares them compares by VALUE. A figure the feed does not hold is still a
+figure to declare.
 
 ### Punctuation and precision
 

@@ -31,8 +31,16 @@ Symptoms and fixes: `traps.md`.
 
 ## 2. Metric spine
 - `search_lineitem {ticker_id, queries:"all", filter:"top_kpi"}` → `raw/insync_search_lineitem_topkpi.json` (KPI gate). Empty →
-  unfiltered → `raw/insync_search_lineitem_kpi_tiers.json`; still empty → keyword discovery proved by `get_actuals` →
-  `raw/insync_kpi_discovery.json`. Sector KPIs: kpi-spines.md row; "not found" only after a filter-removed re-query.
+  unfiltered → `raw/insync_search_lineitem_kpi_tiers.json` (its KPI-tagged rows are the universe). Sector KPIs: kpi-spines.md row;
+  "not found" only after a filter-removed re-query.
+- **No KPI tags at all**: the shared rule `scripts/kpi_rank.py` picks; never write a KPI list by hand. Keyword searches with no
+  filter (segment and driver words) → `raw/insync_search_lineitem_kw_<n>.json`. Then `python scripts/insync_layer.py kpi <workdir>
+  --period 3Q26` prints the codes still to probe (a bank, insurer, REIT, asset manager, utility or managed-care name gets its
+  sector list): one plain `get_estimates {ticker_id, ltcode:"<printed line>", fiscal_period:"3Q26", calendarize:false, limit:"100"}`
+  per printed line, saved WITH its request as `raw/insync_kpi_probe_est_<n>.json` = `{"request": {…}, "response": <payload>}`
+  (up to 5 per request; 50 calls a minute). A sector line with no consensus is proved by `get_actuals` on the same codes →
+  `raw/insync_kpi_probe_act_<n>.json`. Rerun until it prints the ranked list; build_dataset ranks the same files. Take the
+  KPIs from the top, skipping only a line without the data the review needs (printed-quarter actual and consensus).
 - Financial spine, adjusted + reported together (the basis lock picks ONE code per metric for every side): revenue `IS_P_101`
   (`IS_P_102` has no working series); gross profit `IS_P_106,IS_P_105`; EBIT `IS_P_110,IS_P_109`; EBITDA `IS_P_114,IS_P_113`;
   net income `IS_P_124,IS_P_123`; EPS `IS_P_128,IS_P_127`; shares `IS_P_126,IS_P_125`; ETR `IS_P_122,IS_P_121`; OCF `CF_P_108`;
@@ -63,7 +71,7 @@ parses them by the metric's unit and keeps the currency. Half-year filers: `1H25
   already in `insync_estimates_pre_fwd.json` and sets the full panel). Page with `offset` until `has_more` is false and save each
   page as its own file (`insync_estimates_post_p1.json`, `_p2`, ...): the build accepts a page marked `has_more` when its next
   page is saved.
-  This is the standalone InSync form; the FactSet wrapper takes the flat form `"latest_enabled": false` instead, and the
+  This is the standalone InSync form; some MCP gateways take the flat form `"latest_enabled": false` instead, and the
   standalone MCP rejects that flat form: if one form is rejected, retry with the other. A code+period with no rows after the print
   is simply not yet revised: do not widen the window. Save every row as returned; do NOT choose a row yourself.
   `scripts/forward_consensus.py` picks one row per (LTCODE, period): the deepest panel across the pre-print and post-print rows is
@@ -73,7 +81,7 @@ parses them by the metric's unit and keeps the currency. Half-year filers: `1H25
   pre-print stand-in), the guidance table's next-period consensus column is removed, and the line is named in the build
   warnings. A
   line item whose rows lack BROKERCOUNT or UPDATEDATE is removed (never a stop) and listed in the build warnings as
-  `[forward consensus dropped]`; broker counts never go on the page beyond the existing "(n)" cells.
+  `[forward consensus dropped]`; broker counts never go on the page.
 - Probe (codes with no pre-print row), saved WITH the request so the absence is provable:
   `raw/insync_probe_wide.json` = `{"request": {"tool_name": "get_estimates", "tool_arguments": {…}}, "response": <payload>}` for the same
   codes, window period start − 90d to cut-off; `raw/insync_probe_latest.json` the same with `latest:{enabled:true}`. An error response,
@@ -86,7 +94,7 @@ parses them by the metric's unit and keeps the currency. Half-year filers: `1H25
 prior period (`--prior-source`), new guide = SOURCE_PERIOD printed period; guides on a line item no metric uses (a `-Y` growth guide,
 ETR) are listed as FILL BY HAND, never dropped; worded bands ("Mid - 20%", "Low 20% range") stay text, never a number; `--fy-period 2026` fills full-year rows. Verify
 every shown range against the company document and record it in `data.json → guide_verified["<id>.<field>"] = {"source": …, "checked": true}`
-(the validator refuses an unverified guide). Where the database differs from the release, or the guide is a midpoint, code-less
+(an unverified guide still prints, named in the Source line as from InSync, not verified). Where the database differs from the release, or the guide is a midpoint, code-less
 or worded, put the release text in `overrides.json → guides` (that entry is its own verification).
 
 ## 6. Documents (not saved; see §0)
@@ -99,6 +107,9 @@ no paraphrase." Quote only text you can see; store each quote in `data.json → 
 - `get_market_data {ticker_id:"<id>,IDX0001", start_date:"<release − 7d>", end_date:"<today>", limit:"100"}` →
   `raw/insync_prices.json` (ADJUSTED_CLOSE, no volume; IDX0001 is the market index); disclosed in Source and footer.
 - `get_valuation {ticker_id, metrics:"Market_Cap,EV,P/E_Adj_Ratio,EV/EBITDA_Adj,P/B_Ratio", mode:"NTM"}` → `raw/insync_valuation.json`.
+- `get_short_interest {ticker_id, start_date:"3m"}` → `raw/insync_short_interest.json`, in the same request as prices and valuation
+  (counts toward the 50 calls a minute). FINRA, US listings only; UPPERCASE fields. Optional: no rows, an error or no call → the row
+  prints `n/a` (`n/a (US listings only)` for a non-US company); a timeout or 5xx is retried once, then left out. Never a stop.
 - Own history → `raw/insync_valuation_ltm.json` (`mode:"LTM"`, as-of − 5d to as-of), `_ltm_1y.json` / `_ltm_3y.json`
   (`start_date:"1y"`/`"3y"`, `summarize:true`, real `end_date`). Banks: `P/E_Adj_Ratio,P/B_Ratio`.
 
@@ -107,7 +118,7 @@ Nine periods for every Y/Y metric (checked) · EPS and revenue consensus with co
 (checked) · KPI tagging saved (checked) · every shown guide verified (checked) · polarity declared for graded lines (checked) ·
 reaction dates match the timing (post-market: pre = release-day close, post = next session; pre-market: pre = prior close,
 post = release-day close; a non-trading date is moved with a warning; a post date InSync has no close for yet leaves the reaction
-pending, and no price at all drops it, so neither stops the build) · prior-period adjusted EPS in InSync ties to this release's
+pending, and no price at all drops it, so neither stops the build; unset reaction dates default to the after-close convention, disclosed in Source) · prior-period adjusted EPS in InSync ties to this release's
 prior-period column · every FILL BY HAND item resolved or stated as a gap in Source.
 
 ## 9. Parameter values that cost time when wrong

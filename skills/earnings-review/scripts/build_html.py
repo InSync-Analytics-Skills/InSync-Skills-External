@@ -78,6 +78,7 @@ def table(head, rows, widths, aligns=None, sub_heads=None, keep=False):
     ths = "".join(th(j, h) for j, h in enumerate(head)); body = ""; z = 0
     for r in rows:
         if isinstance(r, tuple) and r[0] == "band": body += f'<tr class="band"><td colspan="{len(head)}">{esc(r[1])}</td></tr>'; z = 0; continue
+        if isinstance(r, tuple) and r[0] == "span": body += f'<tr class="span"><td class="l">{r[1]}</td><td class="l" colspan="{len(head) - 1}">{r[2]}</td></tr>'; continue
         if isinstance(r, tuple) and r[0] == "sub": body += '<tr class="subrow">' + "".join(f'<td class="{aligns[j]}">{cell}</td>' for j, cell in enumerate(r[1])) + "</tr>"; continue
         cls = ' class="z"' if z % 2 == 1 else ""; z += 1
         body += f"<tr{cls}>" + "".join(f'<td class="{aligns[j]}">{cell}</td>' for j, cell in enumerate(r)) + "</tr>"
@@ -94,13 +95,54 @@ def btag(mid_):
 def vsg_cell(mid_):
     v_ = M[mid_].get("vs_guide_text") or (T[f"{mid_}.vs_guide"] if CM[mid_]["vs_guide_mid"] is not None else DASH)
     return sgn(v_) if v_ != DASH else DASH
-def cons_cell(mid_):
+def cons_cell(mid_, txt=None):
     m = M[mid_]; cs = m.get("consensus")
     if not cs: return DASH
-    s = T[f"{mid_}.consensus"]
-    if cs.get("count") is not None: s += f" ({cs['count']})"
+    s = txt if txt is not None else T[f"{mid_}.consensus"]
     if cs.get("thin"): s += "†"
     return esc(s)
+
+from decimal import Decimal, ROUND_HALF_UP
+from erlib import ccy_symbol, guide_qualifier, QUAL_WORD
+SYM = ccy_symbol(d["company"].get("reporting_currency", "USD"))
+U = c.get("money_unit") or "M"
+UFULL = {"": 1.0, "K": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
+MONEY_K = ("bn", "bt", "bm", "mbn")
+def _sl(l): return "k" if l == "K" else l
+def _num(x, div, dp):
+    s = f"{Decimal(repr(float(abs(x)) / div)).quantize(Decimal(1).scaleb(-dp), rounding=ROUND_HALF_UP):,.{dp}f}"
+    return ("−" + s) if (x < 0 and any(ch in "123456789" for ch in s)) else s
+def mtx(x, u):
+    """A money figure held in $M, printed as a plain number in unit u (k and M whole, B and T 2 dp)."""
+    if x is None: return DASH
+    return _num(x, UFULL[u] / 1e6, 0 if u in ("K", "M") else 2)
+def mrng(r, u, approx=False):
+    if not r: return DASH
+    if r[0] == r[1]: return ("~" if approx else "") + mtx(r[0], u)
+    return f"{mtx(r[0], u)}⁠–​{mtx(r[1], u)}"
+def is_money(mid_):
+    k = (CM.get(mid_) or {}).get("row_fmt")
+    return M[mid_].get("kind", "level") == "level" and (k in MONEY_K or (k == "m" and M[mid_].get("unit") == "m"))
+def fwd_money(f_): return (f_ or {}).get("fmt", "usd2") in ("bn", "m", "mbn", "bt", "bm")
+def mu(mid_): return (CM.get(mid_) or {}).get("table_unit", U)
+def is_unit(mid_): return (CM.get(mid_) or {}).get("unit_kind") in ("ps", "n")
+def ptx(mid_, x):
+    """A per-share or count figure, plain at 2 dp in its row's own letter."""
+    if x is None: return DASH
+    cm = CM.get(mid_) or {}
+    return _num(x, UFULL[cm.get("table_unit", "")] / (cm.get("unit_scale") or 1.0), 2)
+def prng(mid_, r, approx=False):
+    if not r: return DASH
+    if r[0] == r[1]: return ("~" if approx else "") + ptx(mid_, r[0])
+    return f"{ptx(mid_, r[0])}⁠–​{ptx(mid_, r[1])}"
+def utag(mid_):
+    """The row-name unit tag: a money row off the report unit, or a per-share / count row."""
+    cm = CM.get(mid_) or {}; k = cm.get("unit_kind"); L = cm.get("table_unit", "")
+    if k == "m": t = "" if L == U else f"({SYM}{_sl(L)})"
+    elif k in ("ps", "n"): t = " ".join(p for p in ((SYM.strip() if k == "ps" else ""), _sl(L)) if p); t = f"({t})" if t else ""
+    else: t = ""
+    return f" <span class='tag'>{esc(t)}</span>" if t else ""
+def ulabel(ids): return f"({SYM}{_sl(U)} unless stated)" if any(is_money(x) and mu(x) == U for x in ids) else ""
 
 parts = []
 CO = d["company"]; PD = d["period"]; REL = d["release"]; CALL = d["call"]
@@ -137,7 +179,17 @@ _rr = [esc(f"{T['f.release_display']}") if "f.release_display" in T else esc(rel
 _rw = [14, 11, 10, 10, 13, 10, 9, 11, 12]
 if RST == "missing":
     _rh, _rr, _rw = [x for i, x in enumerate(_rh) if i not in (2, 3, 4)], [x for i, x in enumerate(_rr) if i not in (2, 3, 4)], [16, 14, 16, 14, 14, 13, 13]
-parts.append(table(_rh, [_rr], _rw, aligns=["l"] + ["r"] * (len(_rh) - 1), keep=True))
+_VL = d.get("valuation") or {}; _vok = (c.get("valuation_check") or {}).get("ok") is not False
+_rs = [""] * len(_rh)
+for _lab, _key in (("Market cap", "market_cap_m"), ("EV", "ev_m")):
+    _x = _VL.get(_key) if _vok else None
+    if _lab in _rh and isinstance(_x, (int, float)):
+        _j = _rh.index(_lab); _ax = abs(_x) * 1e6
+        _out = _x != 0 and (_ax / UFULL[U] >= 1e9 or mtx(abs(_x), U).strip("0.,") == "")
+        _u = ("T" if _ax >= 1e12 else "B" if _ax >= 1e9 else "M" if _ax >= 1e6 else "K") if _out else U
+        _rr[_j] = mtx(_x, _u); _rs[_j] = f"({SYM}{_sl(_u)})"
+_si = T.get("si.text", "n/a") + (f"; {T['si.chg']} vs prior report" if T.get("si.chg", DASH) != DASH else "")
+parts.append(table(_rh, [_rr, ("span", mn("Short Interest"), esc(_si))], _rw, aligns=["l"] + ["r"] * (len(_rh) - 1), sub_heads=_rs if any(_rs) else None, keep=True))
 VH = c.get("valuation_history") or {}
 VLAB = {"pe": ("P/E (adj.)", "val.pe_ntm"), "ev_ebitda": ("EV/EBITDA (adj.)", "val.ev_ebitda_ntm"), "pb": ("P/B", "val.pb"), "pe_gaap": ("P/E (reported)*", None),
         "ev_ebitda_gaap": ("EV/EBITDA (reported)*", None), "ev_sales": ("EV/Sales", None)}
@@ -160,18 +212,23 @@ parts.append('<div class="ex"><h3>INITIAL THOUGHTS ON RESULTS</h3>' + ul([bold_l
 SC = cfg["scorecard"]
 parts.append(sec("KPI Scorecard: Print vs Consensus"))
 rows = []
+_scw = [20, 9, 11, 9, 10, 8, 33]
 for band in SC["bands"]:
     rows.append(("band", band["label"]))
     for mid_ in band["rows"]:
-        m = M[mid_]; cm = CM[mid_]
-        actual = neg(T[f"{mid_}.actual"]) if cm["actual"] is not None or m.get("actual_text") else DASH
+        m = M[mid_]; cm = CM[mid_]; mo = is_money(mid_); pu = is_unit(mid_)
+        _act = (mtx(cm["actual"], mu(mid_)) if mo else ptx(mid_, cm["actual"])) if ((mo or pu) and not m.get("actual_text")) else T[f"{mid_}.actual"]
+        actual = neg(_act) if cm["actual"] is not None or m.get("actual_text") else DASH
         surprise = sgn(T[f"{mid_}.surprise"]) if cm["surprise"] is not None else DASH
-        guide = esc(T[f"{mid_}.guide_prior"])
+        guide = esc((mrng(m.get("guide_prior"), mu(mid_), approx=True) if mo else prng(mid_, m.get("guide_prior"), approx=True))
+                    if ((mo or pu) and not m.get("guide_prior_text")) else T[f"{mid_}.guide_prior"])
         comment = sub(pr.get("scorecard_comments", {}).get(mid_, ""))
-        lab_ = mn(m["label"]) + btag(mid_) + (" <span class='tag'>(Primary KPI)</span>" if mid_ == cfg.get("primary_kpi") else "")
-        rows.append([lab_, actual, cons_cell(mid_), surprise, guide, vsg_cell(mid_), comment])
+        lab_ = mn(m["label"]) + btag(mid_) + utag(mid_) + (" <span class='tag'>(Primary KPI)</span>" if (mid_ == cfg.get("primary_kpi") and (d.get("kpi_universe") or {}).get("kpis")) else "")
+        _cs = ((mtx(m["consensus"].get("mean"), mu(mid_)) if mo else ptx(mid_, m["consensus"].get("mean")))
+               if ((mo or pu) and m.get("consensus")) else None)
+        rows.append([lab_, actual, cons_cell(mid_, _cs), surprise, guide, vsg_cell(mid_), comment])
 parts.append(table(["Metric", PD["label"], PD["label"], "Beat / (Miss)", "Guide", "vs Guide", "Comment"], rows,
-                   [20, 9, 11, 9, 10, 8, 33], aligns=["l", "r", "r", "r", "r", "r", "l"], sub_heads=["", "(Actual)", "(Consensus)", "", SC.get("guide_date_label", ""), "(midpoint)", ""]))
+                   _scw, aligns=["l", "r", "r", "r", "r", "r", "l"], sub_heads=[ulabel([x for b_ in SC["bands"] for x in b_["rows"]]), "(Actual)", "(Consensus)", "", SC.get("guide_date_label", ""), "(midpoint)", ""]))
 _ls = c.get("large_surprise") or []
 _ln = " ".join(f"{esc(x['label'])}: surprise beyond {'15%' if M[x['id']].get('kind', 'level') == 'level' else '200 bps'}; actual and consensus are both on {esc(str(x['code']))}." for x in _ls if x.get("code") == x.get("cons_code"))
 if pr.get("scorecard_note") or _ln: parts.append(note((sub(pr["scorecard_note"]) + " " if pr.get("scorecard_note") else "") + _ln, "k"))
@@ -182,26 +239,38 @@ parts.append(table(["Change", "Reported facts", "Management commentary (verbatim
 
 parts.append(sec("Segment and KPI Review: Quarterly KPI Evolution"))
 rows4 = []
+def tvals(mid_): return (CM[mid_].get("table_values") or list(M[mid_].get("values") or [None] * n))
 for band in cfg["evolution"]["bands"]:
     rows4.append(("band", band["label"]))
     for r in band["rows"]:
         mid_ = r["id"]; m = M[mid_]; cm = CM[mid_]
-        rows4.append([mn(m["label"])] + [neg(T[f"{mid_}.v.{p}"]) for p in P])
+        if is_money(mid_): rows4.append([mn(m["label"]) + utag(mid_)] + [neg(mtx(x, mu(mid_))) for x in tvals(mid_)])
+        elif is_unit(mid_): rows4.append([mn(m["label"]) + utag(mid_)] + [neg(ptx(mid_, x)) for x in tvals(mid_)])
+        else: rows4.append([mn(m["label"])] + [neg(T[f"{mid_}.v.{p}"]) for p in P])
         if r.get("yoy"):
             _nat = r["yoy"] == "native" and cm.get("yoy_native_used", False)
             lab = r.get("yoy_label") or ("Y/Y Growth (InSync native)" if _nat else ("Y/Y Change" if m.get("kind") == "rate" else "Y/Y Growth"))
             rows4.append(("sub", [f"<span class='ind'>{esc(lab)}</span>"] + [sgn(T[f"{mid_}.yoy.{p}"]) if T[f"{mid_}.yoy.{p}"] != DASH else DASH for p in P]))
-parts.append(table(["Metric"] + P, rows4, [34] + [66 / n] * n, aligns=["l"] + ["r"] * n, sub_heads=[""] + ["(Actual)"] * n))
+parts.append(table(["Metric"] + P, rows4, [34] + [66 / n] * n, aligns=["l"] + ["r"] * n, sub_heads=[ulabel([r["id"] for b_ in cfg["evolution"]["bands"] for r in b_["rows"]])] + ["(Actual)"] * n))
 
 GC = cfg["guidance"]; F = d.get("forward", {})
 parts.append(sec("Guidance Evolution: Guide vs Actual vs Consensus, and the New Guide"))
 def tag(t): return f" <span class='tag'>{esc(t)}</span>"
+def fy_money(FY): return FY.get("fmt", "int") in ("bn", "m", "mbn", "bm", "bt")
+def _lv(mid_, x): return mtx(x, mu(mid_)) if is_money(mid_) else ptx(mid_, x)
+def _rg(mid_, r): return mrng(r, mu(mid_), approx=True) if is_money(mid_) else prng(mid_, r, approx=True)
 def grow(mid_):
     m = M[mid_]; cm = CM[mid_]
     cn = m.get("consensus_next")
-    return [mn(m["label"]), esc(T[f"{mid_}.guide_prior"]), cons_cell(mid_), f"<b>{neg(T[f'{mid_}.actual'])}</b>",
+    mo = is_money(mid_) or is_unit(mid_)
+    gp_ = _rg(mid_, m.get("guide_prior")) if (mo and not m.get("guide_prior_text")) else T[f"{mid_}.guide_prior"]
+    gn_ = _rg(mid_, m.get("guide_new")) if (mo and not m.get("guide_new_text")) else T[f"{mid_}.guide_new"]
+    ac_ = _lv(mid_, cm["actual"]) if (mo and not m.get("actual_text")) else T[f"{mid_}.actual"]
+    cs_ = _lv(mid_, m["consensus"].get("mean")) if (mo and m.get("consensus")) else None
+    cnx = _lv(mid_, cn.get("mean")) if (mo and cn) else T[f"{mid_}.consensus_next"]
+    return [mn(m["label"]) + utag(mid_), esc(gp_), cons_cell(mid_, cs_), f"<b>{neg(ac_)}</b>",
             vsg_cell(mid_), sgn(T[f"{mid_}.surprise"]) if cm["surprise"] is not None else DASH,
-            esc(T[f"{mid_}.guide_new"]), (esc(T[f"{mid_}.consensus_next"]) + tag(cn.get("source", GC.get("post_tag", "post-print")).replace("InSync ", ""))) if cn else DASH]
+            esc(gn_), (esc(cnx) + tag(cn.get("source", GC.get("post_tag", "post-print")).replace("InSync ", ""))) if cn else DASH]
 rows6 = [("band", GC["band_label"])] + [grow(x) for x in GC["rows"]]
 for x in d.get("guidance_extra_rows", []):
     rows6.append([mn(x["label"]), esc(x["prior"]), esc(x["consensus"]), f"<b>{neg(x['actual'])}</b>", sgn(x["vs_guide"]), sgn(x["vs_cons"]), esc(x["new"]), esc(x["consensus_next"])])
@@ -209,22 +278,36 @@ e = GC.get("eps_row"); GV = cfg.get("guide_vs_frozen"); GVL = GV if isinstance(G
 fe_key = next((g["forward"] for g in GVL if g.get("metric") == e and str(g.get("forward", "")).endswith("_next_q") and g["forward"] in F), None) or \
          next((k for k, f_ in F.items() if f_.get("metric") == e and k.endswith("_next_q")), None) or ("eps_next_q" if "eps_next_q" in F else None)
 if e:
-    frozen_cell = (esc(f"{T[f'fwd.{fe_key}.pre']} ({T[f'fwd.{fe_key}.pre_n']})") + tag(GC.get("frozen_tag", "pre-print"))) if fe_key and f"fwd.{fe_key}.pre" in T else DASH
+    frozen_cell = (esc(f"{T[f'fwd.{fe_key}.pre']}") + tag(GC.get("frozen_tag", "pre-print"))) if fe_key and f"fwd.{fe_key}.pre" in T else DASH
     _xc = (F.get(fe_key) or {}).get("pre_code") if fe_key else None
     if frozen_cell != DASH and _xc and _xc != d["metrics"][e].get("resolved_code"): frozen_cell += tag(f"on {_xc}")
-    rows6.append([mn(M[e]["label"].replace("(GAAP, diluted)", "(diluted, $)")), esc(T[f"{e}.guide_prior"]), cons_cell(e), f"<b>{esc(GC.get('eps_actual_text') or T[f'{e}.actual'])}</b>",
-                  vsg_cell(e), sgn(T[f"{e}.surprise"]), esc(T[f"{e}.guide_new"]), frozen_cell])
+    _eu = is_unit(e); _em = M[e]
+    if _eu and fe_key and isinstance((F.get(fe_key) or {}).get("pre"), (int, float)) and f"fwd.{fe_key}.pre" in T:
+        frozen_cell = esc(f"{ptx(e, F[fe_key]['pre'])}") + tag(GC.get("frozen_tag", "pre-print")) + frozen_cell.split(tag(GC.get("frozen_tag", "pre-print")), 1)[1]
+    rows6.append([mn(_em["label"].replace("(GAAP, diluted)", "(diluted)" if _eu else "(diluted, $)")) + (utag(e) if _eu else ""),
+                  esc(prng(e, _em.get("guide_prior"), approx=True) if (_eu and not _em.get("guide_prior_text")) else T[f"{e}.guide_prior"]),
+                  cons_cell(e, ptx(e, _em["consensus"].get("mean")) if (_eu and _em.get("consensus")) else None),
+                  f"<b>{esc(GC.get('eps_actual_text') or (ptx(e, CM[e]['actual']) if (_eu and not _em.get('actual_text')) else T[f'{e}.actual']))}</b>",
+                  vsg_cell(e), sgn(T[f"{e}.surprise"]), esc(prng(e, _em.get("guide_new"), approx=True) if (_eu and not _em.get("guide_new_text")) else T[f"{e}.guide_new"]), frozen_cell])
 rv = GC.get("revenue_row")
 if rv:
-    rid = rv["id"]; fr = F.get("rev_next_q")
-    rows6.append([mn(M[rid]["label"]), esc(T[f"{rid}.guide_prior"]), cons_cell(rid), f"<b>{esc(T[f'{rid}.actual'])}</b>", vsg_cell(rid), sgn(T[f"{rid}.surprise"]),
-                  esc(f"~{T['i.' + rv['implied']]} {rv.get('implied_label', 'implied*')}") if rv.get("implied") else (esc(T[f"{rid}.guide_new"]) if M[rid].get("guide_new") else DASH),
-                  (esc(f"{T['fwd.rev_next_q.pre']} ({T['fwd.rev_next_q.pre_n']})") + tag(GC.get("frozen_tag", "pre-print"))) if fr else DASH])
+    rid = rv["id"]; fr = F.get("rev_next_q"); rm_ = M[rid]; mo = is_money(rid); RU = mu(rid)
+    _im = next((x for x in cfg.get("implied", []) if x.get("id") == rv.get("implied")), {}) if rv.get("implied") else {}
+    _imv = (c.get("implied") or {}).get(rv.get("implied")) if rv.get("implied") else None
+    _imt = mtx(_imv, RU) if (mo and _imv is not None and _im.get("fmt", "bn") in MONEY_K) else (T["i." + rv["implied"]] if rv.get("implied") else None)
+    _gp = mrng(rm_.get("guide_prior"), RU, approx=True) if (mo and not rm_.get("guide_prior_text")) else T[f"{rid}.guide_prior"]
+    _gn = mrng(rm_.get("guide_new"), RU, approx=True) if (mo and not rm_.get("guide_new_text")) else T[f"{rid}.guide_new"]
+    _ac = mtx(CM[rid]["actual"], RU) if (mo and not rm_.get("actual_text")) else T[f"{rid}.actual"]
+    _cs = mtx(rm_["consensus"].get("mean"), RU) if (mo and rm_.get("consensus")) else None
+    _fp = mtx(fr.get("pre"), RU) if (mo and fr and fwd_money(fr)) else T.get("fwd.rev_next_q.pre")
+    rows6.append([mn(rm_["label"]) + utag(rid), esc(_gp), cons_cell(rid, _cs), f"<b>{esc(_ac)}</b>", vsg_cell(rid), sgn(T[f"{rid}.surprise"]),
+                  esc(f"~{_imt} {rv.get('implied_label', 'implied*')}") if rv.get("implied") else (esc(_gn) if rm_.get("guide_new") else DASH),
+                  (esc(f"{_fp}") + tag(GC.get("frozen_tag", "pre-print"))) if fr else DASH])
 FYL = c.get("fy_rows") or d.get("fy_guide"); FYL = [FYL] if isinstance(FYL, dict) else (FYL or [])
-def fy_cons_cell(FY, px):
+def fy_cons_cell(FY, px, txt=None):
     if FY.get("consensus_text"): return sub(FY["consensus_text"])
     if px + "consensus" not in T: return DASH
-    s = esc(T[px + "consensus"]) + tag(T.get(px + "consensus_src", ""))
+    s = esc(txt if txt is not None else T[px + "consensus"]) + tag(T.get(px + "consensus_src", ""))
     if px + "consensus_growth" in T: s += "<br>" + sgn(T[px + "consensus_growth"]) + tag("Y/Y implied")
     return s
 if FYL:
@@ -232,10 +315,21 @@ if FYL:
 for fi, FY in enumerate(FYL):
     px = "fy." if fi == 0 else f"fy{fi+1}."
     def _tg(val, t_): return tag(t_) if (t_ and val != DASH) else ""
-    rows6.append([mn(FY["label"]), esc(T[px + "prior"]) + _tg(T[px + "prior"], FY.get("prior_tag", "")), fy_cons_cell(FY, px), f"<b>{sub(T[px + 'ytd'])}</b>", sgn(subtxt(FY.get("vs_guide_text", DASH))), DASH,
-                  esc(T[px + "new"]) + _tg(T[px + "new"], FY.get("new_tag", "")), esc(T[px + "consensus_next"]) + _tg(T[px + "consensus_next"], FY.get("consensus_next_tag", ""))])
+    _pr, _nw, _cn, _cs = T[px + "prior"], T[px + "new"], T[px + "consensus_next"], None
+    if fy_money(FY):
+        og = ((c.get("fy_guide") or [])[fi:fi + 1] or [{}])[0]
+        def _qw(q_, s_): return (QUAL_WORD[q_] + s_) if (q_ and s_ and s_ != DASH) else s_
+        if not FY.get("prior_text"): _pr = _qw(guide_qualifier(FY.get("prior_raw")), mrng(FY.get("prior"), U))
+        if not FY.get("new_text"): _nw = _qw(guide_qualifier(FY.get("new_raw")), mrng(FY.get("new"), U))
+        if FY.get("consensus_next") is not None: _cn = mtx(FY["consensus_next"], U)
+        if og.get("consensus_frozen") is not None:
+            _cs = mtx(og["consensus_frozen"], U)
+    rows6.append([mn(FY["label"]), esc(_pr) + _tg(_pr, FY.get("prior_tag", "")), fy_cons_cell(FY, px, _cs), f"<b>{sub(T[px + 'ytd'])}</b>", sgn(subtxt(FY.get("vs_guide_text", DASH))), DASH,
+                  esc(_nw) + _tg(_nw, FY.get("new_tag", "")), esc(_cn) + _tg(_cn, FY.get("consensus_next_tag", ""))])
 _gh = ["Guided item", GC["col_prior"], f"Consensus {PD['label']}", f"Actual {PD['label']}", "Actual vs Guide", "Actual vs Consensus", GC["col_new"], f"Consensus {PD['next_label']}"]
-_gw, _gs = [17, 11, 11, 13, 9, 9, 15, 15], ["", GC["col_prior_sub"], "(pre-print / †)", "(reported)", "(vs midpoint)", "", GC["col_new_sub"], "(pre-print or post-print)"]
+_gu_ids = list(GC["rows"]) + ([rv["id"]] if rv else [])
+_gl = ulabel(_gu_ids) or (f"({SYM}{_sl(U)} unless stated)" if any(fy_money(FY) for FY in FYL) else "")
+_gw, _gs = [17, 11, 11, 13, 9, 9, 15, 15], [_gl, GC["col_prior_sub"], "(pre-print / †)", "(reported)", "(vs midpoint)", "", GC["col_new_sub"], "(pre-print or post-print)"]
 if d.get("post_print_thin"):
     _gh, _gw, _gs = _gh[:7], [23, 11, 11, 14, 10, 10, 21], _gs[:7]
     rows6 = [(("sub", r[1][:7]) if r[0] == "sub" else r) if isinstance(r, tuple) else r[:7] for r in rows6]
@@ -245,7 +339,6 @@ rev_bits = []
 for key in ["eps_next_q", "rev_next_q", "eps_fy0", "eps_fy1"] + [k for k in F if k not in ("eps_next_q", "rev_next_q", "eps_fy0", "eps_fy1")]:
     if key in F:
         s = f"{esc(T[f'fwd.{key}.label'])} {esc(T[f'fwd.{key}.pre'])} → {esc(T[f'fwd.{key}.post'])}, {sgn(T[f'fwd.{key}.chg'])}"
-        if F[key].get("post_down") is not None: s += f" ({T[f'fwd.{key}.post_down']} of {T[f'fwd.{key}.post_n']} cut)"
         if F[key].get("post_status") == "not_revised": s += " (not yet revised after the print)"
         _rc = (d["metrics"].get(F[key].get("metric")) or {}).get("resolved_code")
         if F[key].get("pre_code") and _rc and F[key]["pre_code"] != _rc: s += f" (on {esc(F[key]['pre_code'])}, not the graded {esc(_rc)})"
@@ -264,7 +357,8 @@ parts.append('<ol class="r">' + "".join(f"<li>{bold_lead(x['lead'], x['text'])}<
 OVL = d.get("overrides_log", []); ovs = ""
 KU = d.get("kpi_universe") or {}
 if KU.get("provenance") == "mcp_kpi_tier": ovs += f" KPI series resolved from InSync's full KPI tiers; {esc(CO['ticker'])} carries no top_kpi tagging."
-if KU.get("provenance") == "mcp_discovery": ovs += f" KPI series resolved by InSync line-item discovery; {esc(CO['ticker'])} carries no KPI-tier tagging in InSync."
+if not KU.get("kpis"): ovs += f" InSync carries no KPI universe for {esc(CO['ticker'])}, so no line is tagged Primary KPI."
+if KU.get("provenance") == "kpi_rank": ovs += f" KPI series ranked from InSync line items by the shared KPI rule ({'sector list' if KU.get('basis') == 'sector-list' else 'segment and operating lines with consensus'}); {esc(CO['ticker'])} carries no KPI-tier tagging in InSync."
 def _lab(mid_): return re.sub(r"\s*\((\$M|\$B|diluted|x|%)\)", "", M[mid_]["label"])
 def _grp(kind):
     g = {}
@@ -277,10 +371,18 @@ _bc = [k for k, m in M.items() if m.get("basis_conflict")]
 if _bc: ovs += " Not graded because InSync's pre-print consensus is on a different line item from the reported actual: " + "; ".join(esc(_lab(k)) for k in _bc) + "."
 _rc = CO.get("reporting_currency", "USD"); _pc = (d.get("reaction") or {}).get("price_currency") or _rc
 if _rc != "USD" or _pc != _rc: ovs += f" Figures in {esc(_rc)}" + (f"; share prices in {esc(_pc)}." if _pc != _rc else ".")
+_GV = d.get("guide_verified") or {}; _OVG = {(x["metric"], x["key"]) for x in OVL if x.get("kind") == "guide"}
+_gshown = set(cfg.get("guidance", {}).get("rows", [])) | {r for b in cfg.get("scorecard", {}).get("bands", []) for r in b.get("rows", [])} | ({cfg["guidance"]["eps_row"]} if cfg.get("guidance", {}).get("eps_row") else set())
+_gnv = sorted({_lab(k) for k in _gshown if k in M for f_ in ("guide_prior", "guide_new", "guide_fy_prior", "guide_fy_new")
+               if (M[k].get(f_) or M[k].get(f_ + "_text")) and f"{k}.{f_}" not in _GV and (k, f_) not in _OVG})
+if _gnv: ovs += " Guidance from InSync, not verified against the company document: " + ", ".join(esc(x) for x in _gnv) + "."
 if (c.get("valuation_check") or {}).get("ok") is False: ovs += " InSync's valuation for this issuer failed a price and EPS consistency check; market cap, EV and multiples are not shown."
 if T.get("reaction.status") == "pending": ovs += " Share-price reaction pending: the post-earnings close is not in InSync yet; rerun once it is to fill it in."
 if T.get("reaction.status") == "missing": ovs += " Share-price reaction not shown: price data not available in InSync."
+if T.get("reaction.timing_assumed") and T.get("reaction.status") != "missing": ovs += " Release timing not confirmed: the reaction assumes an after-close release (pre = release-day close, post = next session)."
 if (d.get("reaction") or {}).get("price_source"): ovs += " Share prices are InSync adjusted closes (dividend and split adjusted); no volume."
+_SI = d.get("short_interest") or {}
+ovs += " Short interest from InSync get_short_interest (FINRA settlement data, US listings only; shares held short)" + ("; % of float not shown for a non-US company (InSync computes it on ordinary shares)" if (_SI.get("status") == "ok" and _SI.get("us") is False) else "") + "."
 if (d.get("provenance") or {}).get("confirm_stale"): ovs += f" Reviewed although a later period has reported: {esc(d['provenance']['confirm_stale'])}."
 if NGD: ovs += " Not graded although InSync carries a consensus: " + "; ".join(f"{esc(_lab(k))} ({esc(v)})" for k, v in NGD.items() if k in M) + "."
 if gv: ovs += " Document figures in place of InSync: " + "; ".join(f"{esc(k)} {esc(', '.join(sorted(v, key=lambda p_: (p_[-2:], p_))))}" for k, v in gv.items()) + "."
@@ -334,7 +436,7 @@ table.data th.l,table.data td.l{text-align:left} table.data th.r,table.data td.r
 table.data td .mname{color:__DARK__;font-weight:600}
 table.data tr.subrow td{font-size:7.8pt;color:__LABEL__;padding-top:1.6px;padding-bottom:1.6px} .ind{padding-left:9px}
 tr.band td{background:__BAND__;font-weight:bold;font-size:7.4pt;color:__DARK__}
-table.data tr.z td{background:__ZEBRA__}
+table.data tr.z td{background:__ZEBRA__} table.data tr.span td{border-top:.25pt solid __RRULE__}
 .up{color:__GREEN__;font-weight:bold} .dn{color:__RED__;font-weight:bold} .tag{font-size:6.3pt;color:__GREY__;font-weight:normal}
 .src{margin-top:6px;border-top:.5pt solid __GRID__;padding-top:4px;font-size:6.2pt;color:__GREY__;line-height:1.3}
 """

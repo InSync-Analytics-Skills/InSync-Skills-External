@@ -10,30 +10,32 @@ Python's `zipfile` or any text extraction):
   may be closed:**
   | class | closed by |
   |---|---|
-  | `[completeness]` `[currency]` `[guidance-freshness]` | RE-FETCH only. Never ignored. |
+  | `[completeness]` `[guidance-freshness]` | RE-FETCH only. Never ignored. |
   | `[valuation]` | **re-fetch OR disclose — read the warning's own remedy** |
+  | `[price-currency]` | disclosure only: the price is never converted (house rule); set `meta.currency_price` only where the warning asks for it |
   | `[check]` `[coverage]` | re-fetch, OR explicit disclosure in the read-out where the data is genuinely thin |
   | `[reaction]` (unknown call timing) | disclosure: say which convention the table uses and that it could not be established |
   | `[guidance]` SAME CONCEPT, DIFFERENT LTCODE | confirm the two codes measure the same thing and bind in Step 0, or say they do not |
   | `[subrow]` `[absent]` `[polarity]` `[growth]` `[beat]` `[evolution]` `[revisions]` | disclosure |
-  | `[ingest]` `[scope]` `[units]` `[currency]` | **STOP — these say the INPUT is wrong, not the document** |
+  | `[scope]` "call(s) in meta.prints fall AFTER" the target quarter ended; `[currency]` "more than one currency basis remains" | **STOP — these say the INPUT is wrong, not the document** (a later quarter may already have reported; figures are on two currency bases) |
+  | every other `[scope]` (some target-quarter actuals already in; expected date before prepared date), `[currency]` (non-USD reporting currency, converted-back or dropped figures, minor unit), `[units]` (bps converted, band unit changed) and `[ingest]` (foreign rows already dropped) | disclosure: these report a fix compute already made or a fact the reader needs; re-fetch where the warning names a fetch, then say it in the read-out or footer |
   | `[cadence]` `[frequency]` | confirm `meta.quarters`/`growth_bases` are the cadence you intend, then disclose which cadence the document is built on |
   | `[metricset]` `[market]` `[setup]` `[irr]` | disclosure, or re-fetch where the warning names one |
-  **Two classes are among the most serious the pipeline raises:** **`[ingest]`** is
-  foreign-ticker contamination (another issuer's figure in a target-quarter cell), and
-  **`[cadence]`** is the half-yearly/quarterly label collision that lifts a six-month figure
-  into a quarterly column, a ~2x overstatement that renders perfectly. Neither is a disclosure:
-  both mean the INPUT is wrong and the fix is upstream.
+  | `[short-interest]` (no rows, ADR % dropped, split skips the trend) | informational only; never blocks. The card prints `Short Interest: n/a` (or days only); nothing to close |
+  **`[ingest]`** reports foreign-ticker rows compute has ALREADY dropped (another issuer's
+  figure would have shadowed the subject's own); disclose it and re-fetch one ticker per call if a
+  dropped code leaves a gap. **`[cadence]` is among the most serious the pipeline raises:** it is the half-yearly/quarterly label collision that lifts a six-month figure
+  into a quarterly column, a ~2x overstatement that renders perfectly. It is not a disclosure:
+  the INPUT is wrong and the fix is upstream.
 
   **`[valuation]` is NOT re-fetch-only.** Several `[valuation]` warnings
-  state in their own text that NO re-fetch will close them — the EV-bridge residual says so
-  outright ("BOTH legs are already on the basis InSync EV uses ... it is non-controlling
-  interests, preferred stock or an equity-method structure ... **Disclose** the basis and the
-  gap rather than chasing it"), and so do the lens cross-check NM, the exactly-zero dividend
-  yield and the incl-lease leverage basis. An operator obeying "RE-FETCH only. Never ignored."
+  state in their own text that NO re-fetch will close them: the EV CHECK run note (the card
+  prints InSync's EV; the note only records how far market cap + net debt sits from it), the
+  lens cross-check NM, the exactly-zero dividend yield and the incl-lease basis of a
+  calculated leverage ratio. An operator obeying "RE-FETCH only. Never ignored."
   re-fetches forever. **The warning text is the authority on how to close it**: if it names a
   fetch, fetch; if it says disclose, disclose in the read-out and the footer. The classes that
-  are genuinely re-fetch-only are the three left in the row above.
+  are genuinely re-fetch-only are the two left in the row above.
 
   `[check]` and `[coverage]` gate too: an FCF row can contradict its own OCF and capex
   several-fold with the warning sitting unread in the stream.
@@ -50,4 +52,6 @@ Python's `zipfile` or any text extraction):
   document,
   no "Peer Comps" / "Market Expectations" headings, and no template remnants of
   other tickers (grep the docx text for stray ticker symbols).
+- The Valuation card ends with one `Short Interest` row: the main form, `n/a`, or
+  `n/a (US listings only)`; its figures match `computed.json` `valuation.short_interest`.
 - File size > 50KB and it unzips cleanly (valid OOXML).

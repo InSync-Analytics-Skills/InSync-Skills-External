@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 compute_tearsheet.py — deterministic math layer for company-tearsheet-skill.
-SKILL VERSION: 8.1.3 (must match SKILL.md frontmatter and README.md).
+SKILL VERSION: 8.1.22 (must match SKILL.md frontmatter and README.md).
 
 The LLM's ONLY numeric job is to paste raw MCP rows into raw_data.json.
 This script computes and formats EVERY derived number: YoY growth, gross
@@ -23,7 +23,8 @@ raw_data.json schema (all MCP rows pasted verbatim as returned):
   },
   "market": { "price": 100.00, "price_date": "2026-07-14",
               "week52_low": 80.00, "week52_high": 120.00,
-              "fds_millions": 500.0, "dividend_annual": null },
+              "fds_millions": 500.0, "dividend_annual": null,
+              "market_cap": 50000.0, "market_cap_currency": "USD" },   # InSync Market_Cap ($M), optional
   "actuals": [ ...get_actuals rows (both quarters)... ],
   "estimates_quarter": [ ...get_estimates rows, latest quarter... ],
   "estimates_next_quarter": [ ...get_estimates HISTORY rows, next quarter (EPS)... ],
@@ -47,12 +48,17 @@ raw_data.json schema (all MCP rows pasted verbatim as returned):
   Values are then formatted as plain numbers, never with $.
   For percent KPIs where a LOWER value beats the estimate (MLR, efficiency ratio,
   combined ratio, churn), add "lower_is_better": true — Beat/Miss inverts accordingly.
+  NO top_kpi tags ("kpi_universe": []): paste "kpi_candidates" (search rows as returned, plus
+  the sector codes) instead of "kpis"; _no_tag_kpis ranks them with kpi_rank.py.
 
   "peers": OPTIONAL — raw peer rows; the script formats the entire comp table:
   [ {"name": "Example Energy (EXE)", "is_target": true},         <- auto-fills from valuation/actuals
     {"name": "Peer One (PONE)", "pe": 14.0, "ev_ebitda": 7.0, "ev_sales": 1.5,
      "rev_growth": "2.00%"},
     {"name": "Peer Two (PTWO)", "pe_approx": "~10x", "ev_ebitda_approx": "~6x", "rev_growth": "1.00%"} ]
+  "peer_conversion": OPTIONAL - the peer growth call's meta.conversion, pasted as returned;
+  "peer_fetch": "per_company" only for the one-company-per-call fallback. Both feed the note
+  under the PEER COMPS table (peer-table currency rule); nothing is converted here.
   pe/ev_ebitda are raw MCP floats (null -> em dash); *_approx are model-knowledge
   strings that MUST start with "~" and are passed through verbatim.
 }
@@ -162,11 +168,11 @@ def _xr(v, d):
     return str(q if q else abs(q))
 
 
-def r1_levels(cur, pri, div=1.0, guard=0.0):
+def r1_levels(cur, pri, div=1.0, guard=0.0, dp=2):
     if cur is None or pri is None or pri <= 0 or abs(pri) < guard:
         return cur, pri
     d = div if callable(div) else (lambda v: div)
-    return tuple(_xrf(v / d(v), 2) * d(v) for v in (cur, pri))
+    return tuple(_xrf(v / d(v), dp) * d(v) for v in (cur, pri))
 
 
 def _munit(mn):
@@ -238,6 +244,88 @@ def fmt_kpi(x, scale, currency=False, signed=False, dp=KPI_DP):
     return f"{sign}{sym}{t}{u}"
 
 
+UNIT_ORDER = ("", "k", "M", "B", "T")
+UNIT_DIV = {"": 1.0, "k": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
+UNIT_DP = {"": 2, "k": 0, "M": 0, "B": 2, "T": 2}
+MAX_INT_DIGITS = 9
+_LETTER_RE = re.compile(r"^\s*-?\s*[\d,]+\.?\d*\s*([TBMKk]?)\s*$")
+
+
+def size_letter(x):
+    """The letter InSync gives a full amount: >=1e12 T, >=1e9 B, >=1e6 M, >=1e3 k, else none."""
+    a = abs(x or 0)
+    for u in ("T", "B", "M", "k"):
+        if a >= UNIT_DIV[u]:
+            return u
+    return ""
+
+
+def value_letter(row):
+    """The magnitude letter of an InSync row as returned: the V6 LETTER field, else the letter in
+    the v5 VALUE string ("KRW-322.2970B" -> "B"; "$0.27" -> ""). None when the value is not an
+    amount (%, x, unreadable)."""
+    if not isinstance(row, dict):
+        return None
+    if isinstance(row.get("LETTER"), str):
+        return row["LETTER"]
+    s = str(row.get("VALUE") if row.get("VALUE") is not None else "").strip()
+    s = _CUR_RE.sub("", s, count=1)
+    if s.startswith("-"):
+        s = "-" + _CUR_RE.sub("", s[1:], count=1)
+    m = _LETTER_RE.match(s)
+    if not m:
+        return None
+    return {"K": "k"}.get(m.group(1), m.group(1))
+
+
+def common_letter(letters):
+    """The most common letter; a tie goes to the smaller unit. None when there are none."""
+    ls = [l for l in letters if l in UNIT_DIV]
+    if not ls:
+        return None
+    best = max(ls.count(l) for l in set(ls))
+    return min((l for l in set(ls) if ls.count(l) == best), key=UNIT_ORDER.index)
+
+
+def unit_num(x, letter, dp=None):
+    """x (a full amount) as a plain number in letter's unit: "175.29", "-322", "1,265"."""
+    d = UNIT_DP[letter] if dp is None else dp
+    return _sep(_xr((x or 0) / UNIT_DIV[letter], d))
+
+
+def unit_fits(xs, letter, dp=None):
+    """False when a non-zero figure would print as 0 or need more than 9 digits before the point."""
+    d = UNIT_DP[letter] if dp is None else dp
+    for x in xs:
+        if not x:
+            continue
+        q = Decimal(_xr(abs(x) / UNIT_DIV[letter], d))
+        if q == 0 or len(str(int(q))) > MAX_INT_DIGITS:
+            return False
+    return True
+
+
+def unit_mark(sym):
+    """The currency mark for a unit label: the symbol when one is known ("KRW " -> "₩"), else
+    the ISO code plus a space ("IDR "); "" for no currency."""
+    s = str(sym or "").strip()
+    if not s:
+        return ""
+    s = _ISO_SYM.get(s.upper(), s) if len(s) == 3 and s.isalpha() else s
+    return s + " " if (len(s) == 3 and s.isalpha() and s.isupper()) else s
+
+
+def money_label(mark, letter):
+    """Money unit as printed in a header or on a row name: "₩T", "$M", "IDR M"."""
+    return "%s%s" % (mark, letter)
+
+
+def own_label(mark, letter):
+    """A per-share / per-unit / count row's unit on its name: " (₩ k)", " ($)", " (B)"."""
+    parts = [p for p in (mark.strip(), letter) if p]
+    return " (%s)" % " ".join(parts) if parts else ""
+
+
 def fmt_growth_str(g, signed=True):
     if g is None:
         return "—"
@@ -267,8 +355,53 @@ def pct_dp(*vals):
 NOT_MEANINGFUL = "n/m"
 UNAVAILABLE = "unavail"
 UNAVAILABLE_KEYS = ("pe", "ev_ebitda", "ev_sales", "pb", "rev_growth")
+
+
+def _fx_rate(r):
+    """The rate as InSync stamped it, only grouped for reading: 1,356.57 / 32.1234 / 0.03084012."""
+    if abs(r) >= 100:
+        return "{:,.2f}".format(r)
+    s = ("{:,.4f}" if abs(r) >= 1 else "{:.8f}").format(r).rstrip("0")
+    head, _, tail = s.partition(".")
+    return head + "." + (tail + "00")[:max(2, len(tail))]
+
+
+def peer_fx_notes(conversion, fetch):
+    """PEER-TABLE CURRENCY RULE. The lines printed under the PEER COMPS table, built from
+    InSync's own `meta.conversion` on the one calendarized peer call (raw_data.json
+    `peer_conversion`, pasted as returned): one line per converted currency, none when nothing
+    was converted. Both stamp shapes are read and the rate prints as stamped, never inverted:
+    {currency, date, rate} (USD = local / rate) prints "KRW at 1,356.57"; {from, to, date, rate}
+    (to = from x rate) prints "TWD to USD at 0.03084012". `peer_fetch: "per_company"` (the rule-7
+    fallback, one company per call) keeps each company in its own currency, and says so."""
+    import datetime as _d
+    out, seen = [], set()
+    for c in (conversion if isinstance(conversion, list) else []):
+        if not isinstance(c, dict):
+            continue
+        frm = str(c.get("from") or c.get("currency") or "").strip().upper()
+        to = str(c.get("to") or "USD").strip().upper()
+        try:
+            rate = float(c.get("rate"))
+        except (TypeError, ValueError):
+            continue
+        if not frm or frm == to or (frm, to) in seen:
+            continue
+        seen.add((frm, to))
+        when = ""
+        try:
+            d_ = _d.date.fromisoformat(str(c.get("date") or "")[:10])
+            when = ", %d %s" % (d_.day, d_.strftime("%b %Y"))
+        except ValueError:
+            pass
+        pair = ("%s to %s" % (frm, to)) if c.get("from") else frm
+        out.append("Peer figures in %s as converted by InSync (%s at %s%s)" % (to, pair, _fx_rate(rate), when))
+    if str(fetch or "") == "per_company":
+        out.append("Peer figures fetched one company per call, so each stays in its own currency "
+                   "with its own symbol")
+    return out
 _ISO_SYM = {"USD": "$", "AUD": "A$", "CAD": "C$", "HKD": "HK$", "SGD": "S$", "NZD": "NZ$",
-            "EUR": "€", "GBP": "£", "JPY": "¥", "INR": "₹", "KRW": "₩"}
+            "EUR": "€", "GBP": "£", "JPY": "¥", "CNY": "¥", "INR": "₹", "KRW": "₩", "TWD": "NT$"}
 KF_ONLY_CODES = ("RT_P_406",)
 
 
@@ -444,11 +577,164 @@ def _pick_forward(raw, meta, warnings):
                     % (lt, per, len(newer), p["asof"], p["brokers"], p["full_panel"]))
 
 
+KPI_SLOTS = 6
+_KPI_DERIVED = re.compile(r"-(Y|Q|M|M1|R)$")
+
+
+def _no_tag_kpis(raw, meta, cur, est_q, fin_codes, warnings):
+    """No top_kpi tags (kpi_universe empty): the shared kpi_rank.py rule orders the candidates
+    in raw["kpi_candidates"]; this takes from the top, skipping only a line with no latest-quarter
+    actual or no latest-quarter estimate (the vs Est cell) or one already a Key Financials row,
+    up to KPI_SLOTS. Returns (kpis, basis)."""
+    import os
+    _here = os.path.dirname(os.path.abspath(__file__))
+    if _here not in sys.path:
+        sys.path.insert(0, _here)
+    from kpi_rank import rank_kpis, detect_sector, sector_codes, reporting_currency
+    ind, sub = meta.get("industry") or "", meta.get("subindustry") or ""
+    sec = set(sector_codes(detect_sector(ind, sub)))
+    seen_p = defaultdict(set)
+    has_est = set()
+    for blk in ("actuals", "estimates_quarter", "estimates_next_quarter", "estimates_annual"):
+        for r in raw.get(blk) or []:
+            if not isinstance(r, dict) or parse_value(r.get("VALUE"))[0] is None:
+                continue
+            seen_p[r.get("LTCODE")].add(norm_period(r.get("FISCALPERIOD")))
+            if blk != "actuals":
+                has_est.add(r.get("LTCODE"))
+    cands, seen = [], set()
+    for u in raw.get("kpi_candidates") or []:
+        code = u.get("metric") or u.get("ltcode")
+        if not code or code in seen:
+            continue
+        if _KPI_DERIVED.search(code) and code not in sec:
+            continue
+        seen.add(code)
+        name = (u.get("line_item") or u.get("name") or cur.get(code, {}).get("LINEITEM")
+                or est_q.get(code, {}).get("LINEITEM"))
+        if not name:
+            warnings.append(f"KPI RULE: candidate {code} has no line-item name — skipped")
+            continue
+        v = parse_value(est_q.get(code, {}).get("VALUE"))[0]
+        if v is None:
+            v = parse_value(cur.get(code, {}).get("VALUE"))[0]
+        c = {k_: u[k_] for k_ in ("unit_divisor", "lower_is_better") if k_ in u}
+        c.update({"ltcode": code, "name": name, "tags": u.get("tags", ""),
+                  "has_consensus": code in has_est, "value": v,
+                  "source": cur.get(code, {}).get("SOURCE_DERIVED"),
+                  "periods": len(seen_p.get(code, ()))})
+        cands.append(c)
+    res = rank_kpis(cands, ind, sub, reporting_currency(
+        [r for blk in ("actuals", "estimates_quarter") for r in (raw.get(blk) or []) if isinstance(r, dict)]),
+        rows=[dict(r, _kind="actual" if blk == "actuals" else "estimate")
+              for blk in ("actuals", "estimates_quarter", "estimates_next_quarter", "estimates_annual")
+              for r in (raw.get(blk) or []) if isinstance(r, dict)])
+    for w in res["warnings"]:
+        warnings.append("KPI RULE: " + w)
+    out = []
+    for c in res["kpis"]:
+        code = c["ltcode"]
+        if code in fin_codes:
+            continue
+        if parse_value(cur.get(code, {}).get("VALUE"))[0] is None                 or parse_value(est_q.get(code, {}).get("VALUE"))[0] is None:
+            continue
+        k = {"ltcode": code, "name": c["name"], "tier": "S"}
+        k.update({k_: c[k_] for k_ in ("unit_divisor", "lower_is_better") if k_ in c})
+        out.append(k)
+        if len(out) == KPI_SLOTS:
+            break
+    warnings.append("KPI RULE: no top_kpi tags — the %d KPI row(s) were chosen by kpi_rank.py "
+                    "(%s, %d candidate(s)); say so in the delivery message."
+                    % (len(out), res["basis"], len(cands)))
+    return out, res["basis"]
+
+
+
+_US_PLACES = {"US", "USA", "U.S.", "UNITED STATES", "UNITED STATES OF AMERICA"}
+
+
+def _si_rows(node, out):
+    """Every row (dict with a settlement date) anywhere in the saved reply(s)."""
+    if isinstance(node, list):
+        for x in node:
+            _si_rows(x, out)
+    elif isinstance(node, dict):
+        low = {str(k).lower(): v for k, v in node.items()}
+        if "settlement_date" in low:
+            out.append(low)
+            return
+        cols, rows = low.get("cols"), low.get("rows")
+        if isinstance(cols, list) and isinstance(rows, list):
+            for r in rows:
+                if isinstance(r, list) and len(r) == len(cols):
+                    _si_rows(dict(zip(cols, r)), out)
+        for k, v in low.items():
+            if k not in ("cols", "rows", "meta", "notes", "note") and isinstance(v, (list, dict)):
+                _si_rows(v, out)
+
+
+def _si_num(v):
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        return float(str(v).replace(",", "").replace("%", "").strip())
+    except ValueError:
+        return None
+
+
+def _si_fmt(v, dp):
+    return str(Decimal(str(v)).quantize(Decimal(1).scaleb(-dp), rounding=ROUND_HALF_UP))
+
+
+def company_is_us(meta):
+    """True / False from the company lookup's country (else region); None when not saved."""
+    for k in ("country", "region"):
+        v = meta.get(k)
+        if v not in (None, ""):
+            return str(v).strip().upper() in _US_PLACES
+    return None
+
+
+def short_interest(raw, meta, warnings):
+    """(compact text for the PRICE box context, record for computed.json)."""
+    us = company_is_us(meta)
+    rows = []
+    _si_rows(raw.get("short_interest"), rows)
+    rows = [r for r in rows if r.get("settlement_date")]
+    rows.sort(key=lambda r: str(r.get("settlement_date"))[:10], reverse=True)
+    if "short_interest" not in raw:
+        warnings.append("SHORT INTEREST n/a: raw_data.json has no short_interest reply (SKILL.md "
+                        "6.7: add get_short_interest to the market-data call). The PRICE box "
+                        "prints 'SI n/a'.")
+    if us is None:
+        warnings.append("SHORT INTEREST REGION UNKNOWN: meta.region / meta.country was not "
+                        "copied from the company lookup, so the % of float prints as returned "
+                        "(it is wrong for an ADR). Copy the lookup's region into meta.")
+    latest = rows[0] if rows else None
+    dtc = _si_num(latest.get("days_to_cover")) if latest else None
+    if dtc is None:
+        txt = "SI n/a" + (" (US listings only)" if us is False else "")
+        return txt, {"available": False, "text": txt}
+    pct = _si_num(latest.get("pct_shares_outstanding"))
+    chg = _si_num(latest.get("change_pct"))
+    asof = str(latest.get("settlement_date"))[:10]
+    show_pct = pct is not None and us is not False
+    txt = f"SI {_si_fmt(dtc, 1)}d" + (f" / {_si_fmt(pct, 2)}%" if show_pct else "")
+    rec = {"available": True, "text": txt, "as_of": asof,
+           "days_to_cover": _si_fmt(dtc, 1),
+           "pct_float": _si_fmt(pct, 2) + "%" if show_pct else None,
+           "change_vs_prior": (("+" if chg > 0 else "") + _si_fmt(chg, 1) + "%") if chg is not None else None,
+           "prose": (f"Short interest: {_si_fmt(dtc, 1)} days"
+                     + (f" / {_si_fmt(pct, 2)}% of float" if show_pct else "")
+                     + f" (as of {asof})")}
+    return txt, rec
+
+
 def main(raw_path, out_path):
     raw = _expand_compact(json.load(open(raw_path, encoding="utf-8")))
     meta, mkt = raw["meta"], raw["market"]
     _num_fields = ("price", "week52_low", "week52_high", "fds_millions", "dividend_annual",
-                   "shares_outstanding", "shares_diluted", "dividend_yield")
+                   "shares_outstanding", "shares_diluted", "dividend_yield", "market_cap")
     _bad_types = [(k, mkt[k]) for k in _num_fields
                   if k in mkt and mkt[k] is not None
                   and not isinstance(mkt[k], (int, float))]
@@ -457,14 +743,12 @@ def main(raw_path, out_path):
                  "MCP value without quotes; a quoted number is a bad paste, and every figure "
                  "derived from it would be wrong."
                  % (_bad_types[0][0], type(_bad_types[0][1]).__name__, _bad_types[0][1]))
-    _missing_mkt = [k for k in ("price", "week52_low", "week52_high")
-                    if mkt.get(k) is None]
-    if _missing_mkt:
-        sys.exit("ERROR: raw_data.json market is missing %s. The 52W range and the price are "
-                 "required — SKILL.md 6.7 fetches them in one get_market_data call "
+    if mkt.get("price") is None:
+        sys.exit("ERROR: raw_data.json market is missing market.price. The price is required "
+                 "— SKILL.md 6.7 fetches it in one get_market_data call "
                  "(start_date '1y', summarize true) and the masthead prints the range. Add "
-                 "the missing key(s) and re-run Step 1."
-                 % ", ".join("market." + k for k in _missing_mkt))
+                 "it and re-run Step 1.")
+    _no_range = [k for k in ("week52_low", "week52_high") if mkt.get(k) is None]
     profile = load_profile(meta.get("industry"), meta.get("subindustry"))
     master = load_master(meta.get("ticker"))
     if master.get("fins"):
@@ -481,18 +765,63 @@ def main(raw_path, out_path):
     pri = rows_by_code(raw.get("actuals"), pq)
     est_q = rows_by_code(raw.get("estimates_quarter"), lq)
     warnings = []
+    if _no_range:
+        warnings.append("52W RANGE NOT SHOWN: market is missing %s, so the 52W position prints n/a "
+                        "and the price-in-range QC check is skipped. Re-fetch the 1y price summary "
+                        "to show it." % ", ".join("market." + k for k in _no_range))
     _pick_forward(raw, meta, warnings)
 
-    def growth_cell(cur_v, pri_v, who, div=1.0, guard=0.0):
+    def growth_cell(cur_v, pri_v, who, div=1.0, guard=0.0, dp=2, quiet=False):
         _why = growth_reason(cur_v, pri_v)
         if _why is not None:
+            if quiet:
+                return NOT_MEANINGFUL
             warnings.append(
                 "%s: Y/Y prints %s because %s. Through 7.2.20 this divided by the ABSOLUTE "
                 "prior value and printed a percentage, so a narrowing loss read as growth "
                 "(and the renderer painted it green). Quote the direction in prose, never a "
                 "rate." % (who, NOT_MEANINGFUL, _why))
             return NOT_MEANINGFUL
-        return fmt_pct(yoy(*r1_levels(cur_v, pri_v, div, guard))) or "—"
+        return fmt_pct(yoy(*r1_levels(cur_v, pri_v, div, guard, dp))) or "—"
+
+    def signed_num(x, letter, dp=None):
+        t = unit_num(abs(x), letter, dp)
+        return ("-" if (x < 0 and t.strip("0.,")) else "+") + t
+
+    def delta_cell(ca, ea, letter, inv, dp=None):
+        """vs Est as the signed delta in the row's unit; an inverted row reads Beat / Miss."""
+        if ea is None:
+            return "—"
+        _d = signed_num(ca - ea, letter, dp)
+        d_ = UNIT_DP[letter] if dp is None else dp
+        return (f"{'Beat' if _xrf((ca - ea) / UNIT_DIV[letter], d_) <= 0 else 'Miss'} ({_d})"
+                if inv else _d)
+
+    def kpi_money_cells(ca, pa, ea, sym, name, inv, crow, erow):
+        """A money KPI row: its Latest Q / vs Est cells are filled in the company unit once
+        every money row is known (money_pending); Y/Y comes from the full values."""
+        return {"fill": lambda L: {"value": unit_num(ca, L), "vs_est": delta_cell(ca, ea, L, inv)},
+                "yoy": growth_cell(ca, pa, name, guard=float("inf")),
+                "prose": fmt_kpi(ca, kpi_scale(ca), sym), "mark": unit_mark(sym),
+                "count": [value_letter(crow)], "levels": [ca, ea],
+                "letters": [value_letter(crow), value_letter(erow) if ea is not None else None]}
+
+    def own_unit_cells(ca, pa, ea, sym, name, inv, crow, erow):
+        """A per-share / per-unit / count KPI row: its own most common letter (InSync's, from
+        the row's actual and estimate), named on the row, 2 dp; Y/Y from the full values."""
+        L = common_letter([value_letter(crow), value_letter(erow) if ea is not None else None])
+        if L is None:
+            L = size_letter(ca)
+        return {"value": unit_num(ca, L, 2), "vs_est": delta_cell(ca, ea, L, inv, 2),
+                "yoy": growth_cell(ca, pa, name, guard=float("inf")),
+                "unit": own_label(unit_mark(sym) if sym else "", L), "plain": True}
+
+    def is_money_row(ca, ea):
+        """A currency KPI whose largest figure is 1M or more is a money amount; below that
+        (ARPU $9.87, revenue per user CNY1.0234k) it is a per-unit row with its own letter."""
+        return ca is not None and max(abs(ca), abs(ea or 0)) >= 1e6
+
+    money_pending = []
 
 
     _detected = ""
@@ -579,7 +908,7 @@ def main(raw_path, out_path):
                 f"adjusted-first; say so if the row is quoted in prose.")
 
     _undeclared_polarity = []
-    key_financials, vals, money_rows = [], {}, []
+    key_financials, vals = [], {}
     for code in fin_codes:
         c, cu_ = parse_value(cur.get(code, {}).get("VALUE"))
         p, _ = parse_value(pri.get(code, {}).get("VALUE"))
@@ -610,18 +939,26 @@ def main(raw_path, out_path):
             key_financials.append(_r)
             continue
         is_eps = "EPS" in fin_names[code] or "/Share" in fin_names[code] or "BVPS" in fin_names[code]
-        _sym = cur_sym(cur.get(code, {}).get("VALUE"))
-        key_financials.append({
-            "metric": label + (" ($/sh)" if is_eps else ""),
-            "value": fmt_kpi(c, (1.0, ""), _sym) if is_eps else None,
-            "yoy": (growth_cell(c, p, fin_names[code], guard=1.0) if is_eps else
-                    growth_cell(c, p, fin_names[code], _mdiv, 1e3)),
-            **({"lower_is_better": True} if _cost_row else {}),
-        })
-        if not is_eps:
-            money_rows.append((len(key_financials) - 1, c, _sym))
-    for _i, _mn, _sy in money_rows:
-        key_financials[_i]["value"] = fmt_kpi(_mn, _munit(_mn), _sy)
+        _raw_c = cur.get(code, {}).get("VALUE")
+        _sym = cur_sym(_raw_c)
+        _full = (lambda v: v * 1e6) if (cu_ == "M" or not (is_eps or not currency_of(_raw_c))) \
+            else (lambda v: v)
+        _cf, _pf = _full(c), (_full(p) if p is not None else None)
+        _row = {"metric": label, "value": None,
+                "yoy": growth_cell(_cf, _pf, fin_names[code], guard=float("inf")),
+                **({"lower_is_better": True} if _cost_row else {})}
+        key_financials.append(_row)
+        _L = value_letter(cur.get(code))
+        if is_eps or not currency_of(_raw_c):
+            _L = _L if _L is not None else size_letter(_cf)
+            _row["metric"] = label + own_label(unit_mark(_sym) if currency_of(_raw_c) else "", _L)
+            _row["value"], _row["plain"] = unit_num(_cf, _L, 2), True
+        else:
+            _row["prose"] = fmt_kpi(_cf, kpi_scale(_cf), _sym)
+            money_pending.append({
+                "row": _row, "table": "kf", "mark": unit_mark(_sym), "levels": [_cf],
+                "count": [_L or "M"], "letters": [_L or "M"],
+                "fill": (lambda L, _cf=_cf: {"value": unit_num(_cf, L)})})
     _fin_floor = profile.get("min_fin_rows", MIN_FIN_ROWS)
     if len(key_financials) < _fin_floor:
         warnings.append(f"THIN FINANCIALS: only {len(key_financials)} of the prescribed rows "
@@ -632,18 +969,49 @@ def main(raw_path, out_path):
     _gm_code = "IS_P_106" if vals.get("IS_P_106", (None, None))[0] is not None else "IS_P_105"
     (gp_c, gp_p) = vals.get(_gm_code, (None, None))
     _gm_label = "Gross Margin (Adj)" if _gm_code == "IS_P_106" else "Gross Margin"
-    if rev_c and gp_c and not profile.get("suppress_gross_margin"):
+    if rev_c and gp_c and gp_c < 0 and not profile.get("suppress_gross_margin"):
+        warnings.append("GROSS MARGIN n/a: gross profit (%s) is negative this quarter, so GP / revenue "
+                        "is not a margin. The row prints n/a; say so in prose if it matters."
+                        % _gm_code)
+        key_financials.append({"metric": _gm_label, "value": "n/a", "yoy": "—"})
+    elif rev_c and gp_c and not profile.get("suppress_gross_margin"):
         gm_c = gp_c / rev_c * 100.0
         gm_p = (gp_p / rev_p * 100.0) if (rev_p and gp_p) else None
         bps = int(_xr((gm_c - gm_p) * 100, 0)) if gm_p is not None else None
-        _gr, _rr = r1_levels(gp_c, rev_c, _mdiv, 1e3)
         key_financials.append({
-            "metric": _gm_label, "value": f"{_xr(_gr / _rr * 100.0, 1)}%",
+            "metric": _gm_label, "value": f"{_xr(gm_c, 1)}%",
             "yoy": (f"{'+' if bps >= 0 else ''}{bps}bps" if bps is not None else "—"),
         })
 
+    kpi_basis = "top_kpi-tag" if raw.get("kpi_universe") else None
+    if not raw.get("kpi_universe"):
+        if raw.get("kpi_candidates"):
+            if raw.get("kpis"):
+                warnings.append("KPI RULE: no top_kpi tags, so the hand-written `kpis` list was "
+                                "replaced by the kpi_rank.py choice from `kpi_candidates`")
+            raw["kpis"], kpi_basis = _no_tag_kpis(raw, meta, cur, est_q, fin_codes, warnings)
+        elif raw.get("kpis"):
+            warnings.append("KPI RULE NOT APPLIED: kpi_universe is empty and no `kpi_candidates` "
+                            "were pasted, so the KPI rows were hand-picked. Paste the candidate "
+                            "rows (SKILL.md 6.3) and re-run Step 1.")
     master_kpis = {k_["ltcode"]: k_ for k_ in master.get("kpis", [])}
     universe = {u["ltcode"]: u for u in raw.get("kpi_universe", [])}
+    if universe:
+        _have = {k_["ltcode"] for k_ in raw.get("kpis", [])}
+        _added = []
+        for c, u in universe.items():
+            if len(raw.get("kpis") or []) >= KPI_SLOTS:
+                break
+            _tags = str(u.get("tags", ""))
+            if (c in _have or c in fin_codes or _KPI_DERIVED.search(c) or "top_kpi" not in _tags
+                    or parse_value(cur.get(c, {}).get("VALUE"))[0] is None):
+                continue
+            raw.setdefault("kpis", []).append({"ltcode": c, "name": u.get("name") or c,
+                                               "tier": "T1"})
+            _added.append(u.get("name") or c)
+        if _added:
+            warnings.append("KPI ROWS ADDED: the payload's `kpis` list left out tagged top_kpi "
+                            "line(s) with data, so compute added: " + ", ".join(_added))
     fetched_codes = {k_["ltcode"] for k_ in raw.get("kpis", [])}
     if universe:
         _on_sheet = fetched_codes | set(fin_codes)
@@ -734,6 +1102,8 @@ def main(raw_path, out_path):
                 warnings.append(f"KPI {code} has no {lq} actual — excluded")
             continue
         div = k.get("unit_divisor")
+        _mc = None
+        _crow, _erow = cur.get(code), est_q.get(code)
         if cu == "x":
             value = f"{_xr(c, 2)}x"
             if e is None:
@@ -751,14 +1121,8 @@ def main(raw_path, out_path):
             if k.get("_master_units"):
                 rawv = str(cur.get(code, {}).get("VALUE", ""))
                 curflag = cur_sym(rawv) if currency_of(rawv) else False
-                _sc = kpi_scale(ca)
-                _r1 = (_sc[0], 1e9 if curflag else 0.0)
-                value = fmt_kpi(ca, _sc, curflag)
-                if ea is None:
-                    vs = "—"
-                else:
-                    _d = fmt_kpi(ca - ea, _sc, curflag, signed=True)
-                    vs = f"{'Beat' if _xrf((ca - ea) / _sc[0], 2) <= 0 else 'Miss'} ({_d})" if _inv else _d
+                _mc = (kpi_money_cells if (curflag and is_money_row(ca, ea)) else own_unit_cells)(
+                    ca, pa, ea, curflag, k["name"], _inv, _crow, _erow)
             else:
                 d = ca / div
                 _r1 = (div, 0.0)
@@ -768,7 +1132,8 @@ def main(raw_path, out_path):
                 else:
                     _d = fmt_kpi(ca - ea, (div, ""), False, signed=True)
                     vs = f"{'Beat' if _xrf((ca - ea) / div, 2) <= 0 else 'Miss'} ({_d})" if _inv else _d
-            growth = growth_cell(ca, pa, k["name"], *_r1)
+            if _mc is None:
+                growth = growth_cell(ca, pa, k["name"], *_r1)
         elif cu == "%":
             _pd = pct_dp(c, e)
             value = f"{_xr(c, _pd)}%"
@@ -785,34 +1150,19 @@ def main(raw_path, out_path):
                           parse_abs(est_q.get(code, {}).get("VALUE")))
             rawv = str(cur.get(code, {}).get("VALUE", ""))
             curflag = cur_sym(rawv) if currency_of(rawv) else False
-            _sc = kpi_scale(ca)
-            value = fmt_kpi(ca, _sc, curflag)
-            if ea is None:
-                vs = "—"
-            else:
-                _d = fmt_kpi(ca - ea, _sc, curflag, signed=True)
-                if k.get("lower_is_better"):
-                    vs = f"{'Beat' if _xrf((ca - ea) / _sc[0], 2) <= 0 else 'Miss'} ({_d})"
-                else:
-                    vs = _d
-            growth = growth_cell(ca, pa, k["name"], _sc[0], 1e9 if curflag else 0.0)
+            _mc = (kpi_money_cells if (curflag and is_money_row(ca, ea)) else own_unit_cells)(
+                ca, pa, ea, curflag, k["name"], bool(k.get("lower_is_better")), _crow, _erow)
         else:
             _ca, _pa, _ea = (parse_abs(cur.get(code, {}).get("VALUE")),
                              parse_abs(pri.get(code, {}).get("VALUE")),
                              parse_abs(est_q.get(code, {}).get("VALUE")))
             _rawv = str(cur.get(code, {}).get("VALUE", ""))
             _curflag = cur_sym(_rawv) if currency_of(_rawv) else False
-            _sc = kpi_scale(_ca)
-            value = fmt_kpi(_ca, _sc, _curflag)
-            if _ea is None:
-                vs = "—"
-            else:
-                _d = fmt_kpi(_ca - _ea, _sc, _curflag, signed=True)
-                if k.get("lower_is_better"):
-                    vs = f"{'Beat' if _xrf((_ca - _ea) / _sc[0], 2) <= 0 else 'Miss'} ({_d})"
-                else:
-                    vs = _d
-            growth = growth_cell(_ca, _pa, k["name"], _sc[0], 1e9 if _curflag else 0.0)
+            _mc = (kpi_money_cells if (_curflag and is_money_row(_ca, _ea)) else own_unit_cells)(
+                _ca, _pa, _ea, _curflag, k["name"], bool(k.get("lower_is_better")), _crow, _erow)
+        if _mc is not None:
+            _cells = _mc["fill"]("M") if "fill" in _mc else _mc
+            value, vs, growth = _cells["value"], _cells["vs_est"], _mc["yoy"]
         if str(vs).strip() in ("—", "-", "", "n/a"):
             warnings.append(
                 "KPI %s (%s) has a %s actual but NO estimate, so its vs-Est cell is a dash. "
@@ -821,6 +1171,11 @@ def main(raw_path, out_path):
                 "qualifying candidate is left. The row is kept because its value and Y/Y are "
                 "real." % (code, k.get("name", code), lq))
         row_ = {"name": k["name"], "value": value, "vs_est": vs, "yoy": growth}
+        if _mc is not None and "fill" in _mc:
+            row_["prose"] = _mc["prose"]
+            money_pending.append(dict(_mc, row=row_, table="kpi"))
+        elif _mc is not None:
+            row_["unit"], row_["plain"] = _mc["unit"], True
         if cu == "x" and not k.get("lower_is_better"):
             row_["ungraded"] = True
         if k.get("lower_is_better"):
@@ -829,7 +1184,7 @@ def main(raw_path, out_path):
             row_["tier"] = k["tier"]
         _val_s = str(row_.get("value", ""))
         _name_s = str(row_.get("name", ""))
-        if (_val_s and _val_s[:1] not in "$\u20ac\u00a3\u00a5"
+        if (_mc is None and _val_s and _val_s[:1] not in "$\u20ac\u00a3\u00a5"
                 and not _val_s.endswith(("K", "M", "B", "T", "bps", "%", "x"))
                 and _val_s not in ("\u2014", "-", "n/a", NOT_MEANINGFUL)
                 and not re.search(r"[(/]|\b(?:bps|pts?|days?|units?|000s|mn|bn)\b",
@@ -843,6 +1198,25 @@ def main(raw_path, out_path):
                 "add a `unit_divisor` (SKILL.md 9.3)."
                 % (code, _name_s, _val_s))
         operational_kpis.append(row_)
+
+    _cu = common_letter([l for e_ in money_pending for l in e_["count"]])
+    _cmark = next((e_["mark"] for e_ in money_pending), unit_mark(meta.get("currency_symbol")))
+    for e_ in money_pending:
+        r_ = e_["row"]
+        if _cu is not None and e_["mark"] == _cmark and unit_fits(e_["levels"], _cu):
+            r_.update(e_["fill"](_cu))
+            r_["in_unit"] = True
+        else:
+            _own = common_letter(e_["letters"]) or size_letter(max(abs(x or 0) for x in e_["levels"]))
+            r_.update(e_["fill"](_own))
+            _lab = " (%s)" % money_label(e_["mark"], _own)
+            if e_["table"] == "kf":
+                r_["metric"] += _lab
+            else:
+                r_["unit"] = _lab
+        r_["plain"] = True
+    money_unit = ({"mark": _cmark, "letter": _cu, "label": money_label(_cmark, _cu)}
+                  if _cu is not None else None)
 
     fy1, fy2 = meta.get("fy1"), meta.get("fy2")
     ann = raw.get("estimates_annual") or []
@@ -937,6 +1311,8 @@ def main(raw_path, out_path):
                               for _p in _pts if isinstance(_p, (list, tuple)) and len(_p) == 2]
     for r in _val_rows:
         met = r.get("metric") or r.get("METRIC")
+        if met in ("Market_Cap", "Market Cap"):
+            continue
         v = r.get("value") if r.get("value") is not None else r.get("VALUE")
         dt = r.get("DATE") or r.get("date")
         if v is not None:
@@ -1088,7 +1464,6 @@ def main(raw_path, out_path):
             dy_raw = None
     div_yield_pct = (dy_raw * 100 if dy_raw is not None and dy_raw < 1 else dy_raw)
 
-    ADJ_CODES = {"IS_P_128", "IS_S_643", "IS_P_124", "IS_P_110", "IS_P_114", "IS_P_106"}
     mv = (master.get("val_multiples") or {})
     master_pe_adj = None
     if master.get("fins") is not None and mv.get("primary"):
@@ -1101,13 +1476,23 @@ def main(raw_path, out_path):
     def _cur_sym(v):
         s = str(v or "").strip()
         return _ISO_SYM.get(s, _ISO_SYM.get(s.upper(), s)) if s not in ("GBp", "GBX", "GBx") else "GBp"
-    _px_sym = _cur_sym(meta.get("price_currency")) or meta.get("currency_symbol", "$")
-    if meta.get("price_currency") and _px_sym != _cur_sym(meta.get("currency_symbol", "$")):
+    _rep_sym = meta.get("currency_symbol", "$")
+    if meta.get("price_currency"):
+        _px_sym = _cur_sym(meta.get("price_currency"))
+    else:
+        _px_sym = "$"
+        if _cur_sym(_rep_sym) != "$":
+            warnings.append(
+                f"PRICE CURRENCY MISSING: the financials are in {_rep_sym} but meta.price_currency "
+                f"is not set, so the price prints with the default \"$\". Copy the CURRENCY field of "
+                f"the get_market_data price row into meta.price_currency and re-run; the price is "
+                f"never stamped with the reporting currency's symbol.")
+    _dual = _px_sym != _cur_sym(_rep_sym)
+    if meta.get("price_currency") and _dual:
         warnings.append(
-            f"DUAL CURRENCY: financials are in {meta.get('currency_symbol','$')} and the listing "
-            f"is in {_px_sym}. Every multiple on this sheet divides a "
-            f"{_px_sym} price by {meta.get('currency_symbol','$')} earnings and is "
-            f"NOT FX-corrected. Do not quote a multiple from this sheet without converting first.")
+            f"DUAL CURRENCY: financials are in {_rep_sym} and the listing is in {_px_sym}. The "
+            f"price prints in {_px_sym}, the financials in {_rep_sym}, and market cap and the "
+            f"multiples as InSync returns them; nothing is converted.")
     def ps_ctx(key):
         _e = fwd.get(key) or {}
         if not isinstance(_e.get("value"), (int, float)):
@@ -1136,7 +1521,28 @@ def main(raw_path, out_path):
         return fmt_kpi(_v, (1.0, ""), meta.get('currency_symbol', '$')) + suffix
 
     price, fds = mkt.get("price"), mkt.get("fds_millions")
-    mcap_b = price * fds / 1000.0 if (price and fds) else None
+    _mcap_calc = False
+    if isinstance(mkt.get("market_cap"), (int, float)) and mkt["market_cap"] > 0:
+        mcap_b = mkt["market_cap"] / 1000.0
+        _mcap_sym = _cur_sym(mkt.get("market_cap_currency")) or _rep_sym
+    elif not _dual:
+        mcap_b = price * fds / 1000.0 if (price and fds) else None
+        _mcap_sym = _px_sym
+        _mcap_calc = bool(mcap_b)
+        if _mcap_calc:
+            warnings.append("MARKET CAP CALCULATED: InSync returned no Market_Cap, so the box shows "
+                            "price x diluted shares and is labelled (calc.). Fetch Market_Cap to print "
+                            "InSync's own figure.")
+    else:
+        mcap_b, _mcap_sym = None, _rep_sym
+        warnings.append(
+            f"MARKET CAP NOT SHOWN: the price ({_px_sym}) and the financials ({_rep_sym}) differ in "
+            f"currency, so price x shares is not a market cap. The box prints —. Fix: "
+            f"Fetch Market_Cap from get_valuation "
+            f"into market.market_cap (and market.market_cap_currency) and re-run.")
+    if mcap_b is None and not _dual:
+        warnings.append("MARKET CAP NOT SHOWN: InSync returned no Market_Cap and price x diluted "
+                        "shares cannot be worked out (no diluted share count), so the box prints —.")
     eps_g1 = fwd.get("fy1_eps", {}).get("growth")
 
     PEG_MIN, PEG_MAX = 0.1, 10.0
@@ -1175,13 +1581,24 @@ def main(raw_path, out_path):
     _px, _hi = r1_levels(price, mkt.get("week52_high"), guard=1.0)
     pos_high = (_px / _hi - 1) * 100 if (price and mkt.get("week52_high")) else None
     eps_g2 = fwd.get("fy2_eps", {}).get("growth")
+    _mcap_box = {"label": "MARKET CAP (CALC.)" if _mcap_calc else "MARKET CAP", "value": "—",
+                 "context": f"{fmt_kpi((fds or 0) * 1e6, kpi_scale((fds or 0) * 1e6))} shares"}
+    if mcap_b:
+        _mc_sym = unit_mark(_mcap_sym)
+        _mc_abs = mcap_b * 1e9
+        _bu = (money_unit["letter"] if (money_unit and money_unit["mark"] == _mc_sym
+                                        and unit_fits([_mc_abs], money_unit["letter"]))
+               else size_letter(_mc_abs))
+        _mcap_box["value"] = fmt_kpi(_mc_abs, (UNIT_DIV[_bu], _bu), _mc_sym, dp=UNIT_DP[_bu])
+        _mcap_box["prose"] = fmt_kpi(_mc_abs, kpi_scale(_mc_abs), _mc_sym)
+    _si_txt, _si_rec = short_interest(raw, meta, warnings)
     market_snapshot = [
         {"label": "PRICE", "value": f"{_px_sym}{_sep(_xr(price, 2))}",
-         "context": f"as of {mkt.get('price_date', 'n/a')}"},
-        {"label": "MARKET CAP", "value": fmt_kpi(mcap_b * 1e9, kpi_scale(mcap_b * 1e9), _px_sym) if mcap_b else "—",
-         "context": f"{fmt_kpi((fds or 0) * 1e6, kpi_scale((fds or 0) * 1e6))} shares"},
-        {"label": "52W POSITION", "value": fmt_pct(pos_high) if pos_high is not None else "—",
-         "context": f"H {_px_sym}{_sep(_xr(mkt['week52_high'], 2))} / L {_px_sym}{_sep(_xr(mkt['week52_low'], 2))}"},
+         "context": f"as of {mkt.get('price_date', 'n/a')} · {_si_txt}"},
+        _mcap_box,
+        {"label": "52W POSITION", "value": fmt_pct(pos_high) if pos_high is not None else ("n/a" if _no_range else "—"),
+         "context": (f"H {_px_sym}{_sep(_xr(mkt['week52_high'], 2))} / L {_px_sym}{_sep(_xr(mkt['week52_low'], 2))}"
+                     if not _no_range else "52W range n/a")},
         {"label": "NEXT EARNINGS", "value": meta["next_earnings"]["date"],
          "context": meta["next_earnings"]["period"]},
         {"label": f"FY{fy1[-2:]}E {_ps_lbl or 'EPS'} Gr", "value": fmt_pct(eps_g1) if eps_g1 is not None else "—",
@@ -1259,8 +1676,10 @@ def main(raw_path, out_path):
     eps_act = vals[_eps_code][0] if _eps_code else None
     eps_est = parse_value(est_q.get(_eps_code, {}).get("VALUE"))[0] if _eps_code else None
     signals = {
-        "pct_below_52w_high": _xrf((_hi - _px) / _hi * 100, 1),
-        "pct_above_52w_low": _xrf(yoy(*r1_levels(price, mkt["week52_low"], guard=1.0)), 1),
+        "pct_below_52w_high": _xrf((_hi - _px) / _hi * 100, 1) if (_hi and _px is not None) else None,
+        "pct_above_52w_low": (_xrf(yoy(*r1_levels(price, mkt.get("week52_low"), guard=1.0)), 1)
+                              if yoy(*r1_levels(price, mkt.get("week52_low"), guard=1.0)) is not None
+                              else None),
         "revenue_beat_musd": _xrf(rev_c - rev_est, 2) if (rev_c and rev_est) else None,
         "revenue_beat_pct": _xrf(yoy(rev_c, rev_est), 1) if (rev_c and rev_est and rev_est > 0) else None,
         "eps_actual_vs_est": [eps_act, eps_est] if eps_est is not None else [eps_act, None],
@@ -1405,7 +1824,7 @@ def main(raw_path, out_path):
             _p["ev_ebitda"] = None
         _peers_in.append(_p)
 
-    _tgt_growth_raw = yoy(*r1_levels(rev_c, rev_p, _mdiv, 1e3))
+    _tgt_growth_raw = yoy(*r1_levels(rev_c, rev_p, 1.0, 1e3, 0 if abs(rev_c or 0) >= 1 else 2))
     _tgt_growth_ok = sane_growth(_tgt_growth_raw, "target revenue growth")
     _tgt_growth_cell = (
         NOT_MEANINGFUL if (growth_reason(rev_c, rev_p) is not None
@@ -1445,6 +1864,14 @@ def main(raw_path, out_path):
         comparable_companies.append(row)
     if comparable_companies and sum(1 for r in comparable_companies if r["is_target"]) != 1:
         warnings.append("peers: exactly one row must have is_target true")
+    _PEER_EMPTY = ("—", "-", "–", "", None, "n/a", "n/m", UNAVAILABLE)
+    peer_no_data = bool(raw.get("peers")) and not any(
+        r.get(k) not in _PEER_EMPTY for r in comparable_companies if not r["is_target"]
+        for k in ("pe", "ev_ebitda", "ev_sales", "pb", "rev_growth"))
+    if peer_no_data:
+        warnings.append("PEER DATA: no peer returned any figure, so the PEER COMPS table prints "
+                        "one line, 'No comparable peer data in InSync'. Say so in the delivery message.")
+    peer_fx_note = peer_fx_notes(raw.get("peer_conversion"), raw.get("peer_fetch"))
 
     peer_median_note = None
     if comparable_companies:
@@ -1600,20 +2027,23 @@ def main(raw_path, out_path):
             f"negative. The sheet prints it as given and every derived figure (Y/Y, margins, "
             f"the column unit) is computed from it, so they are all wrong. Re-run get_actuals "
             f"for this code; do not hand-correct the sign.")
-    check("price within 52W range",
-          mkt["week52_low"] * 0.99 <= price <= mkt["week52_high"] * 1.01 if price else False)
-    check("market cap computed and positive (price x FDS)", bool(mcap_b and mcap_b > 0))
+    if not _no_range:
+        check("price within 52W range",
+              mkt["week52_low"] * 0.99 <= price <= mkt["week52_high"] * 1.01 if price else False)
+    check("market cap positive where shown (InSync Market_Cap, else price x FDS)",
+          mcap_b is None or mcap_b > 0)
     check("no out-of-bound PEG reached the payload",
           peg is None or (_xrf(peg, 2) >= PEG_MIN and peg <= PEG_MAX))
-    check("gross margin (GP/Rev) inside 0-100%",
-          (not (rev_c and gp_c)) or (0 < gp_c / rev_c < 1))
+    check("gross profit not above revenue (GP/Rev at most 100%)",
+          (not (rev_c and gp_c)) or gp_c < 0 or gp_c / rev_c <= 1)
     check("no discarded peer multiple reached a rank or the peer median",
           all(all(r[_b] is None
                   or (isinstance(r[_b], (int, float)) and not isinstance(r[_b], bool)
                       and PEER_MULT_MIN < r[_b] < PEER_MULT_MAX)
                   for _b in ("pe", "ev", "es", "pb"))
               for r in (raws if comparable_companies else [])))
-    check("52W low < high", mkt["week52_low"] < mkt["week52_high"])
+    if not _no_range:
+        check("52W low < high", mkt["week52_low"] < mkt["week52_high"])
     check("FY2 vs FY1 estimate periods distinct", fy1 != fy2)
     mcp_yoy = None
     for r_ in raw.get("actuals", []):
@@ -1692,7 +2122,7 @@ def main(raw_path, out_path):
     broker_counts = [r.get("BROKERCOUNT") for r in all_est_rows if isinstance(r.get("BROKERCOUNT"), int)]
     min_brokers = min(broker_counts) if broker_counts else None
     if min_brokers is not None and min_brokers < 3:
-        warnings.append(f"THIN CONSENSUS: minimum broker count across estimates is {min_brokers} — disclose in prose")
+        warnings.append(f"THIN CONSENSUS: minimum broker count across estimates is {min_brokers} — internal only; never print broker counts or coverage depth")
     val_dates = sorted(pts[-1][0] for pts in groups.values()) if groups else []
     qend = next((r.get("QUARTERENDDATE") for r in raw.get("actuals", []) if r.get("QUARTERENDDATE")), None)
     provenance = (f"Data as of: price {mkt.get('price_date', 'n/a')} | actuals {lq}"
@@ -1701,9 +2131,9 @@ def main(raw_path, out_path):
                   + (f" | consensus updated {max(est_dates)}" if est_dates
                      else " | consensus date not reported" if broker_counts
                      else " | quarter consensus unavailable")
-                  + (f" ({min_brokers}-{max(broker_counts)} brokers)" if broker_counts else "")
                   + (f" | valuation as of {val_dates[-1]}" if val_dates else "")
                   + (f" | multiples basis: P/E {pe_basis or 'n/a'}, EV/EBITDA {ev_basis or 'n/a'}")
+                  + (f" | short interest as of {_si_rec['as_of']} (FINRA)" if _si_rec.get("as_of") else "")
                   + " | Source: InSync MCP")
 
     _mt = meta.get("match_type")
@@ -1733,12 +2163,17 @@ def main(raw_path, out_path):
 
     out = {
         "computed_by": f"company-tearsheet-skill v{SKILL_VERSION} / compute_tearsheet.py — all figures deterministic; LLM merges prose only",
+        "money_unit": money_unit,
         "key_financials": key_financials,
         "operational_kpis": operational_kpis,
         "kpi_universe": raw.get("kpi_universe", []),
+        "kpi_basis": kpi_basis,
         "market_snapshot": market_snapshot,
+        "short_interest": _si_rec,
         "valuation_metrics": valuation_metrics,
         "comparable_companies": comparable_companies,
+        **({"peer_fx_note": peer_fx_note} if peer_fx_note else {}),
+        **({"peer_no_data": True} if peer_no_data else {}),
         "provenance": provenance,
         "master_context": ({"val_preference": master.get("val_multiples"),
                             "master_peers": master.get("peers"),

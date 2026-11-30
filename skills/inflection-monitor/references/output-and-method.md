@@ -142,7 +142,7 @@ folder. The page refers to "the audit record for this run" rather than a JSON th
 ships with the note, so it makes no claim about a file the reader does not receive; if
 a reviewer asks for the audit JSON or the QC summary, provide it then, on request.
 
-**Page 1.** The house header: the InSync logo (the render stops without it),
+**Page 1.** The house header: the InSync logo (when the asset is missing the note renders without it and warns),
 *[Company] ([Ticker]) / Inflection Monitor / Reported Financial & Operating Momentum |
 [Quarter]*, then five fields, each fact once: Sector (the InSync sub-industry), Quarter
 End with the fiscal quarter ("30 Jun 2026 (fiscal 2Q26)", from the source's
@@ -279,12 +279,28 @@ tag-only, the sweep is relevance-ranked, and neither is a certified inventory.
 Every printed figure is rounded once, half-up on its decimal text (Excel ROUND: 2.675 is
 2.68, 12.25 is 12.3), and a negative carries the U+2212 minus before the symbol
 ("−$1.20B", "−1.2%", "−35 bps"); a figure that rounds to zero prints unsigned.
-Money is $M, $B or $T at two decimals, one unit per row (a year-ago level shares the
-latest level's unit); per-share and multiples two decimals; percentages and pp one
-decimal, two for a rate level (not a reported growth rate) whose largest reading is under 5%; bps whole. A growth rate
-printed beside both of its money levels (base of $1B or more) is computed from the two
-printed levels, and the printed pace change is the gap between the two printed growth
-rates. Scores, z-scores, the unusualness band, ranks and every threshold use the full
+Money in a table or a tile (the quarter strip) prints in ONE company unit per report: the most
+common magnitude letter (k, M, B or T, by size as InSync gives it) among every money figure the
+report's tables and tiles print; a tie goes to the smaller unit. k and M print whole with
+thousands separators, B and T at two decimals ("1,035.67"). In a table the cell is a plain number
+("22,970", "−12,570") and the unit sits outside it: when every row carrying a figure in the
+table's money columns is money in one currency, in those columns' headers ("Latest ($M)",
+"Latest (KRW T unless stated)" when a row states its own unit); when money rows sit beside %, x,
+counts or another currency, on each money row's name ("Memory - Revenue (KRW T)"), the other rows
+keeping their own marks. An ISO code with no symbol takes a space ("(IDR M)"). A money row whose
+figures would print 0 or 0.00 in the company unit or
+that needs more than 9 digits before the point keeps its own most common letter, named on the row
+("Smartphone EBIT (₩B)"). Per-share, per-unit and count rows in the level columns (EPS, DPS, ASP,
+deliveries) take their own most common letter, never the company unit, named on the row with the
+currency ("Adjusted EPS (₩ k)", "EPS ($)", "Total Deliveries (k)"), cells at two decimals. A
+tile is standalone and keeps the symbol and the letter on its figure ("$22,970M", "₩1,248.52T");
+the same row exception applies to the one tile. Sentence cells inside a table (the guide "Change
+this year" column, the monitor table's facts) are prose: they print exactly as written, in the prose format ("$201.28B"), never re-printed in the table unit. Prose (bullets, notes, the
+deep-dive lines, the chat summary) keeps "$22.97B": $M, $B or $T at two decimals. Per-share
+and per-unit amounts in prose (EPS, averages, prices) and multiples are two decimals; percentages and
+pp one decimal, two for a rate level (not a reported growth rate) whose largest reading is
+under 5%; bps whole. Growth rates are computed from the full values, and the
+printed pace change is the gap between the two printed growth rates. Scores, z-scores, the unusualness band, ranks and every threshold use the full
 values. Quoted guidance text is reproduced as given.
 
 ## When nothing inflected

@@ -9,28 +9,15 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from jscompat import js_to_fixed
 
-VERSION = "2.5.2"
+VERSION = "2.5.10"
 
 STRICT_DEFAULT = True
 _env = os.environ.get("REV_STRICT")
 STRICT_CHECKS = True if _env == "1" else False if _env == "0" else STRICT_DEFAULT
 
-CUR_RE = re.compile(r"^(\$|€|£|¥|₹|₩|[A-Z]{2,3}\$?)(?=\s*-?[\d.])")
-
-
-def cur_token(s):
-    if s is None:
-        return None
-    from jscompat import js_str
-    m = CUR_RE.search(js_str(s).strip())
-    return m.group(1) if m else None
-
 
 def cur_sym(t):
     return "$" if (t is None or t == "$" or t == "USD" or t == "US$") else t
-
-
-CUR_PAT = r"(?:\$|€|£|¥|₹|₩|[A-Z]{2,3}\$?)"
 
 
 def hu_fixed(x, d=0):
@@ -39,10 +26,6 @@ def hu_fixed(x, d=0):
         return js_to_fixed(x, d)
     q = Decimal(repr(x)).quantize(Decimal(1).scaleb(-d), rounding=ROUND_HALF_UP)
     return format(abs(q) if q == 0 else q, "f")
-
-
-def locale_int(v):
-    return format(int(Decimal(hu_fixed(v, 0))), ",")
 
 
 class MoneyFmt:
@@ -54,6 +37,10 @@ class MoneyFmt:
         self.unitHeader = "$M" if sym == "$" else (sym + " M" if code else sym + "M")
         self.deltaHeader = ("Δ$ since print" if sym == "$" else
                             ("Δ " + sym + " since print" if code else "Δ" + sym + " since print"))
+
+    def unit_header(self, letter="M"):
+        """Evidence-table unit label for a magnitude letter (k, M, B or T; house unit rule): "$B", "CNY M", "₩T"."""
+        return self.unitHeader[:-1] + (letter if letter in ("k", "M", "B", "T") else "M")
 
     def _amt(self, a):
         a = abs(a)

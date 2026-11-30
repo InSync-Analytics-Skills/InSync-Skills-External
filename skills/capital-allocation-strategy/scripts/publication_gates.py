@@ -341,26 +341,3 @@ def _describe(manifest, failed):
                        % (d["coverage"] * 100, ", ".join(d["missing"])))
     return "\n".join(out)
 
-
-def format_manifest(manifest):
-    order = ["G3_metric_consistency", "G5_score_coverage", "G8_template_leakage",
-             "G9_missing_not_zero"]
-    names = {"G3_metric_consistency": "Metric consistency (one value per label)",
-             "G5_score_coverage": "Score coverage",
-             "G8_template_leakage": "Sector template integrity",
-             "G9_missing_not_zero": "No derived value from an unavailable input"}
-    rows = []
-    for g in order:
-        if g not in manifest:
-            continue
-        d = manifest[g]
-        note = ""
-        if g == "G5_score_coverage":
-            note = "%.0f%% of required metrics available - %s" % (d["coverage"] * 100, d["status"])
-        elif g == "G3_metric_consistency" and not d["passed"]:
-            note = "; ".join(c["label"] + ": " + c["detail"] for c in d["contradictions"])
-        elif g == "G8_template_leakage" and not d["passed"]:
-            note = ", ".join(h["term"] for h in d["hits"])
-        rows.append({"gate": g.split("_")[0], "check": names[g],
-                     "result": "Pass" if d.get("passed", True) else "Fail", "note": note})
-    return rows

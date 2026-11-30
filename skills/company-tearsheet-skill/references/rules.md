@@ -63,10 +63,39 @@ quote. `n/m` renders in body grey via the renderer's single `NEUTRAL_CELL` test,
 
 ### 7.10b Rounding (house rule)
 
-Half-up, once; zero prints unsigned, grey; negatives `−`. 2 dp: money, per-share, multiples,
-K/M/B counts; % 1 dp (2 on a rate row below 5%); bps whole; one money unit per row. Printed Y/Y,
-margins, the FY2 growth box (vs FY1; FY1 keeps YOY_GROWTH, its FY0 base is unprinted), premiums, PEG and Beat/Miss/In-line use the
-printed levels; bases under $1B or 1.00/share, and bps, use full values.
+Half-up, once; zero prints unsigned, grey; negatives `−`. Money in tables and boxes: the
+report's one unit (§7.10c; k/M whole, B/T 2 dp). 2 dp: per-share, per-unit, counts, multiples;
+% 1 dp (2 on a rate row below 5%); bps whole. Table Y/Y and margins use full values; the FY2
+growth box (vs FY1; FY1 keeps YOY_GROWTH, its FY0 base is unprinted), premiums, PEG and
+Beat/Miss/In-line use the printed levels; bases under $1B or 1.00/share, and bps, use full
+values.
+
+### 7.10c Money units (house unit rule, 2026-11-20)
+
+1. **One unit per report.** Money in Key Financials, the Operational KPIs and the MARKET CAP box
+   prints in ONE unit: the most common magnitude letter InSync returned (v5: the letter in the
+   VALUE string, `KRW175.2871T` -> T; V6: the letter in `value_formatted`, else derived from the
+   full value) among the money levels the two tables print (Key Financials Latest and the money
+   KPIs' Latest Q). A tie goes to the smaller unit (k < M < B < T). k and M print whole, B and T at
+   2 dp, thousands separators, rounded half-up once: `1,265`, `175.29`, `−60`.
+2. **Where the unit goes.** Once, in the table header, with the mark the sheet uses: under
+   `Latest` in Key Financials and in the `OPERATIONAL KPIs` band title, `(₩T unless stated)`,
+   `($M unless stated)`; an ISO code with no symbol takes a space (`(IDR M unless stated)`).
+   Cells print plain numbers (a true minus). Never converted.
+3. **Row exception.** A money row whose figures would print as `0.00` / `0` in that unit, or need
+   more than 9 digits before the point, or that is in another currency, keeps its own most common
+   letter, on its name: `Smartphone EBIT (₩B)` (the KPI table's `unit` field; Key Financials'
+   `metric`). Its cells use that letter's decimals.
+4. **MARKET CAP box.** The company unit with mark and letter in the box: `₩1,248.52T`,
+   `$9,877M`; the same row exception applies to the box on its own (another currency included).
+5. **Per-share, per-unit and counts** (EPS, ARPU, revenue per user, production, shares): their
+   own most common letter (actual and estimate), named on the row with the mark, 2 dp:
+   `EPS (Adj) (₩ k)` 11.46, `EPS (GAAP) ($)` 0.27, `ARPU ($)` 9.87. A currency KPI under 1M
+   (or k) is per-unit. A KPI with its own `unit_divisor` keeps the unit named in its label.
+6. **Unchanged:** %, multiples, bps, the share price, prose and charts. Deltas print in their
+   row's unit; Y/Y and margins come from the full values. Prose keeps its usual form
+   (`$22.97B`, `KRW 195.30T`): quote the row's `prose` field (magnitude-adaptive). compute
+   writes the cells and `money_unit`; the renderer only places them (no fit test, no fallback).
 
 
 ### 7.11 The target's row in `peers`
@@ -132,7 +161,7 @@ warns (§7.3).
 | Section | Content | Source |
 |---------|---------|--------|
 | Masthead | **FORMAT LOCKED** — gray outline box (#C9C9C9) on white; logo 59×46px left; "InSync Analytics" at 16.5pt + "Company (TKR) - Period" in Georgia; product name large Georgia bold right with orange "Prepared:" and "Expected Earnings Date:" labels; full-width 2.5pt orange rule below. Do NOT alter geometry, fonts, sizes or colors without explicit approval. Payload slots: `product_name`, `period` | payload + assets |
-| Market Snapshot | Price (as-of), Mkt Cap, 52W Position, Next Earnings, FY1+FY2 EPS Gr. Multiples live ONLY in the Valuation bar | **computed.json** |
+| Market Snapshot | Price (as-of, plus short interest on the PRICE context line: `SI 3.0d / 3.79%`; non-US company `SI 4.6d`; none `SI n/a`, non-US `SI n/a (US listings only)`), Mkt Cap, 52W Position, Next Earnings, FY1+FY2 EPS Gr. Multiples live ONLY in the Valuation bar | **computed.json** |
 | Business Overview | 3-4 sentences | AI prose |
 | Key Financials | Up to 7 rows incl. Gross Margin | **computed.json** |
 | Operational KPIs | Up to 6 rows with Tier (T1 or S), vs Est, Y/Y, Trend | **computed.json** + model trend labels |

@@ -12,7 +12,7 @@ decisions for the company and let them drive the note.
 4. **Core Investment Debate** — the question this print must speak to.
 
 **The Primary KPI comes from the live InSync MCP, resolved by the Step 0 MCP KPI Resolution
-Ladder (`mcp_top_kpi` -> `mcp_kpi_tier` -> `mcp_discovery`), never from a local file.**
+Ladder (`mcp_top_kpi`, else `kpi_rank`), never from a local file.**
 Decisions 2 to 4 (margin / guidance / debate) come from the sector rules below, keyed on
 the `insync_subindustry` returned by `search_tickerid`. The Core Debate is a
 sector-templated question — refine it with the quarter's actual variant.
@@ -136,8 +136,7 @@ variable read from `get_guidance(latest=true)`. Proving them shows three pattern
    the company says is not what `get_actuals` returns.
 3. **A real estate developer can return nothing for the whole ladder** (`IS_P_114-M`,
    `IS_P_110-M`, `IS_P_106-M`) and have an EMPTY `top_kpi` set. Its margin is then the reported
-   `IS_P_109-M`, which carries an asterisk under the adjusted-first rule, and its KPIs need Tier 2
-   or Tier 3.
+   `IS_P_109-M`, which carries an asterisk under the adjusted-first rule, and its KPIs come from `kpi_rank`.
 
 **All of this is recorded and gated.** The row you matched, the margin ltcode and its
 `get_actuals` proof, whether `get_guidance` returned rows, and every margin substitution go into the
@@ -146,16 +145,13 @@ margin code or a table-sourced guidance variable on an issuer that guides live, 
 matched at all. This table is therefore not a rule someone has to remember to follow: a run
 that ignores it either fails or says so on the page.
 
-## Tier 3 discovery keyword sets (`mcp_discovery`)
+## KPI search keyword sets (`kpi_rank`)
 
-Used ONLY when the MCP returns zero KPI-tagged line items at every tier for a ticker (a
-tagging gap, not a data gap — the operating series exist untagged). Pass the row's keywords
-to `search_lineitem` with **no filter**, max 15 keywords per search, then prove each
-candidate ltcode with `get_actuals` for the printed quarter AND the year-ago quarter.
-Discard anything that does not return both. Cap the surviving universe at 6, ordered by the
-Rule 12 sector spine.
+Used ONLY when `top_kpi` returns zero rows for a ticker. Pass the row's keywords to `search_lineitem`
+with no filter (max 15 keywords), next to the `queries='all'` search; `kpi_gate.py --rank` then ranks every
+line found (SKILL.md Step 0).
 
-| `insync_subindustry` contains | Discovery keywords (no filter) |
+| `insync_subindustry` contains | `kpi_rank` search keywords (no filter) |
 |---|---|
 | semiconductors | **gross margin** `IS_P_106-M` | next-Q revenue + gross margin | AI/data-center structural vs cyclical; inventory |
 | technology hardware | gross margin `IS_P_106-M` | next-Q revenue + gross margin | unit demand / mix / cycle |
@@ -188,10 +184,6 @@ Rule 12 sector spine.
 | home construction | gross margin `IS_P_106-M` | orders/closings & margin | rates & affordability vs demand |
 | default | operating margin (ex-1x) `IS_P_110-M` | revenue + EPS | growth vs valuation |
 
-Record the keyword set used, every candidate ltcode, and which ones proved out in the
-config's `kpiDiscovery` field. That field is the audit trail; the renderer blocks the build
-if provenance is `mcp_discovery` and it is missing.
-
 **`_S_` codes are per-ticker and must never be reused across issuers.** Any ltcode in the
 `SD_S_`, `IS_S_`, `CF_S_`, `KM_S_`, `RT_S_` or `BS_S_` family is a per-issuer slot, not a
 universal metric: the same `_S_` code can be a subsidiary's capex (a negative cost line) on one
@@ -203,7 +195,7 @@ Step 0 ladder already does this, which is why it is the authority and these tabl
 
 ## Data-availability substitution (ALL tiers — "no data -> next KPI")
 
-The prove-then-include discipline is not Tier-3-only. At EVERY tier, prove each selected KPI with
+The prove-then-include discipline is not `kpi_rank`-only. At EVERY tier, prove each selected KPI with
 `get_actuals` before it is written into the Event Snapshot or the KPI table, and substitute any KPI
 that has no data with the next available one.
 
@@ -217,7 +209,7 @@ that has no data with the next available one.
   that proves out. Keep walking the ranking until the slot is filled.
 - **Primary KPI included:** if the top-ranked KPI is unusable, promote the next proven KPI to Primary
   (still a universe member, so the gate passes). The headline metric is never `n/a`.
-- **Exhaust the universe, then descend the ladder** (Tier 2, then Tier 3 discovery). An `n/a` KPI row
+- **Exhaust the universe, then descend the ladder** (to `kpi_rank`). An `n/a` KPI row
   is a true last resort only — every tier dry, no substitute anywhere — and is disclosed in `kpiCap`.
 - **Audit trail:** log each swap in the config's `kpiSubstitutions` field
   (`dropped`, `droppedLtcode`, `reason`, `replacement`, `replacementLtcode`).
@@ -355,24 +347,18 @@ the same segment code is a cost line on one issuer and a profit line on another.
     DPS and payout, and segment earnings (regulated versus unregulated). Adjusted EPS and DPS are
     mandatory. See the Utilities sector spine above.
   - **REITs:** FFO / AFFO, same-store NOI, occupancy, DPS and payout; value on P/FFO.
-  Capital-intensive and income sectors (Utilities, REITs, Telecom, Energy, Midstream) MUST always
-  surface Capex, FCF or OCF, and DPS / payout in the spine, not only revenue and EPS.
-
-## Worked Tier 3 discovery example
-
-A semiconductor-equipment maker returns zero rows at Tiers 1 and 2, every `tags` field empty.
-Subindustry Semiconductors yields the keywords bookings, backlog, system sales, installed base,
-gross margin. `get_actuals` then proves Bookings Value `KM_P_1011`, Backlog Value `KM_P_1015`,
-System Revenue `SD_P_1046` and two issuer-specific `_S_` segment lines across five consecutive
-quarters, so the KPI table carries a value plus a Y/Y on every row with no `n/a`. Provenance `mcp_discovery`, disclosed in `kpiCap`.
+  Capital-intensive sectors (Utilities, REITs, Telecom, Energy, Midstream, Mining, Steel) MUST always
+  surface Capex, FCF or OCF; income sectors (Utilities, REITs, Telecom) MUST also surface DPS / payout,
+  not only revenue and EPS. A capital-intensive non-payer (oil services, steel, mining, developers)
+  needs no payout line. An income name with no dividend or payout line in InSync (a suspended payer)
+  still builds: the check warns and the note says so in one line.
 
 ## The resolution ladder in full
 
-SKILL.md carries the four-tier summary and the prove-then-include rule; this is the full text.
+SKILL.md carries the summary and the prove-then-include rule; this is the full text.
 
-### MCP KPI Resolution Ladder (deterministic, MCP-only, four tiers)
-Descend ONLY on an empty result. Never skip a tier, never blend two tiers into one universe, and
-never substitute judgement for a tier that returned rows.
+### MCP KPI Resolution Ladder (deterministic, MCP-only)
+Descend ONLY on an empty result, and never substitute judgement for a tier that returned rows.
 
 - **Tier 1 `mcp_top_kpi` (default).** `search_lineitem` with `queries='all'`, `filter='top_kpi'`.
   The returned list (names + ltcodes) IS the KPI universe; the rest are secondary / supporting KPIs
@@ -384,37 +370,25 @@ never substitute judgement for a tier that returned rows.
   `python references/kpi_gate.py --pick-primary "name~tags;name~tags;..."` and use what it returns.
   Where the mechanical answer disagrees with house view, fix the tagging in InSync rather than
   overriding here: overriding reintroduces exactly the variance this removes.
-- **Tier 2 `mcp_kpi_tier`.** If Tier 1 returns zero rows, re-run `queries='all'` with **no filter**
-  (the tool then spans every KPI tier: `top_kpi, company_kpi, driver_kpi, industry_kpi,
-  earnings_flash_kpi`). If rows come back, that is the universe. Choose the Primary KPI by the
-  documented tier priority `top_kpi > company_kpi > driver_kpi > industry_kpi > earnings_flash_kpi`,
-  reading each row's pipe-joined `tags` field. Name the tier actually used in `kpiCap`.
-- **Tier 3 `mcp_discovery`.** If Tier 2 also returns zero rows, the ticker carries no KPI tagging in
-  InSync (a tagging gap, not a data gap: the operating series still exist untagged). Recover them
-  from the MCP by keyword, never from a file and never from memory:
-  1. Take the `insync_subindustry` returned by `search_tickerid` and load its keyword set from
-     `references/kpi-selection-standard.md`.
-  2. Run `search_lineitem` with those keywords and **no filter** (max 15 keywords per search;
-     retry narrower on a ~180s timeout).
-  3. **Prove every candidate before it is allowed in.** Run `get_actuals` on each candidate ltcode
-     for the printed quarter and the four prior quarters. A candidate enters `kpiUniverse` ONLY if
-     it returns a value for the printed quarter AND for the year-ago quarter. An ltcode that
-     returns nothing is DISCARDED, never carried as `n/a`. This is what keeps Rule 11 satisfiable.
-  4. Universe = the proven names, capped at 6, ordered by the sector spine in Rule 12.
-  Disclose the tier in `kpiCap` and in `sources` with one line: "KPI series resolved by InSync
-  line-item discovery; [TICKER] carries no KPI-tier tagging in InSync." Record the keyword set, the
-  candidate ltcodes, and which ones proved out in the config as `kpiDiscovery`.
-- **Tier 4 stop.** If discovery also proves nothing, say so and stop. Do not publish around the gap.
+- **Tier 2 `kpi_rank`.** If Tier 1 returns zero rows, the ticker carries no KPI tags and the shared
+  rule in `references/kpi_rank.py` picks the KPIs, the same rule every InSync skill uses: a bank,
+  insurer, REIT, asset manager, utility or managed-care company takes its sector list; any other
+  company takes its segment and operating lines that have consensus, revenue lines first (largest
+  first), then segment profit lines, then drivers, one line per concept, with ~1,000x unit pairs
+  flagged. `kpi_gate.py --rank` builds the candidates from the saved replies (`search_tickerid`, the
+  `queries='all'` search and the keyword search above), names the ltcodes to probe, then takes the
+  ranked list from the top, keeping lines with a printed and a year-ago actual and printed-quarter
+  consensus, up to 6. Paste its output whole as `kpiRank`; the model never writes the list.
+- **Tier 3 no KPI.** If `--rank` returns an empty universe, record `kpiProvenance: "none"`, an empty
+  `kpiUniverse` and the `--rank` JSON as `kpiRank`, and build on the financial spine. The renderer drops the
+  Section 6 KPI table and writes the disclosure into its caption; the gap is never silent.
 
-A Tier 3 walkthrough (zero rows at Tiers 1 and 2, five KPIs recovered by keyword and proved
-against `get_actuals`) is under "Worked Tier 3 discovery example" above.
-
-Provenance is disclosed, never hidden. Tiers 2 and 3 are a widening of WHICH MCP endpoint supplies
+Provenance is disclosed, never hidden. Tier 2 is a widening of WHICH MCP endpoint supplies
 the KPIs, not a relaxation of the MCP-only rule, so the anti-hallucination guarantee is unchanged:
 every name and every number still traces to a live MCP call recorded in the config.
 
 ### Data-availability substitution (ALL tiers, MANDATORY — "no data -> next KPI")
-Prove-then-include applies at EVERY tier, not just discovery. Before a KPI enters the Event Snapshot
+Prove-then-include applies at EVERY tier, `mcp_top_kpi` and `kpi_rank` alike. Before a KPI enters the Event Snapshot
 or the KPI Hierarchy, run `get_actuals` on its ltcode for the printed quarter, the year-ago quarter
 and the trailing four.
 
@@ -432,5 +406,5 @@ and the trailing four.
   "no year-ago anchor" | "zero-broker consensus", replacement, replacementLtcode}]`. A KPI
   whose pre-print consensus rests on 0 brokers is swapped the same way, for the next-ranked KPI that
   has a consensus from 1 or more; if none has, it is kept and prints ungraded. Keep a minimum of 2 company-specific KPIs
-  after substitution. A KPI kept despite a partial history is NOT a substitution and is not logged.
+  after substitution where the universe has two (a one-member universe warns and builds). A KPI kept despite a partial history is NOT a substitution and is not logged.
 

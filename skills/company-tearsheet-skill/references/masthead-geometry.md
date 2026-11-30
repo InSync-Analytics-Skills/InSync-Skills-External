@@ -1,5 +1,5 @@
 > **SUPERSEDED — historical only.** The normative masthead spec is
-> `references/MASTHEAD-STANDARD.md` (v2.0) plus `common/brand.json` → `masthead`, and the
+> `references/masthead-standard.md` (v2.0) plus `common/brand.json` → `masthead`, and the
 > geometry is enforced on the rendered PDF by `references/check_masthead.py`. This v1.0
 > document already disagreed with every shipped renderer before v7.1.0 (it puts the brand
 > top-right and the company name at 22-24pt; the library puts the brand left of the company

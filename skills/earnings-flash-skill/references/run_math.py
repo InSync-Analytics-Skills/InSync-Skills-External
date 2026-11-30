@@ -16,6 +16,7 @@ Input JSON schema (LLM writes this from raw MCP responses):
       "get_estimates": { ... raw MCP response ... },
       "get_valuation": { ... },
       "get_market_data": { ... },
+      "get_short_interest": { ... },   # optional; absent = "Short Interest: n/a"
       "get_call_date": { ... },
       "get_guidance":  { ... }
     }
@@ -39,7 +40,6 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 
-_FFO_CODES = ("CF_P_209", "CF_P_202", "CF_P_203")
 
 FINANCIAL_METRICS = [
     {"name": "Total Revenue",        "ltcodes": ["IS_P_101"]},
@@ -62,17 +62,23 @@ MIN_KPIS = 3
 
 
 
+ISO_4217_CODES = tuple("""
+    AED AFN ALL AMD AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD
+    BND BOB BOV BRL BSD BTN BWP BYN BZD CAD CDF CHE CHF CHW CLF CLP
+    CNY COP COU CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD
+    FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR
+    IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK
+    LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK
+    MXN MXV MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR
+    PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SOS
+    SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH
+    UGX USD USN UYI UYU UYW UZS VED VES VND VUV WST XAF XCD XCG XOF
+    XPF YER ZAR ZMW ZWG
+""".split()) + ("RMB", "HRK")
 _CUR_RE = re.compile(
     r'^\s*(R\$|A\$|C\$|HK\$|NT\$|[$\u20ac\u00a3\u00a5\u20b9\u20a9\u20bd\u20ba]|'
     r'GBPence|GBp|ZARc|USCents|USDc|EURc|'
-    r'EUR|GBP|CHF|DKK|SEK|NOK|CAD|JPY|BRL|MXN|CLP|COP|ARS|PEN|ZAR|INR|IDR|'
-    r'KRW|TWD|HKD|CNY|RMB|SGD|AUD|NZD|PLN|TRY|ILS|AED|SAR|THB|PHP|MYR|'
-    r'USD|HUF|CZK|RON|BGN|HRK|ISK|RSD|MKD|BAM|ALL|MDL|BYN|UAH|KZT|AZN|GEL|AMD|'
-    r'UZS|MNT|VND|KHR|LAK|MMK|BND|PKR|BDT|LKR|NPR|MOP|'
-    r'EGP|NGN|KES|GHS|TZS|UGX|ZMW|BWP|MUR|MAD|TND|DZD|'
-    r'QAR|KWD|BHD|OMR|JOD|'
-    r'JMD|TTD|BSD|BBD|DOP|GTQ|CRC|HNL|NIO|PAB|UYU|PYG|BOB|VES|'
-    r'FJD|PGK)\s*', re.I)
+    + "|".join(ISO_4217_CODES) + r')\s*', re.I)
 _MINOR_UNITS = ("GBPence", "GBp", "ZARc", "USCents", "USDc", "EURc")
 _PCT_RE = re.compile(r'%\s*$')
 _MAG_RE = re.compile(r'([TBMK])\s*$', re.I)
@@ -667,8 +673,6 @@ def learn_shape(raw: Any) -> Optional[Dict[str, Any]]:
     if mm:
         mag = mm.group(1).upper()
         s = _MAG_RE.sub("", s).strip()
-    dec_part = str(raw).rstrip("%").split(".")[-1] if "." in str(raw) else ""
-    dec = len(re.sub(r"\D.*$", "", dec_part))
     _has_frac = "." in str(raw)
     _floor = 2 if (cur_out or _has_frac) else 0
     return {"cur": cur_out, "mag": mag, "pct": pct,
@@ -735,21 +739,8 @@ def _merge_row_shape(cur: Optional[Dict[str, Any]],
             if s and s.get("dec") is not None]
     if decs:
         out["dec"] = max(decs)
+    out["mags"] = [s.get("mag") or "" for s in (cur, est, pri) if s]
     return out
-
-
-def _verdict_at(a: Optional[float], e: Optional[float], is_pct: bool) -> Optional[str]:
-    if a is None or e is None:
-        return None
-    if is_pct:
-        d = a - e
-        t = PCT_BEAT_MISS_THRESHOLD_PPT
-        return "Beat" if d >= t else ("Miss" if d <= -t else "In-Line")
-    if not e:
-        return None
-    dp = (a - e) / abs(e) * 100.0
-    t = BEAT_MISS_THRESHOLD * 100
-    return "Beat" if dp >= t else ("Miss" if dp <= -t else "In-Line")
 
 
 def _row_shape(shape: Optional[Dict[str, Any]],
@@ -775,6 +766,24 @@ def fmt_pct(p: Optional[float]) -> str:
         return "N/A"
     s = _r(abs(p), 1)
     return ("\u2212" if (p < 0 and s != "0.0") else "+") + s + "%"
+
+
+def _table_pct(var, full):
+    """Table Delta %: from the printed levels, 1 dp. Only when that 1 dp figure would contradict
+    the verdict (which always comes from the full values), the exact % prints with 2 dp, e.g.
+    +0.45% beside In-Line, so the row never reads +0.5% next to In-Line."""
+    s = fmt_pct(var.get("delta_pct"))
+    p, v = var.get("delta_pct"), var.get("beat_miss")
+    if p is None or v not in ("Beat", "Miss", "In-Line") or not isinstance(full, dict):
+        return s
+    a, e = full.get("actual"), full.get("estimate")
+    if a is None or not e:
+        return s
+    if (v == "In-Line") == (float(_r(abs(p), 1)) < BEAT_MISS_THRESHOLD * 100):
+        return s
+    fp = (a - e) / abs(e) * 100.0
+    t = _r(abs(fp), 2)
+    return ("−" if (fp < 0 and t != "0.00") else "+") + t + "%"
 
 
 def fmt_yoy(var: Dict[str, Any]) -> str:
@@ -948,16 +957,30 @@ def calendar_shape_gate(mcp_call_date, resolved_period):
             f"for {labels[0]} and re-run with it if rows come back."]
 
 
-def ticker_resolution_gate(provenance, requested_ticker, as_of_date=None):
+def ticker_resolution_gate(provenance, requested_ticker, as_of_date=None, resolver_rows=None):
     prov = provenance or {}
     res = prov.get("ticker_resolution")
+    filled = []
+    if (not isinstance(res, dict) or not res) and resolver_rows:
+        _rq = str(requested_ticker or "").strip().upper()
+        _rw = [r for r in resolver_rows if isinstance(r, dict)]
+        _row = next((r for r in _rw if str(r.get("ticker") or "").strip().upper() == _rq),
+                    _rw[0] if len(_rw) == 1 else None)
+        if _row:
+            res = {"match_type": _row.get("match_type"), "returned_ticker": _row.get("ticker"),
+                   "company_name": _row.get("company_name"),
+                   "latest_fiscal_quarter": _row.get("latest_fiscal_quarter"),
+                   "latest_quarter_end_date": _row.get("latest_quarter_end_date")}
+            filled = ["[ticker resolution filled] provenance.ticker_resolution was absent; it was "
+                      "read from the saved %s reply (%s / %s, match_type=%s)."
+                      % ("search_tickerid", res["returned_ticker"], res["company_name"], res["match_type"])]
     if not isinstance(res, dict) or not res:
-        return ["[ticker resolution unrecorded] provenance.ticker_resolution is absent, so "
-                "nothing can confirm search_tickerid returned an EXACT ticker match. Record "
-                "match_type, returned_ticker, company_name, latest_fiscal_quarter and "
-                "latest_quarter_end_date VERBATIM from the search_tickerid row that produced "
-                "ticker_id, then re-run."]
-    out = []
+        return ["[ticker resolution unrecorded] provenance.ticker_resolution is absent and no "
+                "saved resolver reply holds the ticker, so the build continues without "
+                "confirming an EXACT ticker match; say so in the final message. "
+                "Record match_type, returned_ticker, company_name, latest_fiscal_quarter and "
+                "latest_quarter_end_date from the search_tickerid row next time."]
+    out = list(filled)
     mt = str(res.get("match_type") or "").strip().lower()
     got = str(res.get("returned_ticker") or "").strip() or "?"
     nm = str(res.get("company_name") or "").strip() or "?"
@@ -1033,6 +1056,10 @@ def kpi_ladder_gate(provenance, kpi_mapping):
                        f"provenance.tiers_checked={tiers} does not include the keyword sweep. "
                        f"Rung 5 is only reachable when rung 4 came back EMPTY. Run the "
                        f"keyword sweep before dropping the operating block.")
+    if prov.get("kpi_basis"):
+        out.append(f"[kpi rank] no top_kpi tags, so kpi_rank.py chose the KPIs (basis {prov['kpi_basis']}"
+                   + (f", {prov['kpi_sector']} list" if prov.get("kpi_sector") else "") + ").")
+        out.extend(prov.get("kpi_rank_warnings") or [])
     return out
 
 
@@ -1063,7 +1090,7 @@ def kpi_admission_gate(kpi_mapping):
 
 
 
-KPI_TIERS = ("top_kpi", "company_kpi", "industry_kpi", "keyword", "ungraded")
+KPI_TIERS = ("top_kpi", "company_kpi", "industry_kpi", "keyword", "ranked", "ungraded")
 _HEADLINE_TIER = "top_kpi"
 
 
@@ -1160,6 +1187,71 @@ def build_market_prices(mcp_md: Dict[str, Any], call_date_iso: str = "") -> Dict
     return out
 
 
+_US_PLACES = {"US", "USA", "U.S.", "U.S.A.", "UNITED STATES", "UNITED STATES OF AMERICA"}
+_SI_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def company_is_us(region: Any = None, country: Any = None) -> Optional[bool]:
+    """True/False from the ticker lookup's country (else its region); None when unknown."""
+    for v in (country, region):
+        s = str(v or "").strip().upper()
+        if not s:
+            continue
+        if s in _US_PLACES:
+            return True
+        if s in ("NORTH AMERICA", "AMERICAS"):
+            continue
+        return False
+    return None
+
+
+def _si_field(row: Dict[str, Any], key: str) -> Any:
+    for k, v in row.items():
+        if str(k).lower() == key:
+            return v
+    return None
+
+
+def _si_num(v: Any) -> Optional[float]:
+    if v is None or isinstance(v, bool) or str(v).strip() == "":
+        return None
+    try:
+        return float(str(v).replace(",", "").replace("%", "").strip())
+    except ValueError:
+        return None
+
+
+def _si_date(v: Any) -> Optional[str]:
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", str(v or "").strip())
+    if not m or not 1 <= int(m.group(2)) <= 12:
+        return None
+    return "%s %d, %s" % (_SI_MONTHS[int(m.group(2)) - 1], int(m.group(3)), m.group(1))
+
+
+def build_short_interest(mcp_si: Any, is_us: Optional[bool] = None) -> Dict[str, Any]:
+    na = "Short Interest: n/a" + (" (US listings only)" if is_us is False else "")
+    out: Dict[str, Any] = {"text": na, "status": "not_fetched" if not mcp_si else "no_data",
+                           "source": "get_short_interest"}
+    rows = [r for r in _rows(mcp_si) if isinstance(r, dict) and _si_field(r, "settlement_date")]
+    if not rows:
+        return out
+    rows.sort(key=lambda r: str(_si_field(r, "settlement_date"))[:10], reverse=True)
+    r = rows[0]
+    days, date = _si_num(_si_field(r, "days_to_cover")), _si_date(_si_field(r, "settlement_date"))
+    if days is None or not date:
+        out["status"] = "unparsed"
+        return out
+    pct = _si_num(_si_field(r, "pct_shares_outstanding"))
+    show_pct = pct is not None and is_us is not False
+    body = "%s days" % _r(days, 1) + (" / %s%% of float" % _r(pct, 2) if show_pct else "")
+    out.update(text="Short Interest: %s (as of %s)" % (body, date), status="ok",
+               settlementDate=str(_si_field(r, "settlement_date"))[:10], daysToCover=days,
+               pctFloat=pct if show_pct else None,
+               pctDropped=("adr" if pct is not None and is_us is False else
+                           "null" if pct is None else None))
+    return out
+
+
 
 
 _LOWER_IS_BETTER_TERMS = (
@@ -1239,6 +1331,8 @@ def _polarity_declared(name, ltcode):
 
 
 _SEGMENT_PREFIXES = ("SD_S_", "KM_S_")
+_REG_GENERIC = {"ex", "1x", "items", "adj", "adjusted", "total", "the", "and", "of", "us",
+                "incl", "excl", "a", "in", "for"}
 
 
 def _registry_entry(ltcode, mcp_name=None):
@@ -1249,9 +1343,9 @@ def _registry_entry(ltcode, mcp_name=None):
         lbl = (entry.get("label") or entry.get("name") or "").strip().lower()
         got = str(mcp_name).strip().lower()
         if lbl and got:
-            a = set(re.sub(r"[^a-z0-9 ]", " ", lbl).split())
-            b = set(re.sub(r"[^a-z0-9 ]", " ", got).split())
-            if not (a & b):
+            a = set(re.sub(r"[^a-z0-9 ]", " ", lbl).split()) - _REG_GENERIC
+            b = set(re.sub(r"[^a-z0-9 ]", " ", got).split()) - _REG_GENERIC
+            if not a or len(a & b) * 2 < len(a):
                 return None
     return entry
 
@@ -1303,6 +1397,179 @@ def page_basis(fin_ltcodes, names) -> str:
     return "Mixed basis (Adjusted and GAAP)"
 
 
+def _grade(name: str, ltcode: str, is_pct: bool, full, printed, small, small_delta: bool) -> Dict[str, Any]:
+    actual, estimate, prior = full
+    var = compute_variance(*printed, is_pct=is_pct)
+    whole = compute_variance(actual, estimate, prior, is_pct=is_pct)
+    var["beat_miss"] = whole.get("beat_miss")
+    if small(estimate):
+        var.update({k: whole.get(k) for k in (("delta_abs", "delta_pct") if small_delta else ("delta_pct",))})
+    if small(prior) or (is_pct and actual is not None and prior is not None):
+        var.update({k: whole.get(k) for k in ("yoy_pct", "yoy_bps", "yoy_nm")})
+    if (ltcode.startswith(KPI_TIER_PREFIXES) and var.get("beat_miss") in ("Beat", "Miss", "In-Line")
+            and not _polarity_declared(name, ltcode)):
+        var["beat_miss"] = NOT_APPLICABLE
+    if _lower_is_better(name, ltcode) and var.get("beat_miss") in ("Beat", "Miss"):
+        var["beat_miss"] = "Miss" if var["beat_miss"] == "Beat" else "Beat"
+    return var
+
+
+_TABLE_KEYS = ("priorActual", "currentActual", "currentEstimate", "deltaAbsolute")
+UNIT_DIV = {"": 1.0, "K": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
+_UNIT_ORDER = ("", "K", "M", "B", "T")
+LETTER_FROM_VALUE = False
+
+
+def value_letter(v: Optional[float]) -> str:
+    a = abs(v or 0.0)
+    return "T" if a >= 1e12 else "B" if a >= 1e9 else "M" if a >= 1e6 else "K" if a >= 1e3 else ""
+
+
+def most_common_letter(letters) -> str:
+    c = Counter(str(x or "").upper() for x in letters)
+    if not c:
+        return ""
+    top = max(c.values())
+    return min((k for k, n in c.items() if n == top),
+               key=lambda k: _UNIT_ORDER.index(k) if k in _UNIT_ORDER else 0)
+
+
+def _row_letters(sh: Dict[str, Any], vals) -> List[str]:
+    present = [v for v in vals if v is not None]
+    if LETTER_FROM_VALUE:
+        return [value_letter(v) for v in present]
+    mags = list(sh.get("mags") or [])
+    return [str(m or "").upper() for m in mags] if mags else [str(sh.get("mag") or "").upper()] * len(present)
+
+
+def _shown_letter(letter: str) -> str:
+    return "k" if letter == "K" else letter
+
+
+def money_unit_label(sym: str, letter: str) -> str:
+    return f"{sym}{' ' if (len(sym) == 3 and sym.isalpha()) else ''}{_shown_letter(letter)}"
+
+
+def unit_tag(cur: str, letter: str, money: bool = False) -> str:
+    sym = str(cur or "").strip()
+    if money:
+        return f"({money_unit_label(sym, letter)})"
+    parts = [p for p in (sym, _shown_letter(letter)) if p]
+    return f"({' '.join(parts)})" if parts else ""
+
+
+_TAG_RE = re.compile(r"\((?:([^\w\s()]{1,3}|[A-Z]{3}|[A-Z]{1,2}\$|GBp)\s?)?([kMBT])?\)\s*$")
+
+
+def unit_from_tag(name: str) -> Optional[str]:
+    """The letter a scorecard row-name tag carries ("(₩B)" -> "B", "(₩ k)" -> "K", "($)" -> ""),
+    or None when the name has no unit tag."""
+    m = _TAG_RE.search(str(name or "").replace(MODEL_SOURCED_MARK.strip(), "").rstrip())
+    if not m or not (m.group(1) or m.group(2)):
+        return None
+    return (m.group(2) or "").upper()
+
+
+def _is_money_shape(sh: Optional[Dict[str, Any]], name: str, ltcode: str, mx: float) -> bool:
+    if not sh or sh.get("pct") or not sh.get("cur") or sh.get("mag") not in ("T", "B", "M", "K"):
+        return False
+    if str(sh.get("cur") or "").strip() in _MINOR_UNITS:
+        return False
+    return mx >= 1e6 or not (_PER_UNIT_NAME_RE.search(name or "") or _PER_UNIT_NAME_RE.search(ltcode or ""))
+
+
+def _table_cell(v: Optional[float], div: float, dp: int, is_delta: bool = False) -> str:
+    if v is None:
+        return "N/A"
+    body = _sep(_r(abs(v) / div, dp))
+    if v < 0 and any(ch in "123456789" for ch in body):
+        return "−" + body
+    return ("+" if is_delta else "") + body
+
+
+def _unit_dp(letter: str, money: bool) -> int:
+    return 0 if (money and letter in ("K", "M")) else 2
+
+
+def _needs_own_unit(full, div: float, dp: int) -> bool:
+    for x in full:
+        if x is None or x == 0:
+            continue
+        if abs(x) / div >= 1e9 or not any(ch in "123456789" for ch in _r(abs(x) / div, dp)):
+            return True
+    return False
+
+
+def scorecard_row_unit(full, cur: str, letters, is_money: bool, unit: str = "", band_cur: str = ""):
+    """(letter, row-name tag) for one scorecard row under the unit rule."""
+    if not is_money:
+        letter = most_common_letter(letters)
+        return letter, unit_tag(cur, letter)
+    if cur == band_cur and not _needs_own_unit(full, UNIT_DIV[unit], _unit_dp(unit, True)):
+        return unit, ""
+    own = most_common_letter([l for l in letters if l]) or value_letter(
+        max((x for x in full if x is not None), key=abs))
+    if cur == band_cur and own == unit:
+        return unit, ""
+    return own, unit_tag(cur, own, money=True)
+
+
+def scorecard_cells(full, letter: str, is_money: bool, name: str = "", ltcode: str = ""):
+    """Plain-number table cells for one row in `letter` (k/M whole for money, else 2 dp)."""
+    div, dp = UNIT_DIV[letter], _unit_dp(letter, is_money)
+    floor = 1e9 if letter in ("M", "B", "T") else div
+    small = lambda b: b is not None and abs(b) < floor
+    q = tuple(None if x is None else float(_r(x / div, dp)) * div for x in full)
+    var = _grade(name, ltcode, False, full, q, small, False)
+    cells = {"priorActual": _table_cell(q[2], div, dp),
+             "currentActual": _table_cell(q[0], div, dp),
+             "currentEstimate": _table_cell(q[1], div, dp),
+             "deltaAbsolute": _table_cell(var["delta_abs"], div, dp, True)}
+    return cells, var
+
+
+def apply_scorecard_money(rows: List[Dict[str, Any]], actuals: Dict[str, float],
+                          estimates: Dict[str, float], priors: Dict[str, float],
+                          shapes: Dict[str, Dict[str, Any]]) -> Optional[Dict[str, str]]:
+    money, per_unit = [], []
+    for row in rows:
+        row["table"] = {k: row.get(k) for k in _TABLE_KEYS + ("deltaPercent", "yoyChange")}
+        lt = row.get("ltcode", "")
+        if lt == "COMPUTED":
+            continue
+        name = str(row.get("name") or "").replace(MODEL_SOURCED_MARK, "")
+        a, e, p = actuals.get(lt), estimates.get(lt), priors.get(lt)
+        _reg = _registry_pct(lt, name)
+        sh = shapes.get(lt) or {}
+        if (_reg if _reg is not None else bool(sh.get("pct"))):
+            continue
+        if a is None and e is None and p is None:
+            continue
+        mx = max([abs(x) for x in (a, e, p) if x is not None] or [0.0])
+        cur = str(sh.get("cur") or "")
+        item = (row, name, lt, (a, e, p), cur, _row_letters(sh, (a, e, p)))
+        if _is_money_shape(sh, name, lt, mx):
+            money.append(item)
+        elif cur.strip() or most_common_letter(item[-1]):
+            per_unit.append(item)
+    band_cur = Counter(m[4] for m in money).most_common(1)[0][0] if money else ""
+    unit = most_common_letter([l for m in money if m[4] == band_cur for l in m[-1] if l])
+    if money and not unit:
+        unit = most_common_letter(value_letter(x) for m in money for x in m[3] if x is not None)
+    for is_money, group in ((True, money), (False, per_unit)):
+        for row, name, lt, full, cur, letters in group:
+            letter, tag = scorecard_row_unit(full, cur, letters, is_money, unit, band_cur)
+            cells, var = scorecard_cells(full, letter, is_money, name, lt)
+            row["table"] = dict(cells, deltaPercent=_table_pct(var, row.get("full")), yoyChange=fmt_yoy(var))
+            row["tableUnit"] = letter
+            if tag:
+                row["unitTag"] = tag
+            elif is_money:
+                row["inBandUnit"] = True
+    if not money:
+        return None
+    sym = band_cur.strip()
+    return {"symbol": sym, "unit": unit, "label": f"({money_unit_label(sym, unit)} unless stated)"}
 
 
 def build_metric_row(name: str, ltcode: str, actual: Optional[float],
@@ -1315,21 +1582,18 @@ def build_metric_row(name: str, ltcode: str, actual: Optional[float],
     is_pct = _reg_pct if _reg_pct is not None else bool(shape and shape.get("pct"))
     shape = _row_shape(shape, actual, estimate, prior, is_pct)
     qa, qe, qp = (quantize(x, shape) for x in (actual, estimate, prior))
-    var = compute_variance(qa, qe, qp, is_pct=is_pct)
     _small = lambda b: (b is not None and not is_pct and bool(shape and shape.get("cur"))
                         and abs(b) < (1e9 if shape.get("mag") else 1.0))
-    if _small(estimate) or _small(prior) or (is_pct and actual is not None and prior is not None):
-        full = compute_variance(actual, estimate, prior, is_pct=is_pct)
-        if _small(estimate):
-            var.update({k: full.get(k) for k in ("delta_abs", "delta_pct", "beat_miss")})
-        if _small(prior) or is_pct:
-            var.update({k: full.get(k) for k in ("yoy_pct", "yoy_bps", "yoy_nm")})
+    full = (actual, estimate, prior)
+    var = _grade(name, ltcode, is_pct, full, (qa, qe, qp), _small, True)
     actual, estimate, prior = qa, qe, qp
-    if (ltcode.startswith(KPI_TIER_PREFIXES) and var.get("beat_miss") in ("Beat", "Miss", "In-Line")
-            and not _polarity_declared(name, ltcode)):
-        var["beat_miss"] = NOT_APPLICABLE
-    if _lower_is_better(name, ltcode) and var.get("beat_miss") in ("Beat", "Miss"):
-        var["beat_miss"] = "Miss" if var["beat_miss"] == "Beat" else "Beat"
+    d_txt = fmt(var["delta_abs"], shape, is_delta=True)
+    if (not is_pct and shape and shape.get("mag") in ("T", "B") and None not in full[:2]
+            and full[0] != full[1] and not any(ch in "123456789" for ch in d_txt)):
+        for m in ("B", "M")[("T", "B").index(shape["mag"]):]:
+            d_txt = fmt(full[0] - full[1], dict(shape, mag=m, dec_mag=2), is_delta=True)
+            if any(ch in "123456789" for ch in d_txt):
+                break
     graded = var.get("beat_miss") in ("Beat", "Miss", "In-Line")
     model_sourced = bool(graded and is_model_sourced(source))
     _lb = bool(_lower_is_better(name, ltcode))
@@ -1342,10 +1606,11 @@ def build_metric_row(name: str, ltcode: str, actual: Optional[float],
         "currentActual":   fmt(actual,   shape),
         "currentEstimate": fmt(estimate, shape),
         "priorActual":     fmt(prior,    shape),
-        "deltaAbsolute":   fmt(var["delta_abs"], shape, is_delta=True),
+        "deltaAbsolute":   d_txt,
         "deltaPercent":    fmt_pct(var["delta_pct"]) if not is_pct else NOT_APPLICABLE,
         "yoyChange":       fmt_yoy(var),
         "beatMiss":        var["beat_miss"] or "N/A",
+        "full":            {"actual": full[0], "estimate": full[1], "prior": full[2]},
     }
 
 
@@ -1421,9 +1686,8 @@ def main(in_path: str, out_dir: str, require_estimate: bool = False,
               f"CORRECT - do not re-probe it. Every downstream stage would build zero rows "
               f"and the renderer would fail with 'financialMetrics must be a non-empty "
               f"array'. Unparsed samples: {', '.join(repr(x) for x in _psamp) or 'n/a'}. "
-              f"The usual cause is a currency token absent from _CUR_RE in run_math.py "
-              f"(add it to the 3-letter alternation); the other is a VALUE column that is "
-              f"not a number at all.", file=sys.stderr)
+              f"Every ISO 4217 currency code is recognised, so the cause is a VALUE column "
+              f"that is not a number at all (or a non-ISO currency token).", file=sys.stderr)
         return 5
 
     names: Dict[str, str] = {**prior_names, **est_names, **cur_names}
@@ -1579,7 +1843,7 @@ def main(in_path: str, out_dir: str, require_estimate: bool = False,
     for _m in operating_metrics:
         _m["tier"] = _tier_by_lt.get(_m.get("ltcode"), "unknown")
     _clean_sweep = (len(operating_metrics) >= MAX_KPIS
-                    and all(r.get("tier") == _HEADLINE_TIER
+                    and all(r.get("tier") in (_HEADLINE_TIER, "ranked")
                             for r in operating_metrics[:MAX_KPIS])
                     and all(r.get("currentEstimate") != "N/A"
                             for r in operating_metrics[:MAX_KPIS]))
@@ -1593,6 +1857,8 @@ def main(in_path: str, out_dir: str, require_estimate: bool = False,
             f"ROW CAP — {_cap} operating rows shown. Five are reserved for a clean top_kpi "
             f"sweep (all five tagged top_kpi and all five with consensus); this run did not "
             f"qualify, so it settles at four. Trimmed: {', '.join(_cut)}.")
+    scorecard_unit = apply_scorecard_money(financial_metrics + operating_metrics, cur_actuals,
+                                           estimates, prior_actuals, shapes)
     for _lt, _co in (inp.get("company_reported") or {}).items():
         _ins = cur_actuals.get(_lt)
         if _ins is not None and _co and abs(_ins - _co) / abs(_co) > 0.05:
@@ -1628,7 +1894,7 @@ def main(in_path: str, out_dir: str, require_estimate: bool = False,
             "quote the reported value and its Y/Y only.")
 
     _bench = [(m["name"], m.get("tier") or "unknown")
-              for m in operating_metrics if (m.get("tier") or "unknown") != _HEADLINE_TIER]
+              for m in operating_metrics if (m.get("tier") or "unknown") not in (_HEADLINE_TIER, "ranked")]
     if _bench:
         _by_tier: Dict[str, List[str]] = {}
         for _n, _t in _bench:
@@ -1823,6 +2089,9 @@ def main(in_path: str, out_dir: str, require_estimate: bool = False,
     call_date = inp.get("call_date_iso") or _extract_call_date(mcp.get("get_call_date", {}), period,
                                                                inp.get("as_of"))
     market_prices = build_market_prices(mcp.get("get_market_data", {}), call_date)
+    short_interest = build_short_interest(
+        mcp.get("get_short_interest"),
+        company_is_us(inp.get("company_region"), inp.get("company_country")))
 
     _val_suppressed: List[str] = []
     valuation = _format_valuation(mcp.get("get_valuation", {}), _val_suppressed)
@@ -1834,16 +2103,12 @@ def main(in_path: str, out_dir: str, require_estimate: bool = False,
         if _mc:
             _mkt_ccy = _mc
             break
-    suppress_price_multiples = bool(
-        reported_ccy and _mkt_ccy and _mkt_ccy != reported_ccy)
-    if suppress_price_multiples:
-        valuation = {}
+    _dual_ccy = bool(reported_ccy and _mkt_ccy and _mkt_ccy != reported_ccy)
+    if _dual_ccy:
         warnings.append(
-            f"[valuation currency] the price is quoted in {_mkt_ccy} but this issuer reports "
-            f"in {reported_ccy}. Every price-based multiple (P/E, P/B, P/S, EV/*, dividend "
-            f"and FCF yields) divides one currency by the other, so the ENTIRE valuation "
-            f"anchor has been suppressed. Margin, leverage, coverage and liquidity ratios are "
-            f"currency-immune and remain quotable. Last Close still prints, in its own currency.")
+            f"[valuation currency] the price is quoted in {_mkt_ccy} and this issuer reports in "
+            f"{reported_ccy}. The multiples are InSync's own valuation fields, printed as returned; "
+            f"the valuation line states both currencies. Nothing is converted.")
 
     _home_ccy = _iso_ccy(inp.get("home_currency")) if inp.get("home_currency") else None
     if _home_ccy and _mkt_ccy:
@@ -1868,9 +2133,11 @@ def main(in_path: str, out_dir: str, require_estimate: bool = False,
     _sector = sector_group(_sub)
     _val_order = valuation_order(_sector)
     valuation_line = build_valuation_line(valuation, _val_order)
-    if not valuation_line and not suppress_price_multiples:
+    if not valuation_line:
         valuation_line = build_valuation_line(valuation, valuation_order(_sector, fallback=True))
-    if not valuation_line and not suppress_price_multiples:
+    if valuation_line and _dual_ccy:
+        valuation_line += f" Price in {_mkt_ccy}; financials in {reported_ccy}."
+    if not valuation_line:
         warnings.append(
             f"[no valuation] get_valuation returned nothing usable for the {_sector} chain "
             f"({valuation_request_metrics(_sector)}). Every candidate was absent, "
@@ -1923,9 +2190,9 @@ def main(in_path: str, out_dir: str, require_estimate: bool = False,
                 f"NOT the cause — {_pm2} get_actuals row(s) DID match FISCALPERIOD "
                 f"'{period}', but not one of their VALUE strings parsed. Do not re-probe the "
                 f"period. Unparsed samples: "
-                f"{', '.join(repr(x) for x in _ps2) or 'n/a'}. The usual cause is a currency "
-                f"token missing from _CUR_RE in run_math.py; the other is a VALUE column that "
-                f"is not a number.")
+                f"{', '.join(repr(x) for x in _ps2) or 'n/a'}. Every ISO 4217 currency code "
+                f"is recognised, so the cause is a VALUE column that is not a number (or a "
+                f"non-ISO currency token).")
         else:
             warnings.append(
                 f"[period unmatched] ZERO metric rows were built — period='{period}' ({_shape}) "
@@ -1972,7 +2239,8 @@ def main(in_path: str, out_dir: str, require_estimate: bool = False,
                 f"{_m.get('limit', '?')}. Page with offset until has_more=false and re-run — "
                 f"otherwise the note is built on a partial payload.")
 
-    warnings.extend(ticker_resolution_gate(inp.get("provenance"), ticker, _today_d))
+    warnings.extend(ticker_resolution_gate(inp.get("provenance"), ticker, _today_d,
+                                           _rows(mcp.get("search_tickerid", {}))))
     warnings.extend(spine_fetch_gate(inp.get("provenance")))
     warnings.extend(period_probe_gate(inp.get("provenance"), period))
     warnings.extend(call_window_gate(inp.get("provenance"), _today_d))
@@ -2006,10 +2274,9 @@ def main(in_path: str, out_dir: str, require_estimate: bool = False,
         warnings.append(
             "[currency token unknown] get_market_data reported CURRENCY="
             + ", ".join(market_prices["unknown_currency"])
-            + ", which is not in _CUR_RE. The price box now prints the code rather than "
-              "defaulting to '$', so the page is honest — but any get_actuals VALUE carrying "
-              "the same token will FAIL TO PARSE and its row will be dropped. Add the code to "
-              "the 3-letter alternation in run_math.py and re-run before shipping.")
+            + ", which is not an ISO 4217 code. The price box prints the code rather than "
+              "defaulting to '$', so the page is honest; a reported value carrying the same "
+              "token does not parse and its row is left out.")
 
     if (_rows(mcp.get("get_market_data", {})) and market_prices.get("lastClosePrice") == "N/A"
             and not market_prices.get("priceSuppressed")):
@@ -2039,8 +2306,8 @@ def main(in_path: str, out_dir: str, require_estimate: bool = False,
                f"no get_actuals row matched FISCALPERIOD '{period}'"
         print(f"ERROR: [no financial rows] the financial spine resolved ZERO rows, which "
               f"_render_internal.js rejects outright ('financialMetrics must be a non-empty "
-              f"array'). Diagnosis: {_why}. If VALUE strings failed to parse, the usual cause "
-              f"is a currency token missing from _CUR_RE in run_math.py — the period label is "
+              f"array'). Diagnosis: {_why}. If VALUE strings failed to parse, they are not numbers "
+              f"(every ISO 4217 currency code is recognised) — the period label is "
               f"not at fault. If the rows matched and parsed, the financial-spine ltcodes were "
               f"not in LTCODE_LIST for this fetch.", file=sys.stderr)
         try:
@@ -2061,7 +2328,9 @@ def main(in_path: str, out_dir: str, require_estimate: bool = False,
         "earningsDate": call_date,
         "financialMetrics": financial_metrics,
         "operatingMetrics": operating_metrics,
+        "scorecardUnit": scorecard_unit,
         "marketPrices": market_prices,
+        "shortInterest": short_interest,
         "valuation": valuation,
         "valuationLine": valuation_line,
         "basis": _page_basis,
@@ -2362,13 +2631,6 @@ def valuation_order(group: str, fallback: bool = False) -> List[Tuple[str, str]]
     return [(m, _VALUATION_LABELS.get(m, m)) for m in src if not cat or m in cat]
 
 
-def compute_p_ffo(last_close: Optional[float], ffo_ps_ntm: Optional[float]) -> Optional[float]:
-    if not last_close or not ffo_ps_ntm or ffo_ps_ntm <= 0:
-        return None
-    r = last_close / ffo_ps_ntm
-    return r if 0 < r < 200 else None
-
-
 _VALUATION_BOUNDS = {
     "P/E_Ratio": (1.0, 300.0),          "P/E_Adj_Ratio": (1.0, 300.0),
     "PEG_Ratio": (0.01, 20.0),          "PEG_Ratio_Adj": (0.01, 20.0),
@@ -2438,15 +2700,25 @@ def build_margin_row(cur_actuals: Dict[str, float], estimates: Dict[str, float],
     def marg(d: Dict[str, float]) -> Optional[float]:
         rev, eb = d.get(rev_lt), d.get(eb_lt)
         return (eb / rev * 100.0) if (rev and eb and rev != 0) else None
-    a = marg(cur_actuals)
-    p = marg(prior_actuals)
-    rev_e, eb_e = estimates.get(rev_lt), estimates.get(eb_lt)
-    e = (eb_e / rev_e * 100.0) if (rev_e and eb_e and rev_e != 0) else None
+    m_lt = eb_lt + "-M"
+    a = cur_actuals.get(m_lt)
+    if a is None:
+        a = marg(cur_actuals)
+    p = prior_actuals.get(m_lt)
+    if p is None:
+        p = marg(prior_actuals)
+    e = estimates.get(m_lt)
+    e_calc = e is None
+    if e_calc:
+        rev_e, eb_e = estimates.get(rev_lt), estimates.get(eb_lt)
+        e = (eb_e / rev_e * 100.0) if (rev_e and eb_e and rev_e != 0) else None
     _pname = (names or {}).get(eb_lt) or ""
     _base = re.sub(r"\s*\(\s*Ex\s*-?\s*1x[^)]*\)", "", _pname, flags=re.I).strip() or "EBITDA"
     _suffix = " (adj)" if is_adjusted_basis(eb_lt, _pname) else ""
     _label = (f"{_base} Margin{_suffix}" if _base.lower() != "ebitda"
               else f"EBITDA Margin{_suffix}")
+    if e_calc and e is not None:
+        _label += " (calc.)"
     return build_metric_row(_label, "COMPUTED", a, e, p,
                             {"pct": True, "cur": "", "mag": "", "dec": 1})
 

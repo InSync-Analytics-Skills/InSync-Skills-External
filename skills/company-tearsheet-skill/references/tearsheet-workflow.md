@@ -28,7 +28,7 @@ The traps that apply to THIS skill, all measured:
 | more than 5 calls in one execute | hard server cap |
 
 `search_lineitem` (Step 3, and the widening call) is **semantic**. `get_actuals`,
-`get_estimates`, `get_market_data`, `get_valuation`, `get_call_date` and `get_guidance` are
+`get_estimates`, `get_market_data`, `get_short_interest`, `get_valuation`, `get_call_date` and `get_guidance` are
 keyed and batch freely — the guard passes a keyed batch through byte-identical. So run it only
 on an execute that contains `search_tickerid`, `search_lineitem` or `parse_document_content`;
 send a keyed-only batch (at most 5 calls) directly.
@@ -67,7 +67,8 @@ insync_assistant(
 )
 ```
 **Capture:** `ticker_id`, `company_name`, `ticker`, `latest_fiscal_quarter`, **`industry`**,
-**`match_type`**, **`score`**, **`ambiguous`**
+**`match_type`**, **`score`**, **`ambiguous`**, and `region` (and `country` if returned) into
+`meta` (the short-interest form, Step 7)
 
 **Resolve by exact ticker where you can.** `match_type`, `score` and `ambiguous` go into
 `meta` and are stamped into the document footer (`identity: exact_ticker (score 100)`).
@@ -129,6 +130,10 @@ insync_assistant(
 
 `limit` is **ignored when `queries: "all"`**, which is why the Step 3 call above does not carry
 one and this call must. Apply the has-data gate (SKILL.md §9.2) to whatever comes back.
+
+**Empty `top_kpi` list:** this widening call is required; paste its rows (plus the sector codes,
+SKILL.md §6.3) as `kpi_candidates`, not a hand-picked `kpis` list. Compute ranks them with
+`kpi_rank.py`.
 
 **Capture:** LTCODE values for use in Step 4
 
@@ -206,7 +211,7 @@ insync_assistant(
             "limit": "100"
     }}
 )
-# Page until has_more is false. Through the FactSet wrapper the flag is the FLAT form
+# Page until has_more is false. Through some MCP gateways the flag is the FLAT form
 # "latest_enabled": false (the standalone InSync MCP rejects that flat form); if one form is
 # rejected, retry with the other. A code + period that returns no rows: re-fetch it once with
 # a 120-day window (updatedate_start = today-120d). Paste EVERY history row returned (several
@@ -268,14 +273,19 @@ insync_assistant(
       # Call 2 - 52W range. NOTE: summarize cannot be combined with aggregation="daily";
       # the MCP rejects that pair with a validation_error. Omit aggregation entirely.
       {"tool_name": "get_market_data", "tool_arguments": {
-          "ticker_id": "[ticker_id]", "start_date": "1y", "end_date": "today", "summarize": True}}
+          "ticker_id": "[ticker_id]", "start_date": "1y", "end_date": "today", "summarize": True}},
+      # Call 3 - short interest (FINRA, US listings only); save the reply as returned
+      {"tool_name": "get_short_interest", "tool_arguments": {
+          "ticker_id": "[ticker_id]", "start_date": "3m"}}
     ]
 )
 ```
 **Capture:**
 - Latest price (most recent ADJUSTED_CLOSE)
 - 52-week high and low
-- Market cap (compute from price × shares, or use from search_tickerid if available)
+- The `get_short_interest` reply, whole, as `raw_data.json` `short_interest` (an empty `data: []`
+  or an error is saved too; it prints `SI n/a`). Timeout or 5xx: retry once, then go on
+- Market cap is InSync's `Market_Cap` as returned (get_valuation); price × shares (`IS_P_125`) only when it is absent and price and financials share a currency, and the box then reads "MARKET CAP (CALC.)"
 
 `sleep 3`
 
@@ -293,6 +303,11 @@ insync_assistant(
     }}
 )
 ```
+
+**Market cap (house rule, as InSync returns it):** in the same batch, one more call
+`{"tool_name": "get_valuation", "tool_arguments": {"ticker_id": "[ticker_id]", "mode": "LTM", "metrics": "Market_Cap", "start_date": "5d", "end_date": "today", "limit": "5"}}`.
+Copy the latest value (in millions, the number only) into `market.market_cap` and its currency
+into `market.market_cap_currency`. Do not paste it into the `valuation` array.
 
 **Payload size:** monthly aggregation keeps the response under the tool-result cap. If the
 result still overflows to a file, feed that file's rows straight into `compute_tearsheet.py`
@@ -347,14 +362,33 @@ insync_assistant(
 )
 
 # Repeat for EV/EBITDA
-# Peer revenue growth: ONE call PER PEER, one ltcode, that peer's own latest fiscal quarter.
-# get_actuals attaches YOY_GROWTH only to a narrow request - it is absent on a multi-code
-# call AND on a multi-ticker/calendarize call, with no note either way (measured v7.2.27).
+# Peer revenue growth: ONE calendarized call over the target AND every peer, one ltcode
+# (peer-table currency rule). InSync returns money in USD and stamps meta.conversion.
 #   {"tool_name": "get_actuals", "tool_arguments": {
-#       "ticker_id": "[peer_ticker_id]", "ltcode": "IS_P_101",
-#       "fiscal_period": "[that peer's latest_fiscal_quarter]", "limit": "3"}}
-# Note each peer reports on its own calendar: one peer's 2Q26 can sit beside another's 2Q27.
+#       "ticker_id": "[target_id],[peer1_id],[peer2_id],[peer3_id],[peer4_id],[peer5_id]",
+#       "ltcode": "IS_P_101", "calendarize": true,
+#       "fiscal_period": "[target's latest quarter],[its prior-year quarter]", "limit": "50"}}
+# YOY_GROWTH can be absent on a multi-ticker/calendarize reply (measured v7.2.27): a peer the
+# reply carries no YOY_GROWTH for gets its own narrow call (that peer, one ltcode, its own
+# latest quarter, limit 3), else its cell stays a dash.
 ```
+
+Paste each peer's `YOY_GROWTH` as returned as its `rev_growth`, and the reply's
+`meta.conversion` as returned into raw_data.json `peer_conversion` (omit it when empty): compute
+prints one line per converted currency under the PEER COMPS table, e.g. "Peer figures in USD as
+converted by InSync (KRW at 1,356.57, 30 Sep 2026)". The skill converts nothing and computes
+nothing across two currencies.
+
+If the one call errors (peer-table currency rule 7): a value missing for one company does
+NOT fail the call (no row comes back; that cell prints a dash). A code InSync does not have fails
+the WHOLE call at once ("LTCODE(s) not found in database: X"): drop the named code and re-send
+once. A timeout or 5xx: wait a few seconds and retry once; never wait indefinitely. If it still
+fails, fetch the growth one company per call and set `"peer_fetch": "per_company"` in
+raw_data.json (each company then stays in its own currency, and the table note says so). A
+failed peer call never stops the sheet and never blanks the table. A peer that comes back with NO rows from the one call (InSync can return none for a company that restated) is fetched again on its own, in its own currency, before its cells may show n/a.
+
+A peer with no data keeps its row; only when NO peer has any figure does the table print one
+line, "No comparable peer data in InSync", and the sheet still builds.
 
 **FOREIGN-LISTED PEERS.** Some non-US lines return nothing from `get_valuation`, and some
 return a multiple computed in the listing's MINOR unit — a price in pence over earnings in
@@ -397,9 +431,9 @@ Supply all four bases where the MCP has them — `pe`, `ev_ebitda`, `ev_sales` (
 loss-making peer has no P/E and no EV/EBITDA and EV/Sales is the only basis left, and a
 PRE-REVENUE peer has no EV/Sales either, leaving P/B.
 
-**What is actually enforced:** a row where all four are blank is refused by Step 3, with
-`no usable multiple — pe, ev_ebitda, ev_sales AND pb are…`, because it contributes nothing to
-the table. Omitting an individual field is NOT refused. So write the fields you have and do not
+**What is actually enforced:** a row where all four are blank is NOT refused; Step 3 keeps the
+row (it prints the missing glyph) and WARNS `no usable multiple — pe, ev_ebitda, ev_sales AND
+pb are…`, so re-fetch EV/Sales or P/B if InSync has them. Omitting an individual field is NOT refused. So write the fields you have and do not
 manufacture `"—"` placeholders; for a sector whose EV metrics are suppressed sheet-wide
 (Banking, Insurance, Financial Services) supplying them is pointless anyway.
 

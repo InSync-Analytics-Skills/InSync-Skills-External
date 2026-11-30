@@ -27,21 +27,30 @@ values = [rows.get((tid, code, q)) for q in quarters]
 A restated quarter is not a problem; silently losing it is. Put it in
 `options.footnote` — the reader should know which figures were revised.
 
-**2. Reconcile the quarters against the reported year, and refuse if they differ.**
+**2. Reconcile the quarters of each complete year against the reported year (flow metrics only), and refuse if they differ.**
 
 ```python
 from insync_charts.preflight import reconcile
-reconcile(values, reported_annual=54.1e9, label="revenue", periods=quarters)
+notes = []
+reconcile(values, reported_annual=54.1e9, label="revenue", periods=quarters, notes=notes)
 ```
 
-`reconcile` **raises**. Four quarters summing to half the reported year is a 50%
-discrepancy that one line of arithmetic catches before anything
-is drawn. Pass the annual figure in explicitly — never look it up from the same
+`reconcile` **raises** when a complete year does not add up. Four quarters summing
+to half the reported year is a 50% discrepancy that one line of arithmetic catches
+before anything is drawn. It applies to **flow metrics only** (revenue, EBITDA,
+operating income, net income, FCF, OCF, capex; `additive=True` forces it for another
+summable line): EPS, margins, multiples, per-share and KPI lines do not sum across
+quarters and are skipped. It checks **complete years only**: with no reported annual
+figure (a part-complete current year) or a genuinely missing quarter it returns None
+and adds a footnote line to `notes` - chart the missing quarter as n/a and put the
+`notes` lines in `options.footnote`. Pass the annual figure in explicitly — never look it up from the same
 structure you are checking, or the guard can pass on exactly the data it exists to
 police.
 
 Also count your rows. A quarterly query can return fewer periods than requested;
-`expect_rows(rows, tickers * metrics * quarters)` catches a short result.
+`expect_rows(rows, tickers * metrics * quarters, notes=notes)` warns on a short result
+(it does not stop): rule out an `R-` label or a dropped period first, then chart what
+is still missing as n/a with the note in `options.footnote`.
 
 The engine will reject a spec whose `periods` still contain `R-` labels, but that
 only catches the visible half of the mistake. If the raw label was used as a
@@ -97,7 +106,8 @@ data-point count against what you expected before rendering.
 ## Display strings are parsed, not rejected
 
 `get_actuals` returns values as formatted strings — `"$82.8860B"`, `"18.3%"`,
-`"(1,204)"`. The engine parses them: currency symbols, thousands separators,
+`"(1,204)"`, and for other currencies `"CNY22.5860B"`, `"KRW175.2871T"`. The engine parses them:
+currency symbols and codes, thousands separators,
 percent signs and parenthesised negatives are stripped, and `K` / `M` / `B` / `T`
 suffixes are expanded. `"$82.8860B"` becomes `82886000000.0`.
 

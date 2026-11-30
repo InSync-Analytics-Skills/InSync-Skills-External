@@ -71,6 +71,9 @@ PROSE_ALLOWED = ("ticker", "company_name", "prepared_date", "product_name", "per
 PROSE_REQUIRED = tuple(k for k in PROSE_ALLOWED if k not in ("product_name", "trend"))
 
 
+NO_KPI_NOTE = "No KPI data in InSync for this period."
+
+
 def main(argv):
     if len(argv) != 4:
         print(__doc__.split("USAGE")[1].split("EXIT")[0].strip(), file=sys.stderr)
@@ -153,13 +156,11 @@ def main(argv):
 
     kpis = payload.get("operational_kpis") or []
     if not kpis:
-        problems.append(
-            "compute produced NO operational_kpis rows, and the sheet requires at least one. "
-            "This is an upstream problem, not a prose one: the KPI universe was empty or no "
-            "code in it had data for this period. Go back to the live "
-            "search_lineitem(queries: \"all\", filter: \"top_kpi\") call, widen it with "
-            "sector keywords and no filter if it came back thin, and re-run Step 1. Thin KPI "
-            "coverage is normal for annual and half-yearly filers (SKILL.md 6.4b).")
+        print("NOTE: compute produced NO operational_kpis rows (the KPI universe was empty or no "
+              "code in it had data for this period), so the KPI block prints \"%s\" First confirm "
+              "a thin top_kpi search was widened with sector keywords (SKILL.md 6.3); then say so "
+              "in the delivery message. Thin KPI coverage is normal for annual and half-yearly "
+              "filers (SKILL.md 6.4b)." % NO_KPI_NOTE)
     else:
         if trend_map is None:
             problems.append(

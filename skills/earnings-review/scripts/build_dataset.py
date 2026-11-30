@@ -13,12 +13,13 @@ Raw files (save each MCP response verbatim; one tool per file; names are read by
   raw/insync_estimates_post*.json   get_estimates history   raw/insync_guidance*.json       get_guidance
   raw/insync_probe_wide.json / insync_probe_latest.json      {"request": {...}, "response": {...}} for codes with no pre-print row
   raw/insync_search_lineitem_topkpi.json                     raw/insync_valuation*.json (NTM; _ltm, _ltm_1y, _ltm_3y)
+  raw/insync_short_interest.json     get_short_interest (optional; none, empty or failed -> n/a, never a stop)
   raw/insync_prices.json             get_market_data, adjusted closes for the ticker and IDX0001
 Usage: python build_dataset.py <workdir> --ticker SMH --ticker-id 99900 --period 3Q26 --next 4Q26 --fy FY26 --fy-period 2026
        --periods 3Q25,4Q25,1Q26,2Q26,3Q26 --base 3Q24,4Q24,1Q25,2Q25 --frozen 2026-09-16 --post 2026-09-21 [--prior-source 2Q26]"""
 import json, sys, os, glob, re, argparse, datetime as _dt
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from erlib import parse_value, parse_guide, fix_suffix, classify, currency_of, payload_rows, load_json, envelope, guarded
+from erlib import parse_value, parse_guide, fix_suffix, classify, currency_of, payload_rows, load_json, envelope, guarded, short_interest
 from insync_layer import build as insync_build, reported_check, codes_of, load_actuals, load as load_rows, payload_errors
 import periods as PER, polarity as POL
 from version import VERSION
@@ -74,7 +75,7 @@ def main():
     exact = [r for r in hits if str(r.get("match_type", "")).startswith("exact")]
     if not exact:
         envelope("build_dataset", f"identity: search_tickerid has no EXACT match for ticker_id {tid} (match types: {[r.get('match_type') for r in hits] or 'none'}); a similarity score is not identity", 4)
-    ident.update(company_name=exact[0].get("company_name"), match_type=exact[0].get("match_type"), subindustry=exact[0].get("insync_subindustry"), latest_fiscal_quarter=exact[0].get("latest_fiscal_quarter"))
+    ident.update(company_name=exact[0].get("company_name"), match_type=exact[0].get("match_type"), subindustry=exact[0].get("insync_subindustry"), latest_fiscal_quarter=exact[0].get("latest_fiscal_quarter"), region=exact[0].get("region"))
     perr, foreign = payload_errors(RAW, tid)
     if foreign: envelope("build_dataset", f"identity: rows for another issuer (TICKER_ID != {tid}) in {foreign}", 4)
 
@@ -85,7 +86,7 @@ def main():
     for n in notes: warn(n)
     L = insync_build(RAW, mm, period, nxt, a.fy_period, a.frozen, a.fy if a.fy.upper().startswith("FY") else f"FY{a.fy[-2:]}",
                      f"FY{int((a.fy if a.fy.upper().startswith('FY') else 'FY' + a.fy[-2:])[2:]) + 1:02d}", FILL, act_by=by, warn=warn)
-    FY_LAB = a.fy if a.fy.upper().startswith("FY") else f"FY{a.fy[-2:]}"; FY_NEXT = f"FY{int(FY_LAB[2:]) + 1:02d}"
+    FY_LAB = a.fy if a.fy.upper().startswith("FY") else f"FY{a.fy[-2:]}"
 
     metrics, ccys = {}, {}
     for mid_, spec in mm.items():
@@ -148,7 +149,7 @@ def main():
     for p_ in L["probe"]["probed"]:
         if p_["found"] is None and p_.get("evidence") is None:
             FILL.append(f"consensus probe: {p_['id']} ({','.join(p_['codes'])}) has no pre-print row and no probe that covered it -> save the wide-window and latest probes WITH their request (data-collection.md §4)")
-    if not L["kpi_universe"]["provenance"]: FILL.append("KPI universe empty: save search_lineitem filter top_kpi (then the unfiltered tiers) to raw/")
+    if not L["kpi_universe"]["provenance"]: FILL.append("KPI universe empty: save search_lineitem filter top_kpi (then the unfiltered tiers) to raw/; untagged: the KPI probe, then python scripts/insync_layer.py kpi <workdir> --period <period> (data-collection.md section 2)")
 
     unmatched = []
     for r in load_rows(RAW, "insync_guidance*.json"):
@@ -201,6 +202,12 @@ def main():
     val["history"] = L["valuation_history"]; val["source"] = "InSync get_valuation"; val["asof"] = a.valuation_date or val.pop("_date", None) or a.post; val.pop("_date", None)
     val["currency"] = reporting_ccy
 
+    sif = sorted(glob.glob(os.path.join(RAW, "insync_short_interest*.json")))
+    try: si_obj = load_json(sif[0]) if sif else None
+    except Exception as e_: si_obj = {"status": "error"}; warn(f"short interest: raw/{os.path.basename(sif[0])} unreadable ({e_}); prints n/a")
+    si = short_interest(si_obj, ident.get("region") or "", tid, a.ticker)
+    if si["status"] != "ok": warn(f"short interest: {'no raw/insync_short_interest.json' if si['status'] == 'not_fetched' else si['status'] + ' in raw/insync_short_interest.json'}; prints n/a")
+
     ipf = sorted(glob.glob(os.path.join(RAW, "insync_prices*.json")))
     price_source = "InSync adjusted close" if ipf else None
     _piss = []
@@ -216,7 +223,9 @@ def main():
     if len(iccy) > 1: ERR.append(f"raw/insync_prices*.json: {a.ticker} prices in more than one currency {sorted(iccy)}")
     stated = a.price_currency or (sorted(iccy)[0] if iccy else "")
     pccy = stated or reporting_ccy
-    if ipf and not any(r["requestId"] == a.ticker for r in px): ERR.append(f"raw/insync_prices*.json has no rows for ticker_id {tid} ({a.ticker})")
+    if ipf and not any(r["requestId"] == a.ticker for r in px):
+        warn(f"prices: raw/insync_prices*.json has no rows for ticker_id {tid} ({a.ticker}); treated as no prices, so the share-price reaction is not shown")
+        ipf, price_source, iccy = [], None, set()
     if price_source and not stated:
         if reporting_ccy in ("GBP", "ZAR", "ILS"): ERR.append(f"prices: the price file states no currency and {reporting_ccy} shares usually trade in pence, cents or agorot; pass --price-currency (e.g. GBPence)")
         else: warn(f"prices: the price file states no currency; assumed {reporting_ccy} (the reporting currency). Pass --price-currency to state it")
@@ -238,13 +247,13 @@ def main():
     if ERR: envelope("build_dataset", "; ".join(ERR))
     company = a.company or ident.get("company_name") or a.ticker
     out = {"company": {"name": company, "ticker": a.ticker, "ticker_id": int(a.ticker_id), "fiscal_year_end": "", "insync_subindustry": ident.get("subindustry") or "",
-                       "reporting_currency": reporting_ccy},
+                       "reporting_currency": reporting_ccy, "region": ident.get("region") or ""},
            "provenance": {"version": VERSION, "identity": ident, "confirm_stale": a.confirm_stale or None},
            "period": {"label": period, "quarter_end": "", "next_label": nxt, "fy_label": FY_LAB, "cadence": sorted(cad)[0]},
            "release": {"date": "", "display": "", "timing": ""}, "call": {"date": "", "display": ""}, "prepared": "",
            "consensus": {"frozen_source": "InSync", "frozen_date": a.frozen, "post_print_date": a.post, "cross_check": None},
            "consensus_probe": L["probe"], "kpi_universe": L["kpi_universe"],
-           "periods": periods, "base_periods": base, "metrics": metrics, "reaction": reaction, "valuation": val, "forward": L["forward"], "post_print_thin": L.get("post_print_thin", False),
+           "periods": periods, "base_periods": base, "metrics": metrics, "reaction": reaction, "valuation": val, "short_interest": si, "forward": L["forward"], "post_print_thin": L.get("post_print_thin", False),
            "guidance_extra_rows": [], "facts": {}, "quotes": {}, "guide_verified": {}, "build_warnings": WARN, "fill_by_hand": FILL,
            "fy_guide": [{"label": f"{m['label']} ({FY_LAB})", "fmt": m["fmt"], "metric": k, "prior": m.get("guide_fy_prior"), "new": m.get("guide_fy_new"), "prior_raw": m.get("guide_fy_prior_raw"), "new_raw": m.get("guide_fy_new_raw"),
                          "prior_tag": a.prior_source, "new_tag": period, "ytd_text": "—"}

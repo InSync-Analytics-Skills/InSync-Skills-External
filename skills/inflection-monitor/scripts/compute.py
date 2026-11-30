@@ -36,7 +36,7 @@ def _utc_now():
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-VERSION = "4.59.5"
+VERSION = "4.59.19"
 
 LOOKBACK_QUARTERS = 13
 MIN_Q_FOR_RANK = 9
@@ -58,7 +58,6 @@ STRONG_Z = 1.0
 MAX_STALE_QUARTERS = 0
 STEP_ZERO_DELTA_FRAC = 0.6
 QUANT_MIN_STEP_BPS = 50.0
-QUANT_RESOLVE_MULT = 2.0
 HEATMAP_QUARTERS = 8
 MONITOR_N = 3
 QUIET_ROSTER_N = 5
@@ -816,12 +815,6 @@ def resolve_template(subindustry, names, cost_names=()):
     }
 
 
-def sector_bank(subindustry):
-    banks = sector_banks(subindustry)
-    return banks[0] if banks else None
-
-
-
 DISPLAY_NAMES = [
     (r"^etr\b.*\(ex-?\s?1x|^etr\b.*\badj", "Adjusted Effective Tax Rate"),
     (r"^etr\b", "Effective Tax Rate"),
@@ -1170,19 +1163,6 @@ def _dim_facts(x):
     else:
         cls = low or "absolute"
     return (cls, kind == "ratio" or "/" in lab or lab == "%")
-
-
-def _dimensionally_ok(target, parts, op, facts=None):
-    def f(x):
-        if facts is not None:
-            got = facts.get(id(x))
-            if got is not None:
-                return got
-        return _dim_facts(x)
-
-    if op == "add":
-        return len({f(x)[0] for x in (target,) + tuple(parts)}) == 1
-    return any(f(x)[1] for x in parts)
 
 
 def _satisfies(target, parts, op):
@@ -2111,29 +2091,135 @@ def annual_periods(latest_quarter, n=3):
     return [str(y) for y in range(last - n + 1, last + 1)]
 
 
-def _planned_batches(discovered, sweep, latest_quarter):
-    periods = quarter_sequence(latest_quarter, LOOKBACK_QUARTERS)
-    per_call = max(1, 100 // len(periods))
+def _untagged(discovered, rows):
+    """The provider tags no KPIs: a SAVED discovery reply holds no rows and carries the "No
+    KPI-tagged line items" note. A missing reply is not proof of that (plan answers
+    needs_discovery first); an inline reply counts once `save discovered` has stored it."""
+    return not rows and bool(discovered) and _provider_says_untagged(discovered)
+
+
+def _needs_discovery():
+    """plan's answer when no discovery reply is saved: run discovery and save it first."""
+    return {"status": "needs_discovery", "stage": "plan",
+            "message": "the discovery reply is not saved, and a missing reply does not mean the "
+                       "company tags no KPIs. Run search_lineitem(ticker_id, queries='all') with no filter, then save the reply: `file` it if it "
+                       "was saved to a file, or pipe it exactly as returned to "
+                       "`run_pipeline.py <run> save discovered` if it came back inline (also "
+                       "when it is empty with the \"No KPI-tagged line items\" note). Then "
+                       "re-run plan."}
+
+
+KPI_PROBE_CODES_PER_CALL = 100
+
+
+def _kpi_probe_codes(swept, industry="", subindustry=""):
+    """Codes the consensus probe asks about: the screened sweep (never the financial spine,
+    which is not a KPI) plus the sector list when the company is a sector company."""
+    import kpi_rank
+    kept, _ = screen_universe(swept) if swept else ([], [])
+    codes = [k["ltcode"] for k in kept if k["ltcode"] not in kpi_rank.SPINE]
+    for c in kpi_rank.sector_codes(kpi_rank.detect_sector(industry, subindustry)):
+        if c not in codes:
+            codes.append(c)
+    return codes
+
+
+def _kpi_probe_calls(codes, ticker_id, latest_quarter, names=None):
+    """The consensus probe calls; a currency-named line ("... (USD)") goes in its own call, because
+    InSync converts a call that mixes it with the company's own lines to USD."""
+    import kpi_rank
+    return [c for grp in kpi_rank.probe_groups(codes, names)
+            for c in _kpi_probe_calls_one(grp, ticker_id, latest_quarter)]
+
+
+def _kpi_probe_calls_one(codes, ticker_id, latest_quarter):
+    n = KPI_PROBE_CODES_PER_CALL
+    return [{"tool_name": "get_estimates",
+             "tool_arguments": {"ticker_id": str(ticker_id or "<id>"),
+                                "ltcode": ",".join(codes[i:i + n]),
+                                "fiscal_period": next_quarter(latest_quarter) or latest_quarter,
+                                "limit": "100"}}
+            for i in range(0, len(codes), n)]
+
+
+def _kpi_probe_rows(paths):
+    out = {}
+    for _f, blob in load_responses(list(paths or [])):
+        for d in _walk_dicts(blob):
+            code = str(d.get("LTCODE") or "").strip()
+            if code and "VALUE" in d and code not in out:
+                out[code] = {"name": d.get("LINEITEM"), "value": parse_value(d.get("VALUE"))[0],
+                             "raw": d.get("VALUE")}
+    return out
+
+
+def scan_universe(discovered, sweep=None, kpi_probe=None, industry="", subindustry=""):
+    """The screened universe, as (kept, dropped, kpi_pool).
+
+    Tagged company: discovery plus the keyword sweep's extra codes (kpi_pool is None).
+    Untagged company: the shared KPI rule (kpi_rank.py) over the screened sweep and the
+    consensus probe is the starting pool, plus the sweep's financial-spine lines; the scan
+    then ranks that pool by whether each line is turning. kpi_pool records the rule's basis
+    and warnings; it is {"basis": "pending"} until the probe is filed."""
     rows = list(discovered_rows(discovered))
-    tagged = {(r.get("ltcode") or "").strip() for r in rows}
-    if sweep:
-        swept = discovered_rows(sweep)
-        fresh = [r for r in swept if (r.get("ltcode") or "").strip() not in tagged]
+    swept = discovered_rows(sweep) if sweep else []
+    if not _untagged(discovered, rows):
+        tagged = {(r.get("ltcode") or "").strip() for r in rows}
         seen = set()
-        for r in sorted(fresh, key=lambda x: (x.get("ltcode") or "")):
+        for r in sorted(swept, key=lambda x: (x.get("ltcode") or "")):
             c = (r.get("ltcode") or "").strip()
-            if c and c not in seen:
+            if c and c not in tagged and c not in seen:
                 seen.add(c)
                 rows.append(r)
-    kept, _dropped = screen_universe(rows) if rows else ([], [])
+        kept, dropped = screen_universe(rows) if rows else ([], [])
+        return kept, dropped, None
+    if not kpi_probe:
+        return [], [], {"basis": "pending"}
+    import kpi_rank
+    probe = _kpi_probe_rows(kpi_probe)
+    names = {(r.get("ltcode") or "").strip(): r for r in swept}
+    cands = []
+    for c in _kpi_probe_codes(swept, industry, subindustry):
+        p, r = probe.get(c), names.get(c)
+        if r is None and p is None:
+            continue
+        has = bool(p and p["value"] is not None)
+        cands.append({"ltcode": c, "name": (r or {}).get("name") or (p or {}).get("name") or c,
+                      "tags": (r or {}).get("tags") or "", "has_consensus": has,
+                      "value": p["value"] if p else None, "has_data": True if has else None})
+    res = kpi_rank.rank_kpis(cands, industry, subindustry, kpi_rank.reporting_currency(
+        [{"LTCODE": k, "VALUE": v.get("raw"), "currency": v.get("ccy")} for k, v in probe.items()]),
+        rows=[{"LTCODE": k, "VALUE": v.get("raw"), "currency": v.get("ccy"), "_kind": "estimate"}
+              for k, v in probe.items()])
+    pool = [{"ltcode": k["ltcode"], "name": k["name"], "tags": k["tags"]} for k in res["kpis"]]
+    have = {k["ltcode"] for k in pool}
+    pool += [r for r in swept if (r.get("ltcode") or "").strip() in kpi_rank.SPINE
+             and r["ltcode"] not in have]
+    kept, dropped = screen_universe(pool) if pool else ([], [])
+    return kept, dropped, {"basis": res["basis"], "sector": res["sector"],
+                           "kpis": [k["ltcode"] for k in res["kpis"]],
+                           "warnings": res["warnings"]}
+
+
+def _plan_codes(kept, dropped):
     codes = [k["ltcode"] for k in kept]
-    codes += [d["ltcode"] for d in _dropped if d.get("reason", "").startswith("reported twin")
+    codes += [d["ltcode"] for d in dropped if d.get("reason", "").startswith("reported twin")
               and d["ltcode"] not in codes]
     if len(codes) < 10:
         for c in CORE_LTCODES:
             if c not in codes:
                 codes.append(c)
-    return [b.split(",") for b in _stable_batches(codes, tagged, per_call)]
+    return codes
+
+
+def _planned_batches(discovered, sweep, latest_quarter, kpi_probe=None, industry="", subindustry=""):
+    periods = quarter_sequence(latest_quarter, LOOKBACK_QUARTERS)
+    per_call = max(1, 100 // len(periods))
+    kept, dropped, _pool = scan_universe(discovered, sweep, kpi_probe, industry, subindustry)
+    if _pool and _pool["basis"] == "pending":
+        return []
+    tagged = {(r.get("ltcode") or "").strip() for r in discovered_rows(discovered)}
+    return [b.split(",") for b in _stable_batches(_plan_codes(kept, dropped), tagged, per_call)]
 
 
 def _stable_batches(codes, tagged, per_call):
@@ -2183,28 +2269,44 @@ def _annual_calls(codes, ticker_id, latest_quarter):
             for i in range(0, len(codes), per)]
 
 
+def _universe_basis(untagged, kpi_pool, spine):
+    if not untagged:
+        return "KPI tags plus keyword sweep"
+    if kpi_pool["basis"] == "pending":
+        return ("the provider tags no KPIs: six spine codes (--allow-spine)" if spine
+                else "the provider tags no KPIs: consensus probe pending")
+    return ("the provider tags no KPIs: shared KPI rule (%s) over the keyword sweep, plus its "
+            "financial-spine lines" % kpi_pool["basis"])
+
+
 def cmd_plan(args):
     periods = quarter_sequence(args.latest_quarter, LOOKBACK_QUARTERS)
     per_call = max(1, 100 // len(periods))
+    _spine = getattr(args, "allow_spine", False)
+    _ind, _sub = getattr(args, "industry", None) or "", args.subindustry or ""
 
     try:
         rows = list(discovered_rows(args.discovered))
         swept = discovered_rows(args.sweep) if args.sweep else []
     except IngestError as e:
         _fail("plan", str(e))
-    _untagged = _provider_says_untagged(args.discovered)
-    if len(rows) < 10 and _untagged and not getattr(args, "allow_spine", False):
+    if not args.discovered and not _spine:
+        print(json.dumps(_needs_discovery(), indent=2))
+        raise SystemExit(6)
+    untagged = _untagged(args.discovered, rows)
+    if untagged and not _spine:
         _sw_codes = {(r.get("ltcode") or "").strip() for r in swept} - {""}
         if len(_sw_codes) < 10:
             print(json.dumps({
                 "status": "needs_sweep", "stage": "plan",
-                "message": "the provider tags no KPIs for this company, so discovery is empty "
-                           "by design. Run every keyword bank below with search_lineitem (no "
-                           "filter), file the results under sweep/, and re-run plan; the sweep "
-                           "is this company's universe",
+                "message": "the provider tags no KPIs for this company (the saved discovery reply "
+                           "carries the No KPI-tagged note), so discovery is empty by design. Run every keyword bank below "
+                           "with search_lineitem (no filter), file the results under sweep/, and "
+                           "re-run plan. If search_lineitem(queries='all') did return line items, "
+                           "save that reply with the save stage instead",
                 "keyword_banks": _keyword_plan(args.subindustry, args.ticker_id)}, indent=2))
             raise SystemExit(6)
-    if len(rows) < 10 and not _untagged and not getattr(args, "allow_spine", False):
+    if len(rows) < 10 and not untagged and not _spine:
         _fail("plan", "discovery returned %d line items (fewer than 10). Re-run "
                       "search_lineitem(ticker_id, queries='all') with no filter and save the "
                       "whole response; --allow-spine plans the six spine codes on purpose"
@@ -2214,26 +2316,21 @@ def cmd_plan(args):
             _fail("plan", "sweep file %s is not empty but yielded 0 line items; save "
                           "the search_lineitem responses as returned" % _sf)
     tagged_codes = {(r.get("ltcode") or "").strip() for r in rows}
-    sweep_new = 0
-    if args.sweep:
-        fresh = [r for r in swept
-                 if (r.get("ltcode") or "").strip() not in tagged_codes]
-        seen = set()
-        for r in sorted(fresh, key=lambda x: (x.get("ltcode") or "")):
-            c = (r.get("ltcode") or "").strip()
-            if c and c not in seen:
-                seen.add(c)
-                rows.append(r)
-        sweep_new = len(seen)
-    kept, dropped = screen_universe(rows) if rows else ([], [])
-
-    codes = [k["ltcode"] for k in kept]
+    sweep_new = len({(r.get("ltcode") or "").strip() for r in swept} - tagged_codes - {""})
+    try:
+        kept, dropped, kpi_pool = scan_universe(args.discovered, args.sweep,
+                                                getattr(args, "kpi_probe", None), _ind, _sub)
+    except IngestError as e:
+        _fail("plan", str(e))
+    probe_calls = []
+    if kpi_pool and kpi_pool["basis"] == "pending" and swept and not _spine:
+        probe_calls = _kpi_probe_calls(_kpi_probe_codes(swept, _ind, _sub),
+                                       args.ticker_id, args.latest_quarter,
+                                       {(r.get("ltcode") or "").strip(): r.get("name") for r in swept})
+        codes = []
+    else:
+        codes = _plan_codes(kept, dropped)
     _fallback = [d["ltcode"] for d in dropped if d.get("reason", "").startswith("reported twin")]
-    codes += [c for c in _fallback if c not in codes]
-    if len(codes) < 10:
-        for c in CORE_LTCODES:
-            if c not in codes:
-                codes.append(c)
     batches = _stable_batches(codes, tagged_codes, per_call)
     _cf = [k["ltcode"] for k in kept if str(k["ltcode"]).startswith("CF_")
            or re.search(r"\bocf\b|\bfcf\b|cash flow|capex|capital expend", k.get("name") or "", re.I)]
@@ -2253,9 +2350,10 @@ def cmd_plan(args):
         "annual_periods_csv": ",".join(_fy),
         "annual_batches": annual_batches,
         "calls_per_request_suggested": 5,
-        "requests_needed": (len(batches) + len(annual_batches) + 4) // 5,
-        "universe_basis": ("keyword sweep: the provider tags no KPIs for this company"
-                           if _untagged and len(tagged_codes - {""}) == 0 else "KPI tags plus keyword sweep"),
+        "requests_needed": (len(batches) + len(annual_batches) + len(probe_calls) + 4) // 5,
+        "universe_basis": _universe_basis(untagged, kpi_pool, _spine),
+        "kpi_pool": kpi_pool,
+        "kpi_probe_calls": probe_calls,
         "twin_fallback_codes": _fallback,
         "screened_out": dropped,
         "screened_out_count": len(dropped),
@@ -2487,7 +2585,6 @@ class Series:
                 if g is not None and gp is not None:
                     self.accel[t] = g - gp
             self.obs = sum(1 for v in vals if v is not None)
-            self.accel_obs = [a for a in self.accel if a is not None]
             latest_mag = next((v for v in reversed(vals) if v is not None), None)
             self.latest_value = latest_mag
             self.latest_growth = self.growth[-1] if n else None
@@ -2532,7 +2629,6 @@ class Series:
             self.flags.append("base_unstable")
 
         self.obs = sum(1 for v in vals if v is not None)
-        self.accel_obs = [a for a in self.accel if a is not None]
 
         latest_mag = next((v for v in reversed(vals) if v is not None), None)
         self.latest_value = (-latest_mag if (self.negative_convention
@@ -2562,8 +2658,6 @@ class Series:
         if sd <= 0:
             return
         self.z = (self.latest_accel - mu) / sd
-        self.z_mean = mu
-        self.z_sd = sd
         self.z_conf = "full" if self.obs >= MIN_Q_FOR_FULL_CONF else "low"
 
     def _streak(self):
@@ -3052,14 +3146,7 @@ class Series:
         return v / div
 
     def printed_growth(self):
-        g, c, b = self.latest_growth, self.display_level[0], self.prior_year_display
-        if (g is not None and self.kind == "level" and self.unit == "pct"
-                and self.unit_info[0] in (None, "currency") and c is not None
-                and b is not None and abs(b) >= 1e9):
-            cut = 1e12 if max(abs(c), abs(b)) >= 1e12 else 1e9
-            bp = _hu(b / cut, 2)
-            if bp and abs((c - b) / abs(b) * 100 - g) < 0.5:
-                g = (_hu(c / cut, 2) - bp) / abs(bp) * 100
+        g = self.latest_growth
         dp = 1 if self.unit == "pct" else 0
         a = (None if g is None or self.prev_growth is None
              else _hu(_hu(g, dp) - _hu(self.prev_growth, dp), dp))
@@ -3644,7 +3731,7 @@ def _quarter_grid(points):
     usable = [x for x in dated if x[1] is not None]
     if not usable or len(usable) != len(dated):
         return ([v for _, _, _, v in dated], [f for _, _, f, _ in dated], info)
-    anchor_qed, anchor_d, anchor_fp, _ = usable[-1]
+    _, anchor_d, anchor_fp, _ = usable[-1]
     anchor_idx = _label_index(anchor_fp)
     slots = {}
     for qed, d, fp, val in usable:
@@ -3757,8 +3844,6 @@ def _load_series(raw, scan_quarter=None):
         s.values, s.periods, s.grid = _quarter_grid(s.points)
         s.values = s.values[-LOOKBACK_QUARTERS:]
         s.periods = s.periods[-LOOKBACK_QUARTERS:]
-        s.grid_gaps = [p_ for p_, v_ in zip(s.periods, s.values) if v_ is None
-                       and p_ in s.grid.get("missing_labels", [])]
         s.unreadable_by_label = unreadable_rows.get(s.ltcode, {})
         _blank_implausible_zeros(s)
         s.annual = _annual.get(s.ltcode, {})
@@ -4253,27 +4338,38 @@ COMMENTARY_FIELDS = ("text", "speaker", "role", "quarter", "document", "document
                      "document_id", "attributed_to_metric")
 
 
+_COMMENTARY_NOTES = []
+
+
+def _commentary_note(msg):
+    if msg not in _COMMENTARY_NOTES:
+        _COMMENTARY_NOTES.append(msg)
+        sys.stderr.write("WARNING: %s\n" % msg)
+
+
 def _load_commentary(path):
+    """Malformed commentary never stops the run: an unreadable file or a non-object is dropped
+    whole, and an entry that is not an attribution object is dropped, each with a warning."""
     if not path:
         return {}
     try:
         with open(path, encoding="utf-8") as fh:
             blob = json.load(fh)
     except (OSError, ValueError) as e:
-        _fail("build", "--commentary %s could not be read: %s" % (path, e))
+        _commentary_note("--commentary %s could not be read (%s); built without management "
+                         "commentary" % (path, e))
+        return {}
     if not isinstance(blob, dict):
-        _fail("build", "--commentary %s must be a JSON object mapping LTCODE to an "
-                       "attribution object; got %s" % (path, type(blob).__name__))
+        _commentary_note("--commentary %s is not a JSON object mapping LTCODE to an attribution "
+                         "object (got %s); built without management commentary"
+                         % (path, type(blob).__name__))
+        return {}
     bad = sorted(k for k, v in blob.items() if not str(k).startswith("_")
                  and not isinstance(v, (dict, list)))
     if bad:
-        _fail("build", "--commentary %s: the value for %s is not an attribution object "
-                       "(each needs %s)" % (path, ", ".join(bad[:5]), ", ".join(COMMENTARY_FIELDS)))
-    return blob
-
-
-COMMENTARY_STANDING = ("explained", "partly explained", "not addressed",
-                       "conflicting", "unavailable")
+        _commentary_note("--commentary %s: dropped the entry for %s, not an attribution object "
+                         "(each needs %s)" % (path, ", ".join(bad[:5]), ", ".join(COMMENTARY_FIELDS)))
+    return {k: v for k, v in blob.items() if k not in bad}
 
 
 def _commentary_standing(s, context=None):
@@ -4566,9 +4662,6 @@ def _divergences(series, subindustry=None, template=None):
         if (a.latest_accel > 0) != (b.latest_accel > 0):
             return False
         return max(abs(a.z or 0), abs(b.z or 0)) >= bar
-
-    def divergent(a, b):
-        return opposed(a, b) or counter_polarity(a, b)
 
     ebitda = next((x for x in series
                    if x.rankable and x.kind == "level"
@@ -5209,14 +5302,6 @@ def _worded_revisions(guides, series_by_code, have):
     return out
 
 
-def parse_guide_midpoint(row):
-    rng = parse_guide_range(row)
-    if rng is None:
-        return None
-    lo, hi = rng
-    return lo if lo == hi else (lo + hi) / 2.0
-
-
 def next_quarter(label):
     m = re.fullmatch(r"([1-4])Q(\d{2})", (label or "").strip().upper())
     if not m:
@@ -5677,10 +5762,6 @@ def _exclusion_pre(s):
     return None, None
 
 
-def _exclusion_reason_core(s):
-    return _exclusion_core(s)[1]
-
-
 def _exclusion_core(s):
     if "zero_read_as_missing" in (s.flags or []):
         return "zero_read_as_missing", ("the latest quarter came back as zero on a line that has never "
@@ -5751,7 +5832,6 @@ def _blank_implausible_zeros(s):
             vals[i] = None
         if _gap:
             s.flags.append("zero_read_as_missing")
-            s.zeros_blanked = len(_gap)
         return
     nz = [abs(v) for v in vals if v is not None and v != 0]
     if len(nz) < 8 or len(zeros) > max(1, len(vals) // 10):
@@ -5763,7 +5843,6 @@ def _blank_implausible_zeros(s):
     for i in zeros:
         vals[i] = None
     s.flags.append("zero_read_as_missing")
-    s.zeros_blanked = len(zeros)
 
 
 def _quarter_sort_key(label):
@@ -6684,12 +6763,6 @@ CASH_PANEL_CODES = {"Operating Cash Flow": "CF_P_108", "Free Cash Flow": "CF_P_1
                     "Deferred Revenue": "BS_P_105"}
 
 
-CASH_PANEL_READS = ("outgrowing revenue", "growing faster than revenue", "broadly tracking revenue",
-                    "growing more slowly than revenue", "fell while revenue grew",
-                    "fell faster than revenue", "fell while revenue also fell",
-                    "reported")
-
-
 def _panel_read(gap, growth, rev_growth):
     if gap is None or growth is None:
         return "reported"
@@ -7196,6 +7269,9 @@ def _bps_dp(unit, dp):
     return 0 if unit != "pct" else dp
 
 
+_MONEY_SEEN = {}
+
+
 def _money(v, cur=None, ref=None, signed=False):
     if v is None:
         return "level withheld"
@@ -7205,6 +7281,8 @@ def _money(v, cur=None, ref=None, signed=False):
     for cut, suf in ((1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K"), (1, "")):
         if a >= cut or cut == 1:
             s = fmt_number(abs(v) / cut, 2)
+            if p_ and suf:
+                _MONEY_SEEN.setdefault(p_ + s + suf, set()).add(float(abs(v)))
             return ("\u2212" if v < 0 and s.strip("0.,") else "+" if signed else "") + p_ + s + suf
 
 
@@ -7780,7 +7858,6 @@ def _eps_basis(series):
                 x.shadowed_by = d.display
                 x.shadow_of_code = d.ltcode
                 x.shadow_kind = "no_adjustments"
-                d.no_adjustments = True
                 break
     _cadj = [x for x in series if x.kind == "level" and x.provenance == "filed"
              and re.fullmatch(r"adjusted (diluted )?eps", (x.name or "").strip(), re.I)
@@ -8200,6 +8277,7 @@ def _template_labels(series, template):
 
 
 def cmd_build(args):
+    _MONEY_SEEN.clear()
     with open(args.raw, encoding="utf-8") as fh:
         raw = json.load(fh)
 
@@ -8914,7 +8992,11 @@ def cmd_build(args):
         == payload["latest_quarter"])
     _qe.pop("", None)
     payload["latest_quarter_end"] = (_qe.most_common(1)[0][0] if _qe else None)
-    _ed, _edb = raw.get("report_date"), "source report date"
+    _cdq = sorted(str(c.get("CALL_DATE") or "")[:10] for c in (raw.get("call_dates") or [])
+                  if str(c.get("FISCALPERIOD") or "").upper() == str(payload["latest_quarter"]).upper()
+                  and c.get("CALL_DATE"))
+    _ed, _edb = ((_cdq[0], "earnings call date per InSync") if _cdq
+                 else (raw.get("report_date"), "source report date"))
     if not _ed:
         _gd = sorted({str(g.get("GUIDEDATE") or g.get("guide_date") or "")[:10]
                       for g in (raw.get("guidance") or [])
@@ -9334,6 +9416,23 @@ def cmd_build(args):
         if getattr(x, "polarity_state", None) == "inferred"]
     payload["polarity_registry_codes"] = len(POLARITY_REGISTRY)
     payload["exclusion_categories"] = _exclusion_categories(payload.get("excluded") or [])
+    _dn = list(payload.get("data_notes") or []) + [
+        n for n in (raw.get("data_notes") or []) if isinstance(n, str) and n.strip()]
+    _cg = _calendar_gap(raw)
+    if _cg:
+        _dn.append(CALENDAR_NOTE)
+        payload.setdefault("warnings", []).append(
+            {"code": "calendar_missing", "ltcode": "",
+             "message": _cg + "; the note discloses that a later quarter could not be ruled out"})
+    if _pct is None:
+        payload.setdefault("warnings", []).append(
+            {"code": "coverage_unknown", "ltcode": "",
+             "message": "coverage cannot be computed (no planned_codes in raw.json); built as a "
+                        "partial read"})
+    for _cn in _COMMENTARY_NOTES:
+        payload.setdefault("warnings", []).append(
+            {"code": "commentary_dropped", "ltcode": "", "message": _cn})
+    payload["data_notes"] = _dn
     payload["warnings"] = _build_warnings(payload, series) + [
         {"code": "polarity_undeclared", "ltcode": u["ltcode"],
          "message": "%s (%s): no polarity rule declares which way this line is better; "
@@ -9342,11 +9441,17 @@ def cmd_build(args):
         {"code": "polarity_inferred", "ltcode": u["ltcode"],
          "message": "%s (%s): read as revenue because the name carries no cost word; "
                     "no rule declares its direction" % (u["ltcode"], u["name"])}
-        for u in payload["inferred_polarity"] if u["displayed"]] + list(payload.get("warnings") or [])
+        for u in payload["inferred_polarity"] if u["displayed"]] + list(payload.get("warnings") or []) + [
+        {"code": "kpi_pool", "ltcode": "", "message": w}
+        for w in (raw.get("kpi_pool") or {}).get("warnings") or []]
+    if raw.get("kpi_pool"):
+        payload["kpi_pool"] = {k: raw["kpi_pool"].get(k) for k in ("basis", "sector", "kpis")}
     os.makedirs(args.out_dir, exist_ok=True)
     _pb = (getattr(args, "prepared_by", None) or "").strip()
     if _pb:
         payload["prepared_by"] = _pb
+    payload["money_values"] = {k: (next(iter(v)) if len(v) == 1 else None)
+                               for k, v in sorted(_MONEY_SEEN.items())}
     out = os.path.join(args.out_dir,
                        f"{ticker_slug(payload['ticker'])}_inflection_computed.json")
     with open(out, "w", encoding="utf-8") as fh:
@@ -9589,12 +9694,18 @@ def _truncated_pages(blob):
     return hits
 
 
+_NO_CONVERSION_PAT = re.compile(r"conver\w*\s+failed|original\s+(local\s+)?currency", re.I)
+
+
 def _conversion_notes(blob):
     found = []
     for d in _walk_dicts(blob):
         for note in (d.get("notes") or []) if isinstance(d.get("notes"), list) else []:
-            if CONVERSION_NOTE_PAT.search(str(note)):
+            if CONVERSION_NOTE_PAT.search(str(note)) and not _NO_CONVERSION_PAT.search(str(note)):
                 found.append(str(note)[:160])
+        conv = d.get("meta").get("conversion") if isinstance(d.get("meta"), dict) else None
+        if conv:
+            found.append("meta.conversion: %s" % json.dumps(conv)[:140])
     return found
 
 
@@ -9818,11 +9929,13 @@ def _cmd_ingest_locked(args, run_dir):
                           "the user how to proceed" % convert[0])
     _resolved = _read_resolver(getattr(args, "resolve", None), args)
     _empty_batches = []
-    if _empty_ok and args.discovered:
+    _probe, _ind = getattr(args, "kpi_probe", None), getattr(args, "industry", "") or ""
+    if _empty_ok and (args.discovered or args.sweep):
         try:
             _got = {(r.get("LTCODE") or r.get("ltcode")) for r in rows}
             _empty_batches = [b for b in _planned_batches(args.discovered, getattr(args, "sweep", None),
-                                                          args.latest_quarter)
+                                                          args.latest_quarter, _probe, _ind,
+                                                          args.sector or "")
                               if b and not (set(b) & _got)]
             if _empty_batches and _empty_ok >= len(_empty_batches):
                 for b in _empty_batches:
@@ -9846,8 +9959,12 @@ def _cmd_ingest_locked(args, run_dir):
     disc_rows = discovered_rows(args.discovered) + discovered_rows(getattr(args, "sweep", None))
     codes_planned = None
     planned_codes = []
+    kpi_pool = None
     if disc_rows:
-        kept, _ = screen_universe(disc_rows)
+        kept, _, kpi_pool = scan_universe(args.discovered, getattr(args, "sweep", None), _probe,
+                                          _ind, args.sector or "")
+        if kpi_pool:
+            kpi_pool["industry"] = _ind
         codes_planned = len(kept)
         planned_codes = [{"ltcode": k["ltcode"], "name": k["name"]} for k in kept]
         meta = {k["ltcode"]: k for k in kept}
@@ -9926,6 +10043,7 @@ def _cmd_ingest_locked(args, run_dir):
                "lineitems": lineitems, "actuals": rows,
                "codes_planned": codes_planned,
                "planned_codes": planned_codes,
+               "kpi_pool": kpi_pool,
                "codes_absent_upstream": sorted(absent),
                "codes_absent_detail": {c: ("annual_only" if c in {(r.get("LTCODE") or r.get("ltcode"))
                                                                   for r in annual_rows}
@@ -9963,6 +10081,30 @@ def _cmd_ingest_locked(args, run_dir):
                      indent=2))
 
 
+CALENDAR_NOTE = ("The earnings calendar was not available for this scan, so it could not "
+                 "confirm that no later quarter has been reported.")
+
+
+def _calendar_gap(raw):
+    """None when the earnings calendar shows the call that reported the latest quarter; else a
+    one-line reason. Missing data never stops the run: verify warns and the page discloses it."""
+    latest = str(raw.get("latest_reported_quarter") or "").upper()
+    _cd = raw.get("call_dates")
+    if _cd is None:
+        return "the earnings calendar was not fetched"
+    _ends = sorted({str(r.get("QUARTERENDDATE") or r.get("quarterenddate")
+                        or r.get("quarter_end_date") or "")[:10]
+                    for r in raw.get("actuals", []) or []
+                    if clean_period_label(r.get("FISCALPERIOD") or r.get("fiscal_period")).upper()
+                    == latest} - {""}) if latest else []
+    if not _ends:
+        return None if _cd else "the earnings calendar came back empty"
+    _day = str(raw.get("ingested_utc") or _utc_now().strftime("%Y-%m-%d"))[:10]
+    if not [c for c in _cd if _ends[-1] < str(c.get("CALL_DATE") or "")[:10] <= _day]:
+        return "the earnings calendar holds no call after %s ended (%s)" % (latest, _ends[-1])
+    return None
+
+
 def cmd_verify(args):
     with open(args.raw, encoding="utf-8") as fh:
         raw = json.load(fh)
@@ -9971,7 +10113,10 @@ def cmd_verify(args):
     src_rows = []
     src_rows += discovered_rows(args.discovered) + discovered_rows(getattr(args, "sweep", None))
     if src_rows:
-        kept, _ = screen_universe(src_rows)
+        kept, _, _ = scan_universe(args.discovered, getattr(args, "sweep", None),
+                                       getattr(args, "kpi_probe", None),
+                                       (raw.get("kpi_pool") or {}).get("industry") or "",
+                                       raw.get("sector") or "")
         planned = [k["ltcode"] for k in kept]
     else:
         planned = [r.get("ltcode") for r in (raw.get("planned_codes") or [])
@@ -9994,6 +10139,7 @@ def cmd_verify(args):
 
     latest = str(raw.get("latest_reported_quarter") or "").upper()
     fatal = []
+    warn_v = []
     if not raw.get("actuals"):
         fatal.append("raw.json contains no actual rows")
     _labs = [clean_period_label(r.get("FISCALPERIOD") or r.get("fiscal_period"))
@@ -10008,8 +10154,9 @@ def cmd_verify(args):
             fatal.append(f"no row carries the stated latest reported quarter {latest}; "
                          f"either the quarter is not reported or the fetch missed it")
     if len(periods) < MIN_Q_FOR_RANK:
-        fatal.append(f"only {len(periods)} distinct quarters present, below the "
-                     f"{MIN_Q_FOR_RANK}-quarter minimum to score an acceleration")
+        warn_v.append(f"only {len(periods)} distinct quarters present, below the "
+                      f"{MIN_Q_FOR_RANK}-quarter minimum to score an acceleration; the note is "
+                      f"built on levels and growth only and says so on the page")
     if latest and re.fullmatch(r"[1-4]Q\d\d", latest):
         _lk = _quarter_sort_key(latest)
         _src = [str(g.get("SOURCE_PERIOD") or g.get("source_period") or "").upper()
@@ -10044,19 +10191,15 @@ def cmd_verify(args):
     _fetch_day = str(raw.get("ingested_utc") or _utc_now().strftime("%Y-%m-%d"))[:10]
     if _cd is None:
         if not getattr(args, "allow_no_calendar", False):
-            fatal.append("the earnings calendar was not fetched: run get_call_date(ticker_id, "
-                         "start_date=<latest quarter end>, end_date=<+200 days>) and pass it to "
-                         "ingest with --call-dates, so a newer reported quarter cannot go "
-                         "unnoticed (--allow-no-calendar overrides)")
+            warn_v.append("the earnings calendar was not fetched (get_call_date(ticker_id, "
+                          "start_date=<latest quarter end>, end_date=<+200 days>), so the scan "
+                          "cannot confirm no newer quarter has reported; the note discloses it")
     elif _ends_all and not getattr(args, "allow_stale", False):
         _after = [c for c in _cd if _ends_all[-1] < str(c.get("CALL_DATE") or "")[:10] <= _fetch_day]
         if not _after and not getattr(args, "allow_no_calendar", False):
-            fatal.append("the earnings calendar holds no call after %s ended (%s), so it "
-                         "cannot show whether a newer quarter has reported. The query "
-                         "returned nothing: re-run get_call_date(ticker_id, start_date=<%s>, "
-                         "end_date=<+200 days>) and check the window; if the provider has no "
-                         "calendar for this company, confirm the quarter with the user and pass "
-                         "--allow-no-calendar" % (latest, _ends_all[-1], _ends_all[-1]))
+            warn_v.append("the earnings calendar holds no call after %s ended (%s), so it "
+                          "cannot show whether a newer quarter has reported; the note "
+                          "discloses it" % (latest, _ends_all[-1]))
         if len(_after) >= 2:
             fatal.append("%d earnings calls were held after %s ended (%s): a newer quarter "
                          "has been reported. Ask the user which quarter to scan; do not "
@@ -10081,7 +10224,7 @@ def cmd_verify(args):
     if planned:
         got = len(fetched & set(planned))
         if got < PRIMARY_SUPPORTING_FLOOR * len(planned):
-            fatal.append(
+            (warn_v if getattr(args, "allow_partial", False) else fatal).append(
                 f"only {got} of {len(planned)} planned codes returned data "
                 f"({100.0 * got / len(planned):.0f}%), below the "
                 f"{100 * PRIMARY_SUPPORTING_FLOOR:.0f}% floor. Re-run the fetch "
@@ -10110,6 +10253,7 @@ def cmd_verify(args):
     out = {
         "ok": not fatal,
         "fatal": fatal,
+        "warnings": warn_v,
         "guidance_step_overridden": warned_no_guidance,
         "codes_planned": len(planned),
         "codes_fetched": len(fetched),
@@ -10233,11 +10377,11 @@ def cmd_check(args):
     import shutil as _sh
     here = os.path.dirname(os.path.abspath(__file__))
     need = ["compute.py", "render.py", "format_lint.py", "qc_summary.py", "ground_truth.py",
-            "run_pipeline.py", "binding.py", "_contract.py"]
+            "run_pipeline.py", "binding.py", "_contract.py", "kpi_rank.py"]
     missing = [f for f in need if not os.path.exists(os.path.join(here, f))]
     _logo = os.path.join(os.path.dirname(here), "assets", "insync_mark_b64.txt")
-    if not os.path.exists(_logo):
-        missing.append("assets/insync_mark_b64.txt")
+    _logo_missing = not os.path.exists(_logo) and not os.path.exists(
+        os.path.join(os.path.dirname(here), "assets", "insync_logo_b64.txt"))
     pdf = None
     try:
         import weasyprint
@@ -10273,6 +10417,7 @@ def cmd_check(args):
         "version_drift": _vdrift,
         "polarity_registry_codes": len(POLARITY_REGISTRY),
         "missing_scripts": missing,
+        "logo_missing": _logo_missing,
         "python": sys.version.split()[0],
         "python_ok": sys.version_info >= (3, 9),
         "pdf_engine": pdf,
@@ -10284,7 +10429,8 @@ def cmd_check(args):
             ("STOP: no PDF engine (weasyprint, Chromium or wkhtmltopdf) is available. "
              "The PDF is the only deliverable, so there is nothing to deliver: tell the "
              "user a PDF engine is needed. Do not ship the HTML.") if not pdf else
-            "OK" + ("" if _sh.which("pdftotext") else
+            "OK" + ("; the InSync logo asset is missing, so the note renders without the logo"
+                    if _logo_missing else "") + ("" if _sh.which("pdftotext") else
                     "; pdftotext is absent, so the PDF-text gates will not run and the QC "
                     "summary will say so")),
     }
@@ -10313,6 +10459,10 @@ def main():
                    help="plan with fewer than 10 discovered codes (falls back to the "
                         "six spine codes); the default refuses an empty discovery")
     p.add_argument("--subindustry", help="insync_subindustry, to pick a sector keyword bank")
+    p.add_argument("--industry", help="industry from the resolver, for the shared KPI rule's sector")
+    p.add_argument("--kpi-probe", nargs="*", default=None,
+                   help="the consensus probe replies (untagged company): the shared KPI rule "
+                        "ranks the swept lines with them")
     p.add_argument("--ticker-id", help="numeric ticker_id, threaded into the printed searches")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_plan)
@@ -10360,6 +10510,9 @@ def main():
     g.add_argument("--report-date")
     g.add_argument("--discovered", nargs="+", help="search_lineitem response, for names and tags")
     g.add_argument("--sweep", nargs="+", help="keyword search_lineitem response(s), for names and tags")
+    g.add_argument("--kpi-probe", nargs="*", default=None,
+                   help="consensus probe replies (untagged company), for the shared KPI rule")
+    g.add_argument("--industry", default="", help="industry from the resolver, for the shared KPI rule")
     g.add_argument("--guidance", nargs="*", default=[],
                    help="get_guidance response file(s); arrays are extracted for you")
     g.add_argument("--annual", nargs="*", default=[],
@@ -10377,6 +10530,8 @@ def main():
                         "200 days before the data was fetched")
     v.add_argument("--discovered", nargs="+", help="search_lineitem response, to check against the plan")
     v.add_argument("--sweep", nargs="+", help="keyword search_lineitem response(s), to check against the plan")
+    v.add_argument("--kpi-probe", nargs="*", default=None,
+                   help="consensus probe replies (untagged company), to check against the plan")
     v.add_argument("--allow-no-guidance", action="store_true",
                    help="proceed with a raw.json that carries no guidance and no "
                         "outlook rows. The refusal is the default because an "
@@ -10384,6 +10539,9 @@ def main():
                         "the same empty arrays, and the note says something "
                         "different for each; pass this only once the guidance "
                         "call has been run BOTH with latest=true and without it")
+    v.add_argument("--allow-partial", action="store_true",
+                   help="coverage below the primary/supporting floor is a warning, not a stop; "
+                        "build then labels the note a partial read")
     v.add_argument("--allow-no-calendar", action="store_true",
                    help="proceed without the get_call_date earnings calendar")
     v.add_argument("--allow-unverified-ticker", action="store_true",

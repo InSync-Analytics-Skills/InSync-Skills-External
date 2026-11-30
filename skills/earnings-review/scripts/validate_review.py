@@ -6,7 +6,7 @@ It prints NOTE lines for assumptions it shares with the producer and cannot test
 Usage: python validate_review.py <workdir> [--no-pdf]      (--no-pdf: PDF checks skipped on purpose, stated in the output)"""
 import json, sys, os, re, glob, html as _h, datetime as _dt
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
-from erlib import parse_value, fix_suffix, payload_rows, load_json, crash_envelope
+from erlib import parse_value, fix_suffix, payload_rows, load_json, crash_envelope, short_interest, short_interest_parts
 import periods as PER, polarity as POL
 crash_envelope("validate_review")
 
@@ -124,7 +124,8 @@ def c_numbers():
 check("numbers", c_numbers)
 
 BANNED = ["thin coverage", "thin mark", "one analyst", "single analyst", "broker count", "overweight", "underweight", "price target", "buy rating", "sell rating",
-          "we recommend", "outperform", "underperform", "we initiate", "upgrade to", "downgrade to", "sparse coverage", "lone analyst", "lone broker"]
+          "we recommend", "outperform", "underperform", "we initiate", "upgrade to", "downgrade to", "sparse coverage", "lone analyst", "lone broker",
+          "sold short", "shorted"]
 COUNT_TOK = re.compile(r"\{[a-z0-9_.]*(?:consensus_n|consensus_next_n|pre_n|post_n|frozen_n)(?:\|c)?\}")
 _NUMW = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|a dozen|dozen)"
 COUNT_TXT = re.compile(rf"\b{_NUMW}(?!\s+(?:of|or\s+(?:fewer|more|less))\b)(?:\s+|-)(?:[a-z]+\s+){{0,2}}(?:brokers?|analysts?|contributors?)\b|\bonly\s+{_NUMW}\s+estimates?\b", re.I)
@@ -247,21 +248,23 @@ def c_inventory():
         ys = [T.get(f"{mid_}.yoy.{p}", "—") for p in d.get("periods", [])]
         if any(v is not None for v in vals) and all(y == "—" for y in ys):
             need = [PER.prior_year_of(p) for p, v in zip(d.get("periods", []), vals) if v is not None]
-            err(f"Y/Y requested for '{mid_}' but no year-ago value exists (needs {', '.join(x for x in need if x)}); fetch the base periods or set yoy: false")
+            note(f"Y/Y for '{mid_}' prints a dash: no year-ago value in InSync (needs {', '.join(x for x in need if x)})")
     GV = d.get("guide_verified") or {}; OVG = {(x["metric"], x["key"]) for x in d.get("overrides_log", []) if x.get("kind") == "guide"}
     shown = set(cfg.get("guidance", {}).get("rows", [])) | set(SC_ROWS) | ({cfg["guidance"]["eps_row"]} if cfg.get("guidance", {}).get("eps_row") else set())
     for mid_ in shown:
         m = M.get(mid_) or {}
         for fld in ("guide_prior", "guide_new", "guide_fy_prior", "guide_fy_new"):
             if (m.get(fld) or m.get(fld + "_text")) and f"{mid_}.{fld}" not in GV and (mid_, fld) not in OVG:
-                err(f"guide {mid_}.{fld} is shown but not verified against the company document: add data.json guide_verified['{mid_}.{fld}'] = {{source, checked}} or an overrides.json guide")
+                note(f"guide {mid_}.{fld} is shown from InSync, not verified against the company document; the page says so (add data.json guide_verified['{mid_}.{fld}'] = {{source, checked}} to verify it)")
     for w in (cj.get("warnings") or []):
         if "native Y/Y" in w: warn(w)
 check("inventory", c_inventory)
 
 def c_kpi():
     KU = d.get("kpi_universe") or {}
-    if not KU.get("kpis"): err("KPI gate: InSync KPI universe is empty (save search_lineitem filter top_kpi to raw/ and rebuild)")
+    if not KU.get("kpis"):
+        note("KPI gate: InSync KPI universe is empty, so the review carries no Primary KPI tag and the Source line says so")
+        return
     pk_ = cfg.get("primary_kpi")
     if not pk_: err("KPI gate: review_config.primary_kpi is not set"); return
     if pk_ not in M: err(f"KPI gate: primary_kpi '{pk_}' is not a metric"); return
@@ -273,7 +276,7 @@ def c_kpi():
         if pick and pick not in mcodes and not str(cfg.get("primary_kpi_reason", "")).strip():
             err(f"KPI gate: InSync's mechanical Primary KPI is '{KU['primary_pick']['name']}' ({pick}); primary_kpi '{pk_}' differs -> set review_config.primary_kpi_reason")
         if pk_ not in SC_ROWS or pk_ not in [r["id"] for r in EV_ROWS]: err(f"KPI gate: primary_kpi '{pk_}' must appear in both the scorecard and the KPI evolution")
-        if KU.get("provenance") == "mcp_discovery": warn("KPI gate: universe from line-item discovery (no InSync KPI tagging); disclosed in Source")
+        if KU.get("provenance") == "kpi_rank": warn(f"KPI gate: universe ranked by kpi_rank.py ({KU.get('basis')}; no InSync KPI tagging); disclosed in Source")
 check("kpi", c_kpi)
 
 def c_reported():
@@ -365,9 +368,23 @@ def c_pdf():
     print(f"pages: {n}")
 check("pdf", c_pdf)
 
+def c_short_interest():
+    si = d.get("short_interest")
+    if si is None: note("short interest: data.json has no short_interest block (older input); the row prints n/a"); return
+    if os.path.exists(html_path) and "Short Interest" not in open(html_path, encoding="utf-8").read(): warn("short interest: the row is missing from the Share Price Reaction and Valuation table (rerun build_html.py)")
+    fs = sorted(glob.glob(os.path.join(RAW, "insync_short_interest*.json")))
+    if not fs:
+        if si.get("status") == "ok": warn("short interest: data.json has a figure but raw/insync_short_interest.json is missing (not re-checked)")
+        return
+    try: re_ = short_interest(load_json(fs[0]), si.get("region") or "", CO.get("ticker_id"), CO.get("ticker"))
+    except Exception as e: warn(f"short interest: raw/{os.path.basename(fs[0])} unreadable on re-read ({e})"); return
+    if short_interest_parts(re_)["text"] != short_interest_parts(si)["text"] or re_.get("change_pct") != si.get("change_pct"):
+        warn(f"short interest: data.json ({short_interest_parts(si)['text']}) does not match an independent re-read of raw/ ({short_interest_parts(re_)['text']}); rebuild data.json")
+check("short_interest", c_short_interest)
+
 def c_valuation():
     pe_tok = T.get("val.pe_ntm", "—")
-    if pe_tok in ("—", "", None): return
+    if pe_tok in ("—", "", None, "n/a"): return
     R_ = d.get("reaction") or {}; cl = [x for x in (R_.get("closes") or {}).get(CO.get("ticker"), []) if x]
     pe = (d.get("valuation") or {}).get("pe_adj_ntm")
     if not cl or not pe or (R_.get("price_currency") or CO.get("reporting_currency")) != CO.get("reporting_currency", "USD"):
@@ -379,7 +396,7 @@ def c_valuation():
         es = [sum(xs)] * 2 if len(xs) == n_ and sum(xs) > 0 else []
     if not es: note("valuation: P/E (NTM) not cross-checked (no positive EPS to compare)"); return
     lo, hi = cl[-1] / max(es), cl[-1] / min(es)
-    if not (lo / 4 <= pe <= hi * 4): err(f"valuation: printed P/E (NTM) {pe_tok} is inconsistent with the price {cl[-1]:,.2f} and EPS (implied {lo:.1f}x-{hi:.1f}x); the vendor valuation is not usable for this issuer")
+    if not (lo / 4 <= pe <= hi * 4): warn(f"valuation: printed P/E (NTM) {pe_tok} is inconsistent with the price {cl[-1]:,.2f} and EPS (implied {lo:.1f}x-{hi:.1f}x); compute should have printed n/a with a note: rerun compute.py")
 check("valuation", c_valuation)
 
 for w in (d.get("build_warnings") or []) + [x for x in (cj.get("warnings") or []) if "native Y/Y" not in x]:

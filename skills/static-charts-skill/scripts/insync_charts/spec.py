@@ -104,12 +104,6 @@ class ChartSpec:
     def opt(self, key: str, default=None):
         return self.options.get(key, default)
 
-    def left_series(self) -> List[Series]:
-        return [s for s in self.series if s.axis == "left"]
-
-    def right_series(self) -> List[Series]:
-        return [s for s in self.series if s.axis == "right"]
-
 
 def _as_list(v) -> List:
     if v is None:

@@ -284,8 +284,11 @@ def _cross_check(data, computed_path):
     checks = [
         ("financialMetrics", computed.get("financialMetrics"), data.get("financialMetrics")),
         ("operatingMetrics", computed.get("operatingMetrics"), data.get("operatingMetrics")),
+        ("scorecardUnit", computed.get("scorecardUnit"), data.get("scorecardUnit")),
         ("marketPrices.lastClosePrice", (computed.get("marketPrices") or {}).get("lastClosePrice"),
          data.get("lastClosePrice")),
+        ("shortInterest.text", (computed.get("shortInterest") or {}).get("text") or SI_NA,
+         data.get("shortInterestText") or SI_NA),
     ]
     for name, want, got in checks:
         if _jdump(want) != _jdump(got):
@@ -400,6 +403,16 @@ def short_name(n):
     return s
 
 
+def row_label(m):
+    n, tag = short_name(m.get("name")), m.get("unitTag")
+    if not tag:
+        return n
+    base = n.rstrip()
+    dag = base.endswith("\u2020")
+    base = base[:-1].rstrip() if dag else base
+    return "%s %s%s" % (base, tag, " \u2020" if dag else "")
+
+
 def has_actual(m):
     v = (m.get("currentActual") or "")
     v = _js_str(v).strip()
@@ -421,14 +434,15 @@ def variance_table(data):
         W = SCORECARD_WIDTHS
         sh = C["rowAlt"] if alt else None
         lb = bool(m.get("lowerIsBetter"))
-        d_abs = render_cell(m.get("deltaAbsolute"))
-        d_pct = m.get("deltaPercent")
-        yoy = m.get("yoyChange")
+        t = m.get("table") or m
+        d_abs = render_cell(t.get("deltaAbsolute"))
+        d_pct = t.get("deltaPercent", m.get("deltaPercent"))
+        yoy = t.get("yoyChange", m.get("yoyChange"))
         return row([
-            make_cell(short_name(m.get("name")), width=W[0], shading=sh),
-            make_cell(render_cell(m.get("priorActual")), align="right", width=W[1], shading=sh, color=C["ink"]),
-            make_cell(render_cell(m.get("currentActual")), align="right", width=W[2], shading=sh, color=C["ink"]),
-            make_cell(render_cell(m.get("currentEstimate")), align="right", width=W[3], shading=sh, color=C["ink"]),
+            make_cell(row_label(m), width=W[0], shading=sh),
+            make_cell(render_cell(t.get("priorActual")), align="right", width=W[1], shading=sh, color=C["ink"]),
+            make_cell(render_cell(t.get("currentActual")), align="right", width=W[2], shading=sh, color=C["ink"]),
+            make_cell(render_cell(t.get("currentEstimate")), align="right", width=W[3], shading=sh, color=C["ink"]),
             make_cell(d_abs, align="right", width=W[4], shading=sh, color=move_color(normalize_sign(d_abs), lb)),
             make_cell(d_pct, align="right", width=W[5], shading=sh, color=move_color(normalize_sign(d_pct), lb)),
             make_cell(yoy, align="right", width=W[6], shading=sh, color=move_color(normalize_sign(yoy), lb)),
@@ -436,13 +450,18 @@ def variance_table(data):
                       color=beat_miss_color(m.get("beatMiss"))),
         ])
 
+    unit = (data.get("scorecardUnit") or {}).get("label") or ""
+
+    def band(text, ms):
+        return "%s %s" % (text, unit) if unit and any(m.get("inBandUnit") for m in ms) else text
+
     fin = [m for m in (data.get("financialMetrics") or []) if has_actual(m)]
     if fin:
-        rows.append(divider("Key Financial Metrics"))
+        rows.append(divider(band("Key Financial Metrics", fin)))
         rows += [data_row(m, i % 2 == 1) for i, m in enumerate(fin)]
     op = [m for m in (data.get("operatingMetrics") or []) if has_actual(m)][:5]
     if op:
-        rows.append(divider("Top Operating Metrics"))
+        rows.append(divider(band("Top Operating Metrics", op)))
         rows += [data_row(m, i % 2 == 1) for i, m in enumerate(op)]
     return table(rows, SCORECARD_WIDTHS)
 
@@ -685,14 +704,27 @@ def title_block(data):
     return table([row([logo, mid, right])], [1150, MIDW, RIGHTW], borders_xml=tb)
 
 
+SI_LABEL, SI_NA = "Short Interest: ", "Short Interest: n/a"
+
+
+def short_interest_text(data):
+    t = sanitize_text(data.get("shortInterestText") or "").strip()
+    return t if t.startswith(SI_LABEL) else SI_NA
+
+
 def header_section(data):
     close = _js_str(data.get("lastClosePrice") or "").strip()
     out = []
     val = data.get("valuationLine")
+    si = short_interest_text(data)
+    runs = []
     if close and close != "N/A":
-        out.append(para([run("Last Close: ", size=18, font=F_BODY, color=C["textDark"], bold=True),
-                         run(close, size=18, font=F_BODY, color=C["textDark"])],
-                        spacing={"after": 10 if val else 70}, align="right"))
+        runs += [run("Last Close: ", size=18, font=F_BODY, color=C["textDark"], bold=True),
+                 run(close, size=18, font=F_BODY, color=C["textDark"]),
+                 run(" · ", size=18, font=F_BODY, color=C["textDark"])]
+    runs += [run(SI_LABEL, size=18, font=F_BODY, color=C["textDark"], bold=True),
+             run(si[len(SI_LABEL):], size=18, font=F_BODY, color=C["textDark"])]
+    out.append(para(runs, spacing={"after": 10 if val else 70}, align="right"))
     if val and _js_str(val).strip():
         out.append(para([run("Valuation: ", size=16, font=F_BODY, color=C["orange"], bold=True),
                          run(sanitize_text(val), size=16, font=F_BODY, color=C["textLight"])],
@@ -984,11 +1016,14 @@ _ZIP_ORDER = [
 ]
 
 
+_TEMPLATE_DISK_NAME = {"[Content_Types].xml": "Content_Types.xml", "_rels/.rels": "_rels/package.rels"}
+
+
 def write_docx(data, out_path):
     tpl = os.path.join(HERE, "docx_template")
     parts = {}
     for name in _ZIP_ORDER:
-        p = os.path.join(tpl, *name.split("/"))
+        p = os.path.join(tpl, *_TEMPLATE_DISK_NAME.get(name, name).split("/"))
         if os.path.exists(p):
             with open(p, "rb") as f:
                 parts[name] = f.read()

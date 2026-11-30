@@ -247,7 +247,12 @@ class REITModule(SectorModule):
                         "label": "AFFO coverage", "value": fmt_x(coverage) if coverage is not None else "n/a",
                         "basis": "AFFO / dividends declared"}
 
-        return {"rows": rows, "verdict": verdict, "verdict_basis": basis, "score": score,
+        _mu = ctx.get("money_units")
+        rows_units = [({1: _mu(cum_div, cur)} if (_mu and r and r[0] == "Dividends declared"
+                                                   and cum_div is not None) else {})
+                      for r in rows]
+        return {"rows": rows, "rows_units": rows_units,
+                "verdict": verdict, "verdict_basis": basis, "score": score,
                 "scorecard_overrides": ov, "evidence_overrides": ev,
                 "weight_merges": [{"from": "capex", "into": "m_and_a"}],
                 "dimension_labels": {"m_and_a": "External growth and development"},
@@ -424,7 +429,7 @@ class InsuranceModule(SectorModule):
         gv = ctx["gv"]
         span, coe, period, L = ctx["span"], ctx["coe"], ctx["period"], ctx["L"]
         safe_div, cagr = ctx["safe_div"], ctx["cagr"]
-        P, X = ctx["fmt_pct"], ctx["fmt_x"]
+        P = ctx["fmt_pct"]
         ni_s, eq_s, sh_s = ctx["ni_s"], ctx["eq_s"], ctx["sh_s"]
         div_s, bb_s = ctx["div_s"], ctx["bb_s"]
 

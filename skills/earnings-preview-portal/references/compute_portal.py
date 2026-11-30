@@ -25,6 +25,7 @@ JS-emulation helpers private to this file (the shared jscompat.py is not edited)
   _date_ms/_iso  Date parsing (ISO date-only = UTC) and toISOString
   _json_parse  JSON.parse (numbers are doubles, NaN/Infinity rejected, V8 error text)
 """
+import datetime
 import json
 import math
 import os
@@ -40,6 +41,7 @@ from jscompat import (js_str, js_json, js_to_fixed, js_round, js_parse_float,
                       js_number, js_cmp_sort, js_keys, js_stdio, js_write, UNDEFINED)
 import polarity as POLARITY
 from forward_consensus import pick_forward_consensus, drop_notes
+import money_unit as MU
 
 U = UNDEFINED
 NaN = float('nan')
@@ -466,11 +468,6 @@ def currency_info(raw):
     return CUR_INFO_EXACT.get(m.group(1)) or CUR_INFO.get(m.group(1).upper()) or None
 
 
-def currency_of(raw):
-    c = currency_info(raw)
-    return c['token'] if c else ''
-
-
 BPS_SEEN = []
 
 
@@ -478,7 +475,7 @@ def parse_parts(raw):
     if raw is None or raw is U:
         return None
     if _isnum(raw):
-        return {'v': raw, 'scale': 1, 'pct': False, 'cur': None}
+        return {'v': raw, 'scale': 1, 'pct': False, 'cur': None, 'letter': None}
     s = _trim(_S(raw))
     if not s or s == '-' or s == '—':
         return None
@@ -494,7 +491,7 @@ def parse_parts(raw):
         neg = True
         s = s[1:]
     s = CUR_RE.sub('', s, count=1)
-    scale, pct, bps = 1, False, False
+    scale, pct, bps, letter = 1, False, False, ''
     if _test('%$', s):
         pct = True
         s = s[:-1]
@@ -502,16 +499,16 @@ def parse_parts(raw):
         pct, bps = True, True
         s = _replace('bps?$', s, '', 'i')
     elif _test('T$', s, 'i'):
-        scale = 1e12
+        scale, letter = 1e12, 'T'
         s = s[:-1]
     elif _test('B$', s, 'i'):
-        scale = 1e9
+        scale, letter = 1e9, 'B'
         s = s[:-1]
     elif _test('M$', s, 'i'):
-        scale = 1e6
+        scale, letter = 1e6, 'M'
         s = s[:-1]
     elif _test('k$', s, 'i'):
-        scale = 1e3
+        scale, letter = 1e3, 'k'
         s = s[:-1]
     v = js_parse_float(s)
     if not _num_is_finite(v):
@@ -519,23 +516,42 @@ def parse_parts(raw):
     val = v / 100 if bps else v
     if bps:
         BPS_SEEN.append(_trim(_S(raw)))
-    return {'v': -val if neg else val, 'scale': scale, 'pct': pct, 'cur': cur, 'bps': bps}
+    return {'v': -val if neg else val, 'scale': scale, 'pct': pct, 'cur': cur, 'bps': bps, 'letter': letter}
+
+
+LETTER_M, LETTER_ABS = {}, {}
+RECORD_LETTERS = True
+
+
+def _note_letter(book, p, v):
+    if RECORD_LETTERS and p.get('letter') is not None and not p['pct'] and _num_is_finite(v):
+        book[v] = p['letter']
 
 
 def parse_value(raw):
     p = parse_parts(raw)
     if p is None:
         return None
-    return p['v'] * (1 if p['scale'] == 1 else p['scale'] / 1e6)
+    v = p['v'] * (1 if p['scale'] == 1 else p['scale'] / 1e6)
+    _note_letter(LETTER_M, p, v)
+    return v
 
 
 def parse_absolute(raw):
     p = parse_parts(raw)
-    return None if p is None else p['v'] * p['scale']
+    if p is None:
+        return None
+    v = p['v'] * p['scale']
+    _note_letter(LETTER_ABS, p, v)
+    return v
 
 
-def parse_count(v):
-    return parse_absolute(v)
+def letter_of(v, fmt):
+    """The magnitude letter of one value: as InSync gave it when compute parsed that value,
+    else InSync's size rule. Money ($M basis) never returns '' (under 1,000 counts as k)."""
+    if fmt == '$' or fmt == '#':
+        return LETTER_ABS[v] if v in LETTER_ABS else MU.letter_abs(v)
+    return MU.money_letter(LETTER_M[v] if v in LETTER_M else MU.letter_m(v))
 
 
 def extract_rows(node, out=None):
@@ -559,6 +575,107 @@ def extract_rows(node, out=None):
             parsed = U
         if parsed is not U:
             extract_rows(parsed, out)
+    return out
+
+
+US_REGIONS = {'US', 'USA', 'UNITED STATES', 'UNITED STATES OF AMERICA'}
+US_COUNTRIES = {'US', 'USA', 'UNITED STATES', 'UNITED STATES OF AMERICA'}
+
+
+def company_is_us(meta):
+    """Company region from the ticker lookup the run saved (search_tickerid / lookup_companies row):
+    meta.country or meta.identity.country wins, else meta.region / meta.identity.region.
+    True / False, or None when nothing was recorded (then the US form prints)."""
+    meta = meta if isinstance(meta, dict) else {}
+    ident = meta.get('identity') if isinstance(meta.get('identity'), dict) else {}
+    for key, ok in (('country', US_COUNTRIES), ('region', US_REGIONS)):
+        for src in (meta, ident):
+            v = src.get(key)
+            if isinstance(v, str) and v.strip():
+                return v.strip().upper() in ok
+    return None
+
+
+def _si_num(v):
+    """A short-interest field as a plain number; tolerates '3.79%', '1,234', '131.6M'."""
+    if isinstance(v, bool) or v is None or v is U:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) if math.isfinite(v) else None
+    s = str(v).strip().replace(',', '').replace('%', '')
+    mult = 1.0
+    if s[-1:].upper() in ('K', 'M', 'B'):
+        mult = {'K': 1e3, 'M': 1e6, 'B': 1e9}[s[-1].upper()]
+        s = s[:-1]
+    try:
+        f = float(s) * mult
+    except ValueError:
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _si_rows(node, out):
+    """Every short-interest row anywhere in the saved reply: a dict carrying settlement_date
+    (any case). v5 rows are UPPERCASE, V6 rows lowercase; keys are lower-cased here."""
+    if isinstance(node, list):
+        for n in node:
+            _si_rows(n, out)
+    elif isinstance(node, dict):
+        low = {str(k).lower(): v for k, v in node.items()}
+        if 'settlement_date' in low:
+            out.append(low)
+            return out
+        for v in node.values():
+            _si_rows(v, out)
+    elif isinstance(node, str) and node.strip().startswith(('{', '[')):
+        try:
+            _si_rows(_json_parse(node), out)
+        except (ValueError, RecursionError):
+            pass
+    return out
+
+
+def short_interest_block(mcp, meta):
+    """FINRA short interest for the valuation card, from the saved get_short_interest reply
+    (mcp.market.short_interest, or mcp.short_interest). Never refuses: no reply, an error reply or
+    no rows -> status 'none' and the card prints n/a. Values as InSync returns them, never recomputed;
+    only the 3-month trend (latest SHORT_INTEREST vs the oldest row in the window) is worked out."""
+    is_us = company_is_us(meta)
+    raw = U
+    mk = _g(mcp, 'market') if isinstance(mcp, dict) else U
+    if isinstance(mk, dict) and 'short_interest' in mk:
+        raw = mk['short_interest']
+    elif isinstance(mcp, dict) and 'short_interest' in mcp:
+        raw = mcp['short_interest']
+    rows = [r for r in _si_rows(raw if raw is not U else [], [])
+            if isinstance(r.get('settlement_date'), str) and r['settlement_date'].strip()]
+    rows.sort(key=lambda r: r['settlement_date'][:10], reverse=True)
+    out = {'status': 'none', 'source': 'get_short_interest', 'region_us': is_us,
+           'fetched': raw is not U, 'settlement_date': None, 'days_to_cover': None,
+           'pct_float': None, 'pct_dropped': None, 'change_pct': None,
+           'trend_pct': None, 'trend_from': None, 'trend_skipped': None}
+    if not rows:
+        return out
+    lt = rows[0]
+    out['status'] = 'ok'
+    out['settlement_date'] = lt['settlement_date'][:10]
+    out['days_to_cover'] = _si_num(lt.get('days_to_cover'))
+    pct = _si_num(lt.get('pct_shares_outstanding'))
+    if is_us is False:
+        out['pct_dropped'] = 'adr'
+    elif pct is None:
+        out['pct_dropped'] = 'null'
+    else:
+        out['pct_float'] = pct
+    out['change_pct'] = _si_num(lt.get('change_pct'))
+    if len(rows) >= 2 and rows[-1]['settlement_date'][:10] != out['settlement_date']:
+        if any(re.search('split', str(r.get('notes') or ''), re.I) for r in rows):
+            out['trend_skipped'] = 'split'
+        else:
+            a, b = _si_num(lt.get('short_interest')), _si_num(rows[-1].get('short_interest'))
+            if a is not None and b:
+                out['trend_pct'] = _round((a / b - 1.0) * 100.0, 10)
+                out['trend_from'] = rows[-1]['settlement_date'][:10]
     return out
 
 
@@ -605,24 +722,24 @@ def _rate_dp(vals):
     return 2 if nz and max(nz) < 5 else 1
 
 
-def _shown(v, vals, fmt):
+def _shown(v, fmt, unit):
     if not _num_is_finite(v):
         return v
-    if fmt == '$':
-        return _round(v, 2)
-    nz = [abs(x) for x in vals if _num_is_finite(x)]
-    mx = max(nz) if nz else 0
-    if fmt == '#':
-        div = 1e9 if mx >= 1e9 else (1e6 if mx >= 1e6 else 0)
-        return _round(v / div, 2) * div if div else _round(v, 0)
-    div = 1e6 if mx >= 1e6 else (1e3 if mx >= 1e3 else 1)
-    return _round(v / div, 2) * div
+    if fmt == '$' or fmt == '#':
+        return _round(MU.shown_abs(v, unit if unit in MU.DIV_ABS else ''), 6)
+    return _round(MU.shown_m(v, unit if unit in MU.DIV_M else 'M'), 6)
 
 
-def _as_printed(cur, base, vals, fmt):
-    if not (_num_is_finite(cur) and _num_is_finite(base)) or abs(base) < (1 if fmt == '$' else 0 if fmt == '#' else 1e3):
+def _as_printed(cur, base, fmt, unit):
+    if not (_num_is_finite(cur) and _num_is_finite(base)) or abs(base) < (
+            max(1.0, MU.DIV_ABS.get(unit, 1.0)) if fmt == '$' else 0 if fmt == '#'
+            else max(1e3, MU.DIV_M.get(unit, 1.0))):
         return cur, base
-    return _shown(cur, vals, fmt), _shown(base, vals, fmt)
+    return _shown(cur, fmt, unit), _shown(base, fmt, unit)
+
+
+def _is_money_fmt(fmt):
+    return not (fmt == '%' or fmt == '$' or fmt == '#')
 
 
 def median(arr):
@@ -886,7 +1003,15 @@ def _or(a, b):
     return a if _t(a) else b
 
 
-def main():
+def main(forced_units=None):
+    del BPS_SEEN[:]
+    COMPANY_UNIT = _or(_or(forced_units, {}).get('company'), 'M')
+
+    def row_unit_of(table, ltcode, fmt):
+        u = _or(forced_units, {}).get(table, {}).get(_S(ltcode))
+        if u is not None:
+            return u
+        return '' if (fmt == '$' or fmt == '#') else COMPANY_UNIT
     argv = sys.argv[1:]
     in_path = argv[0] if len(argv) > 0 else U
     out_path = argv[1] if len(argv) > 1 else U
@@ -942,8 +1067,6 @@ def main():
         ['meta.fiscal', _and(meta, lambda: _g(meta, 'fiscal')), 'fy_prev / fy0 / fy1, which name the annual columns (Step 2)'],
         ['meta.growth_bases', _and(meta, lambda: _g(meta, 'growth_bases')), 'the prior-year and prior-quarter labels every growth sub-row divides by (Step 2)'],
         ['meta.buckets', _and(meta, lambda: _g(meta, 'buckets')), 'the pre / post / inter-Q dates the Earnings Revisions table is built from (Step 2)'],
-        ['meta.prints', _and(meta, lambda: _g(meta, 'prints')), 'the reported call dates behind Beat History and the reaction series (get_call_date)'],
-        ['meta.upcoming', _and(meta, lambda: _g(meta, 'upcoming')), 'the expected earnings date in the masthead (get_call_date)'],
         ['meta.ticker_id', _and(meta, lambda: _g(meta, 'ticker_id')), 'the subject-ticker gate that keeps another company\'s rows out of this document (search_tickerid)']
     ]
     missing = [x for x in need if x[1] is U or x[1] is None]
@@ -954,6 +1077,33 @@ def main():
              'document built with any of these missing would be wrong in ways no completeness ' +
              'warning can describe.')
         raise _Exit(2)
+    if not isinstance(_g(meta, 'prints'), list):
+        warn('[beat] meta.prints is missing, so there is no reported print history (a new listing has ' +
+             'none). Beat History and the reaction series are omitted; say so in the read-out.')
+        meta['prints'] = []
+    _today = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d')
+    _fut = [p for p in meta['prints'] if isinstance(p, dict) and _t(_g(p, 'call_date')) and
+            _S(p['call_date'])[0:10] > _today]
+    if _fut:
+        meta['prints'] = [p for p in meta['prints'] if not any(p is f for f in _fut)]
+        _up0 = _g(meta, 'upcoming')
+        _moved = ''
+        if not (isinstance(_up0, dict) and _t(_g(_up0, 'call_date'))):
+            _nx = sorted(_fut, key=lambda p: _S(p['call_date']))[0]
+            meta['upcoming'] = dict(_up0) if isinstance(_up0, dict) else {}
+            meta['upcoming']['call_date'] = _nx['call_date']
+            if not _t(_g(meta['upcoming'], 'q')) and _t(_g(_nx, 'q')):
+                meta['upcoming']['q'] = _nx['q']
+            _moved = ' The earliest (' + _S(_nx['call_date']) + ') is now the expected earnings date.'
+        warn('[beat] ' + _S(len(_fut)) + ' entry(ies) in meta.prints carry a FUTURE call date (' +
+             ', '.join(_S(_g(p, 'q')) + ' ' + _S(p['call_date']) for p in _fut) + '): a scheduled call is ' +
+             'not a reported print, so they were taken out of the beat history.' + _moved +
+             ' Say so in the read-out.')
+    if not (isinstance(_g(meta, 'upcoming'), dict) and _t(_g(meta['upcoming'], 'call_date'))):
+        warn('[setup] meta.upcoming has no call date: the next earnings date is not announced, so the ' +
+             'masthead prints "date not announced". Say so in the read-out.')
+        if not isinstance(_g(meta, 'upcoming'), dict):
+            meta['upcoming'] = None
     MS = meta['metricset']
     if not isinstance(_g(MS, 'fin_metrics'), list) or not len(MS['fin_metrics']):
         _err('INPUT CONTRACT ERROR - meta.metricset.fin_metrics is empty. The top line is ' +
@@ -1060,6 +1210,101 @@ def main():
         mk = _g(mcp, 'market')
         v = _g(mk, key) if _t(mk) else mk
         return v if _t(v) else []
+    CONVERTED, CCY_DROPPED = [], []
+
+    def _ccy_prepass():
+        groups = ['estimates_latest', 'revision_series', 'preprint_snapshots', 'actuals', 'balance_sheet']
+        pairs = []
+
+        def walk(node, stamp, parent=None, key=None):
+            if isinstance(node, list):
+                for i, n in enumerate(node):
+                    walk(n, stamp, node, i)
+                return
+            if isinstance(node, str) and _trim(node).startswith('{'):
+                try:
+                    obj = _json_parse(node)
+                except (ValueError, RecursionError):
+                    return
+                walk(obj, stamp)
+                if parent is not None:
+                    parent[key] = obj
+                return
+            if not isinstance(node, dict):
+                return
+            m = node.get('meta')
+            conv = m.get('conversion') if isinstance(m, dict) else None
+            if 'LTCODE' in node:
+                conv = node.get('_CONVERSION')
+            st = stamp
+            if isinstance(conv, list) and conv:
+                st = {}
+                for c in conv:
+                    if isinstance(c, dict) and _isnum(c.get('rate')) and c.get('rate') > 0:
+                        if _t(c.get('currency')):
+                            st[_S(c['currency']).upper()] = {'rate': c['rate'], 'date': c.get('date')}
+                        elif _t(c.get('from')):
+                            st[_S(c['from']).upper()] = {'rate': 1.0 / c['rate'], 'date': c.get('date'),
+                                                         'stamped': c['rate']}
+            if 'LTCODE' in node:
+                pairs.append((node, st))
+                return
+            for k in js_keys(node):
+                if k != 'meta':
+                    walk(node[k], st, node, k)
+        for g in groups:
+            walk(_g(mcp, g), None, mcp if isinstance(mcp, dict) else None, g)
+        if not pairs:
+            return
+        cnt = {}
+        for r, st in pairs:
+            c = currency_info(_g(r, 'VALUE'))
+            if c and not c['minor']:
+                key = c['major']
+                if st and len(st) == 1:
+                    key = js_keys(st)[0]
+                cnt[key] = cnt.get(key, 0) + 1
+        if not cnt:
+            return
+        local = sorted(cnt.items(), key=lambda kv: -kv[1])[0][0]
+        SUF = [(1e12, 'T'), (1e9, 'B'), (1e6, 'M'), (1e3, 'k'), (1, '')]
+
+        def back(raw, rate):
+            p = parse_parts(raw)
+            if p is None or p.get('pct') or p.get('bps'):
+                return raw
+            v = p['v'] * rate
+            suf = next((s for sc, s in SUF if sc == p['scale']), '')
+            return local + format(v, '.4f') + suf
+        for r, st in pairs:
+            c = currency_info(_g(r, 'VALUE'))
+            if not c or c['minor'] or c['major'] == local:
+                continue
+            hit = st.get(local) if st else None
+            if hit:
+                for f in ('VALUE', 'MIN', 'MAX'):
+                    if _t(_g(r, f)):
+                        r[f] = back(r[f], hit['rate'])
+                CONVERTED.append({'ltcode': _S(_g(r, 'LTCODE')), 'period': _S(_g(r, 'FISCALPERIOD')),
+                                  'from': c['major'], 'to': local, 'rate': hit.get('stamped', hit['rate']), 'rate_date': hit['date']})
+            else:
+                CCY_DROPPED.append(_S(_g(r, 'LTCODE')) + '|' + _S(_g(r, 'FISCALPERIOD')) + ' (' + c['major'] + ')')
+                for f in ('VALUE', 'MIN', 'MAX'):
+                    if f in r:
+                        r[f] = None
+        if CONVERTED:
+            ex = CONVERTED[0]
+            warn('[currency] ' + _S(len(CONVERTED)) + ' figure(s) came back from InSync already converted to ' + ex['from'] + ' ' +
+                 'while the rest of this issuer\'s data is in ' + local + ' (e.g. ' + ex['ltcode'] + ' ' + ex['period'] +
+                 '). They were put back into ' + local + ' at InSync\'s own stamped rate (' + _S(ex['rate']) +
+                 ', ' + _S(ex['rate_date']) + ') - the only conversion the house rule allows - and the footer says so.')
+        if CCY_DROPPED:
+            warn('[currency] ' + _S(len(CCY_DROPPED)) + ' figure(s) are in a different currency from this issuer\'s ' +
+                 local + ' data and InSync gave no rate to put them back: ' + ', '.join(CCY_DROPPED[0:6]) +
+                 (', ...' if len(CCY_DROPPED) > 6 else '') + '. They are left out of their row ("—"); nothing is ' +
+                 'converted. Say so in the footer.')
+    _ccy_prepass()
+
     est = index_estimates(forward_consensus_rows(
         own(extract_rows(_g(mcp, 'estimates_latest')) + extract_rows(_g(mcp, 'revision_series')), 'estimates'),
         extract_rows(_g(mcp, 'actuals')), tid_meta, warn), abs_codes, cur_ledger)
@@ -1101,47 +1346,18 @@ def main():
             mixed_rows.append(lt + ' [' + ' | '.join(
                 mj + ': ' + ','.join(cur_ledger[lt]['majors'][mj][0:4]) for mj in majors0) + ']')
     majors = js_keys(major_count)
-    if mixed_rows:
-        _err('CURRENCY BASIS ERROR - one or more line items arrived on TWO currency bases,\n' +
-             'so their periods cannot be printed in the same row:\n  ' + '\n  '.join(mixed_rows) +
-             '\nCause, and there are TWO:\n' +
-             '  (a) PER-LTCODE CONVERSION (the usual cause on a non-US issuer). InSync returns\n' +
-             '      some line items already converted to USD and leaves others in the local\n' +
-             '      currency, on single-ticker calls, and stamps the rate it used in the\n' +
-             '      response\'s `meta.conversion`. Verified on a KRW reporter: one line came back\n' +
-             '      in USD from get_estimates and in KRW from get_actuals.\n' +
-             '  (b) A MULTI-TICKER BATCH. Batching several tickers in one get_estimates /\n' +
-             '      get_actuals call converts the whole response to USD.\n' +
-             'Fix, in this order:\n' +
-             '  1. If any call carried more than one ticker, re-fetch that call with ONE ticker.\n' +
-             '     That settles cause (b). If every call was already single-ticker, it is (a).\n' +
-             '  2. For cause (a), pick ONE basis for the document - the LOCAL currency - and\n' +
-             '     normalise the offending rows into it before pasting, using the rate in that\n' +
-             '     response\'s own `meta.conversion` (multiply the USD figure by the rate). Note\n' +
-             '     the conversion and the rate in the footer: a converted row is not a reported\n' +
-             '     one.\n' +
-             '  3. If a code cannot be normalised - no rate returned, or the two bases disagree\n' +
-             '     after conversion - DROP that line item from the metric set and re-run Step 0.3.\n' +
-             '     A dropped row costs one line; a mixed-basis row is a wrong number on the page.\n' +
-             '     Say in the footer which code was dropped and why.\n' +
-             'No document is built from mixed-currency data.')
-        raise _Exit(3)
-    if len(majors) > 1:
-        _err('CURRENCY BASIS ERROR - the metric set spans ' + _S(len(majors)) +
-             ' currencies (' + ', '.join(majors) + '). Every row of one document must share one\n' +
-             'reporting currency. Re-fetch this ticker alone so the MCP returns its local currency\n' +
-             'throughout, then re-run.')
-        raise _Exit(3)
-    major = majors[0] if majors else 'USD'
+    if mixed_rows or len(majors) > 1:
+        warn('[currency] figures on more than one currency basis remain after the pre-pass (' +
+             ('; '.join(mixed_rows[0:4]) if mixed_rows else ', '.join(majors)) + '). Re-fetch the named ' +
+             'codes ONE ticker per call; nothing is converted.')
+    major = (sorted(major_count.items(), key=lambda kv: -kv[1])[0][0]) if majors else 'USD'
     minor_codes = [lt for lt in js_keys(cur_ledger) if cur_ledger[lt]['minor']]
-    CUR = {'major': major, 'symbol': CUR_SYMBOL.get(major) or (major + ' '), 'minor_codes': minor_codes}
+    CUR = {'major': major, 'symbol': CUR_SYMBOL.get(major) or (major + ' '), 'minor_codes': minor_codes,
+           'converted': CONVERTED, 'dropped': CCY_DROPPED}
     if CUR['major'] != 'USD':
         warn('[currency] reporting currency is ' + CUR['major'] + '; every money cell and column band ' +
-             'is labelled "' + CUR['symbol'] + '" / "' + CUR['symbol'] + 'M" accordingly. Growth rates are ' +
+             'is labelled "' + CUR['symbol'] + '" with the report unit letter ("' + CUR['symbol'] + 'M", "' + CUR['symbol'] + 'T") accordingly. Growth rates are ' +
              'local-currency and carry no FX translation. State the currency in the read-out.')
-    fx_applied = None
-    r_fx = num(_g(meta, 'fx_price_to_report'))
-    fx_rate = r_fx if (r_fx is not None and _fin(r_fx) and r_fx > 0) else None
     px_majors = js_keys(_or(_g(_or(px_ledger.get('__price', U), {}), 'majors'), {}))
     declared = _or(_or(_g(meta, 'currency_price'), _and(_g(meta, 'currency'), lambda: _g(meta['currency'], 'price_major'))), None)
     px_major = _or(declared, px_majors[0] if len(px_majors) == 1 else None)
@@ -1177,47 +1393,20 @@ def main():
              'No document is built on a listing that was not asked for.')
         raise _Exit(6)
     if len(px_majors) > 1:
-        warn('[currency] the PRICE series itself arrived on ' + _S(len(px_majors)) + ' currency bases (' +
-             ', '.join(px_majors) + '). A price history cannot change currency mid-series; one of the ' +
-             'windows was fetched for a different listing. Re-fetch get_market_data for the ' +
-             'ticker_id this document is built on and re-run.')
-    elif _t(px_major) and not _seq(px_major, CUR['major']) and fx_rate is not None:
-        fx_note = 'price series converted ' + _S(px_major) + ' -> ' + CUR['major'] + ' at ' + _S(fx_rate) + \
-            (' (as of ' + _S(meta['fx_as_of']) + ')' if _t(_g(meta, 'fx_as_of')) else '')
-        for k in js_keys(mkt):
-            for pt in mkt[k]:
-                pt['close'] = pt['close'] * fx_rate
-        fx_applied = {'from': px_major, 'to': CUR['major'], 'rate': fx_rate, 'as_of': _or(_g(meta, 'fx_as_of'), None),
-                      'source': _or(_g(meta, 'fx_source'), None), 'note': fx_note}
-        warn('[currency] PRICE / REPORTING BASIS SPLIT, CONVERTED: this issuer reports in ' +
-             CUR['major'] + ' and its listing prices in ' + _S(px_major) + ' (an issuer can report CNY and list ' +
-             'HKD). ' + fx_note + ', so the price levels, the 52-week range and every ' +
-             'price-over-fundamental ratio on the card are now on one basis. Percentage moves are ' +
-             'ratios and are unaffected. Market cap and EV are NOT converted - the payload never says ' +
-             'which basis the vendor returns them on - so they are cross-checked against price x FDS ' +
-             'instead. STATE IN THE FOOTER that the price basis is CONVERTED, not reported, and give ' +
-             'the rate and its date: a converted price is not a quoted one.')
+        warn('[price-currency] the PRICE series arrived on ' + _S(len(px_majors)) + ' currency bases (' +
+             ', '.join(px_majors) + '). House rule: printed as InSync returned it - not converted, not ' +
+             're-fetched. The price prints in the currency of the latest close; the 52-week range is ' +
+             'InSync\'s summary as returned. Mention the mixed series in the report.')
     elif _t(px_major) and not _seq(px_major, CUR['major']):
-        warn('[currency] PRICE / REPORTING BASIS MISMATCH - the price series is ' + _S(px_major) +
-             ' while every fundamental is ' + CUR['major'] + '. This issuer REPORTS in one currency and ' +
-             'LISTS in another (an issuer can report CNY and list HKD; an ADR line prices in USD over ' +
-             'local-currency fundamentals). EVERY price-derived line is therefore wrong by the ' +
-             _S(px_major) + '/' + CUR['major'] + ' cross: NTM P/E, Market Cap, Enterprise Value, Net Debt, ' +
-             'Book Value/Share, Dividend Yield, FCF Yield and the whole valuation card. FIX: either ' +
-             'fetch the price series for the LISTING whose currency matches the fundamentals, or - ' +
-             'the usual answer, because a dual-listed issuer has no single-currency line - SUPPLY ' +
-             'THE RATE and let compute convert it: set `meta.fx_price_to_report` to the multiplier ' +
-             'that turns one ' + _S(px_major) + ' into ' + CUR['major'] + ', with `meta.fx_as_of` and ' +
-             '`meta.fx_source`, and re-run. The price levels and the 52-week range are then ' +
-             'converted, percentage moves are unaffected (they are ratios), and market cap and EV ' +
-             'are cross-checked rather than converted. Do NOT ship the card as it stands.')
+        warn('[price-currency] PRICE / REPORTING CURRENCY SPLIT - the price is quoted in ' + _S(px_major) +
+             ' while the fundamentals are ' + CUR['major'] + ' (e.g. a USD ADR over CNY financials). ' +
+             'House rule: nothing is converted. Price and the 52-week range print in ' + _S(px_major) +
+             '; every other figure prints as InSync returned it. The card footnote states both currencies.')
     elif not _t(px_major) and CUR['major'] != 'USD':
-        warn('[currency] the price series carries NO currency token, so the price basis cannot be ' +
-             'verified against the ' + CUR['major'] + ' reporting basis - and on a non-USD issuer that is ' +
-             'exactly where a listing-vs-reporting split hides (an issuer can report CNY and list HKD; a ' +
-             'silently-substituted ADR prices in USD over local fundamentals). Declare it: set ' +
-             '`meta.currency_price` to the ISO code of the currency the price series is quoted in, ' +
-             'and re-run. If it is not ' + CUR['major'] + ', see the mismatch remedy above.')
+        warn('[price-currency] the price series carries NO currency token on a ' + CUR['major'] + ' issuer, so ' +
+             'the price would print with the ' + CUR['major'] + ' symbol. Set `meta.currency_price` to ' +
+             'the ISO code InSync quotes the price in (the `currency` field of get_market_data) and re-run. ' +
+             'Nothing is converted either way.')
     by_code = {}
     for k in js_keys(act):
         i = k.rfind('|')
@@ -1362,14 +1551,13 @@ def main():
 
     px = latest_of(mkt.get(tid))
     yr = _or(mkt_yr.get(tid, U), {})
-    if fx_applied:
-        if _isnum(yr.get('max', U)):
-            yr['max'] = yr['max'] * fx_applied['rate']
-        if _isnum(yr.get('min', U)):
-            yr['min'] = yr['min'] * fx_applied['rate']
-        if _isnum(yr.get('mean', U)):
-            yr['mean'] = yr['mean'] * fx_applied['rate']
-    bs = index_actuals(extract_rows(_g(mcp, 'balance_sheet')), count_codes)
+    px_ccy = None
+    if px:
+        for mj, dates in _or(_g(_or(px_ledger.get('__price', U), {}), 'majors'), {}).items():
+            if _S(px['date']) in [_S(d) for d in dates]:
+                px_ccy = mj
+    px_ccy = _or(_or(px_ccy, px_major), CUR['major'])
+    bs =index_actuals(extract_rows(_g(mcp, 'balance_sheet')), count_codes)
 
     def bs_at(code):
         pre = _S(code) + '|'
@@ -1377,7 +1565,8 @@ def main():
         return bs[k] if k is not None else None
     mkt_cap = _or(val_now.get(tid + '|Market Cap', U), None)
     DEBT_INCL = 'BS_P_108'
-    dl0 = [DEBT_INCL, _g(MS, 'debt_ltcode'), 'BS_P_114', 'BS_P_115', 'BS_P_107']
+    dl0 = [DEBT_INCL, _g(MS, 'debt_ltcode'), 'BS_P_114', 'BS_P_107']
+    dl0 = [x for x in dl0 if not _test('^BS_P_1(09|15)$', _S(x))]
     DEBT_LADDER = [x for i, x in enumerate(dl0) if _t(x) and _index_of(dl0, x) == i]
     debt_incl = bs_at(DEBT_INCL)
     debt_code, debt = None, None
@@ -1390,7 +1579,7 @@ def main():
         debt_code = _or(_g(MS, 'debt_ltcode'), DEBT_INCL)
         debt = bs_at(debt_code)
     debt_label = 'Total Debt (incl-leases)' if _seq(debt_code, DEBT_INCL) else \
-        ('Total Debt (ex-leases)' if _test('114|115|Ex-?Operating', _S(debt_code), 'i') else 'Total Debt')
+        ('Total Debt (ex-leases)' if _test('114|Ex-?Operating', _S(debt_code), 'i') else 'Total Debt')
     if debt_incl is None and debt is not None:
         warn('[valuation] no incl-operating-lease debt (' + DEBT_INCL + ') in balance_sheet for this ' +
              'ticker, so the EV bridge walked the debt ladder to ' + _S(debt_code) + ' and the card is ' +
@@ -1402,8 +1591,8 @@ def main():
              'basis and the gap in the footer instead.')
     if debt is None:
         warn('[valuation] NO DEBT CODE AT ALL in balance_sheet - the ladder tried ' +
-             _join(DEBT_LADDER, ', ') + ' and found none. Net Debt and the EV bridge cannot be built, ' +
-             'so the card falls back to the vendor EV and its own lines will not reconcile. Fetch a ' +
+             _join(DEBT_LADDER, ', ') + ' and found none. The card prints no Total Debt line; Net Debt ' +
+             'and EV still print as InSync returns them when fetched. Fetch a ' +
              'total-debt actual (§3) for the latest quarter and re-run; this is a genuine fetch gap, ' +
              'not a structural absence.')
     CASH_EV = 'BS_P_101'
@@ -1419,62 +1608,59 @@ def main():
     equity, fds = bs_at('BS_P_113'), bs_at('IS_P_125')
     bvps_vendor = bs_at('BS_P_254')
     bvps_computed = _div(equity, fds) if (equity is not None and _t(fds)) else None
-    if (bvps_computed is not None and bvps_vendor is not None and
-            abs(_sub(bvps_computed, bvps_vendor)) > abs(bvps_vendor) * 0.005):
-        warn('[valuation] Book Value/Share is computed as BS_P_113 / IS_P_125 = ' +
-             _S(_round(bvps_computed, 2)) + ' on a FULLY DILUTED share count, while InSync\'s own BS_P_254 ' +
-             '"BVPS" for the same quarter is ' + _S(_round(bvps_vendor, 2)) + ', which is on COMMON shares. ' +
-             'The card prints the diluted figure because that is the basis every other per-share cell ' +
-             'in this document uses (EPS is diluted, so a book value on a different count would not ' +
-             'compare). Say "diluted" wherever BVPS or P/B is quoted; the ' +
-             _S(_round(_div(100 * abs(_sub(bvps_computed, bvps_vendor)), abs(bvps_vendor)), 1)) +
-             '% difference is the dilution, not an error.')
-    net_debt = _sub(debt, cash) if (debt is not None and cash is not None) else None
+    bvps_calc = bvps_vendor is None and bvps_computed is not None
+    if bvps_calc:
+        warn('[valuation] InSync returned no BS_P_254 (BVPS) for this ticker, so Book Value/Share is ' +
+             'CALCULATED as BS_P_113 / IS_P_125 = ' + _S(_round(bvps_computed, 2)) + ' (total equity over ' +
+             'diluted shares) and the card marks it "(calc.)".')
+    NET_DEBT_OF = {'BS_P_108': 'BS_P_109', 'BS_P_114': 'BS_P_115'}
+    nd_code = NET_DEBT_OF.get(_S(debt_code))
+    net_debt_insync = bs_at(nd_code) if nd_code else None
+    net_debt_sum = _sub(debt, cash) if (debt is not None and cash is not None) else None
+    net_debt = net_debt_insync if net_debt_insync is not None else net_debt_sum
+    net_debt_calc = net_debt_insync is None and net_debt_sum is not None
+    if net_debt_calc:
+        warn('[valuation] InSync returned no net-debt line ' + (('(' + nd_code + ') ') if nd_code else '') +
+             'matching the debt line in use (' + _S(debt_code) + '), so Net Debt is CALCULATED as debt ' +
+             'less cash and the card marks it "(calc.)". Fetch ' + ('BS_P_109 (with BS_P_108) or BS_P_115 ' +
+             '(with BS_P_114)') + ' in balance_sheet to print InSync\'s own figure.')
     ev_bridge = mkt_cap + net_debt if (mkt_cap is not None and net_debt is not None) else None
     ev_insync = _or(val_now.get(tid + '|EV', U), None)
-    ev = ev_bridge if ev_bridge is not None else ev_insync
-    ev_from_vendor = (ev_bridge is None and ev_insync is not None)
-    if ev_from_vendor:
-        warn('[valuation] the EV BRIDGE COULD NOT BE BUILT (' +
-             ('no market cap' if mkt_cap is None else 'no net debt: debt ' + ('absent' if debt is None else 'ok') +
-              ', cash ' + ('absent' if cash is None else 'ok')) + '), so Enterprise Value on the card is ' +
-             'the VENDOR figure and the card\'s own Market Cap / Debt / Cash / Net Debt lines do NOT ' +
-             'add up to it. SKILL.md requires the printed EV to be the bridge so the card reconciles. ' +
-             'Fix the missing leg (see the debt-ladder warning above) or state on the page that EV is ' +
-             'vendor-supplied and unreconciled - never leave the reader to add the lines up.')
+    ev = ev_insync if ev_insync is not None else ev_bridge
+    ev_calc = ev_insync is None and ev_bridge is not None
+    ev_from_vendor = ev_insync is not None
+    if ev_calc:
+        warn('[valuation] InSync returned no EV for this ticker, so Enterprise Value is CALCULATED as ' +
+             'market cap + net debt = ' + _S(_round(ev_bridge, 0)) + ' and the card marks it "(calc.)".')
     ev_gap = None
     if ev_bridge is not None and ev_insync is not None:
         ev_gap = _round(ev_bridge - ev_insync, 0)
         tol = max(abs(ev_insync) * 0.001, 50)
         if abs(_n(ev_gap)) > tol:
-            warn('[valuation] EV BRIDGE MISMATCH: market cap ' + _S(_round(mkt_cap, 0)) + ' + net debt ' +
-                 _S(_round(net_debt, 0)) + ' = ' + _S(_round(ev_bridge, 0)) + ', but InSync EV is ' + _S(_round(ev_insync, 0)) +
-                 ' (gap ' + _S(ev_gap) + ', ' + _S(_round(_div(_mul(100, ev_gap), ev_insync), 3)) + '%). The card prints the ' +
-                 'BRIDGE so its six lines reconcile. Legs in use: debt=' + _S(debt_code) + ' (' + debt_label +
-                 '), cash=' + _S(cash_code) + '. ' +
-                 ('BOTH legs are already on the basis InSync EV uses, so this residual is NOT a ' +
-                  'debt/cash basis difference and no re-fetch will close it: it is non-controlling ' +
-                  'interests, preferred stock or an equity-method/tax-equity structure that the ' +
-                  'vendor includes in EV and a two-leg bridge cannot. Disclose the basis and the gap ' +
-                  'in the report rather than chasing it.'
-                  if (debt_incl is not None and _seq(cash_code, CASH_EV)) else
-                  'Fetch ' + (DEBT_INCL + ' (Total Debt incl-operating-lease)' if debt_incl is None else CASH_EV +
-                              ' (Cash and Cash Equivalents)') + ' actuals for the latest quarter - that is the ' +
-                  'basis InSync EV uses - then re-run. Disclose the basis if a gap remains.'))
+            warn('[valuation] EV CHECK (run note only, nothing on the page): market cap ' + _S(_round(mkt_cap, 0)) +
+                 ' + net debt ' + _S(_round(net_debt, 0)) + ' = ' + _S(_round(ev_bridge, 0)) + ', but InSync EV is ' +
+                 _S(_round(ev_insync, 0)) + ' (gap ' + _S(ev_gap) + ', ' +
+                 _S(_round(_div(_mul(100, ev_gap), ev_insync), 3)) + '%). The card prints InSync\'s EV as ' +
+                 'returned. Legs compared: debt=' + _S(debt_code) + ' (' + debt_label + '), cash=' + _S(cash_code) + '.')
     vn = val_now
     pe_adj, pe_gaap = vn.get(tid + '|P/E_Adj_Ratio', U), vn.get(tid + '|P/E_Ratio', U)
     eve_adj, eve_gaap = vn.get(tid + '|EV/EBITDA_Adj', U), vn.get(tid + '|EV/EBITDA', U)
     valuation = {
         'asof': _g(meta['asof'], 'market'), 'price': px['close'] if px else None, 'price_date': px['date'] if px else None,
+        'price_ccy': px_ccy, 'price_symbol': CUR_SYMBOL.get(px_ccy) or (_S(px_ccy) + ' '),
         'market_cap': _round(mkt_cap, 0), 'total_debt': _round(debt, 0), 'debt_label': debt_label,
         'cash': _round(cash, 0), 'cash_code': cash_code,
         'net_debt': _round(net_debt, 0), 'ev': _round(ev, 0), 'ev_insync': _round(ev_insync, 0), 'ev_gap': ev_gap,
-        'ev_basis': 'vendor (bridge unbuildable)' if ev_from_vendor else 'bridge', 'debt_ladder_used': debt_code,
+        'ev_basis': 'InSync' if ev_from_vendor else ('calculated' if ev_calc else None), 'debt_ladder_used': debt_code,
+        'ev_calc': ev_calc, 'net_debt_calc': net_debt_calc, 'bvps_calc': bvps_calc,
+        'net_debt_code': nd_code if net_debt_insync is not None else None,
         'wk52_high': _or(yr.get('max', U), None), 'wk52_low': _or(yr.get('min', U), None),
         'pct_off_high': _round(pct_change(px['close'], yr['max']), 1) if (px and _t(yr.get('max', U))) else None,
         'pct_above_low': _round(pct_change(px['close'], yr['min']), 1) if (px and _t(yr.get('min', U))) else None,
-        'bvps': None if bvps_computed is None else _round(bvps_computed, 2),
-        'bvps_basis': None if bvps_computed is None else 'diluted (BS_P_113 / IS_P_125)',
+        'bvps': (_round(bvps_vendor, 2) if bvps_vendor is not None else
+                 (None if bvps_computed is None else _round(bvps_computed, 2))),
+        'bvps_basis': ('InSync BS_P_254' if bvps_vendor is not None else
+                       (None if bvps_computed is None else 'calculated, diluted (BS_P_113 / IS_P_125)')),
         'bvps_vendor': None if bvps_vendor is None else _round(bvps_vendor, 2),
         'dividend_yield': vn[tid + '|Dividend_Yield'] if (tid + '|Dividend_Yield') in vn else None,
         'fcf_yield_ntm': _round(_mul(vn[tid + '|FCF_Yield'], 100), 10) if (tid + '|FCF_Yield') in vn else None,
@@ -1483,6 +1669,19 @@ def main():
         'ntm_ev_ebitda': _round(eve_adj if eve_adj is not U else eve_gaap, 10),
         'ntm_ev_ebitda_basis': 'Adj' if eve_adj is not U else ('GAAP' if eve_gaap is not U else None)
     }
+    SI = short_interest_block(mcp, meta)
+    valuation['short_interest'] = SI
+    if SI['status'] != 'ok':
+        warn('[short-interest] no short-interest rows' +
+             ('' if SI['fetched'] else ' (get_short_interest reply not saved in mcp.market.short_interest)') +
+             '; the card prints "Short Interest: n/a' + (' (US listings only)' if SI['region_us'] is False else '') +
+             '". Informational only: FINRA covers US listings, and nothing blocks the build.')
+    elif SI['pct_dropped'] == 'adr':
+        warn('[short-interest] company region is not US (a US listing of a non-US company), so the % of ' +
+             'float is dropped: InSync computes it on ordinary shares. Days to cover prints alone.')
+    if SI['trend_skipped'] == 'split':
+        warn('[short-interest] a row in the 3-month window notes a stock split; share counts are not ' +
+             'split-adjusted, so the 3-month trend is not printed.')
     LENS_PCT = {'Dividend_Yield', 'FCF_Yield', 'Earnings_Yield'}
     lens_sib = {'P/E_Adj_Ratio': 'P/E_Ratio', 'P/E_Ratio': 'P/E_Adj_Ratio',
                 'EV/EBITDA_Adj': 'EV/EBITDA', 'EV/EBITDA': 'EV/EBITDA_Adj'}
@@ -1518,22 +1717,8 @@ def main():
     if 'Dividend_Yield' not in seen_lens:
         push_lens('Dividend Yield', 'Dividend_Yield')
     if ('FCF_Yield' not in seen_lens and (tid + '|FCF_Yield') in vn and _gt(vn[tid + '|FCF_Yield'], 0)):
-        push_lens('FCF Yield (NTM)', 'FCF_Yield')
+        push_lens('FCF Yield', 'FCF_Yield')
     lens_gone = [L for L in lenses if L['value'] is None]
-    if fx_applied and _t(valuation['market_cap']) and px and _t(fds):
-        implied_mc = px['close'] * fds
-        mc_ratio = _div(implied_mc, valuation['market_cap'])
-        if mc_ratio < 0.8 or mc_ratio > 1.25:
-            warn('[currency] MARKET CAP BASIS: after converting the price series to ' + CUR['major'] +
-                 ', price x FDS implies a market cap of ' + _S(_round(implied_mc, 0)) + ' against the vendor\'s ' +
-                 _S(_round(valuation['market_cap'], 0)) + ' (a factor of ' + _S(_round(mc_ratio, 2)) + '). The two are not ' +
-                 'on the same basis: the vendor figure is almost certainly still in ' + _S(fx_applied['from']) + ', ' +
-                 'in which case Market Cap, Enterprise Value, Net Debt and every yield on the card sit on ' +
-                 'the LISTING basis while the price beside them sits on the REPORTING basis. Multiply the ' +
-                 'vendor market cap and EV by ' + _S(fx_applied['rate']) + ' before pasting, or state both bases ' +
-                 'explicitly in the footer. Do not read the card as internally consistent.')
-    if fx_applied:
-        valuation['fx'] = fx_applied
     valuation['lenses'] = [L for L in lenses if L['value'] is not None]
 
     fm = _as_list(_or(_g(MS, 'fin_metrics'), []))
@@ -1580,7 +1765,8 @@ def main():
         valuation['ntm_pe'] = None
         valuation['ntm_pe_basis'] = None
 
-    if _t(valuation['bvps']) and px and _t(px['close']) and len(_or(CUR['minor_codes'], [])) == 0:
+    if (valuation['bvps_calc'] and _t(valuation['bvps']) and px and _t(px['close']) and len(_or(CUR['minor_codes'], [])) == 0 and
+            _seq(px_ccy, CUR['major'])):
         pb_lens = next((L for L in valuation['lenses'] if _test('^P\\/B', _S(_or(L['resolved_metric'], '')))), U)
         if _t(pb_lens) and _t(pb_lens['value']):
             implied = _div(px['close'], valuation['bvps'])
@@ -1663,7 +1849,7 @@ def main():
                 gap('fcf_yield_ntm', 'FCF Yield (NTM) missing -> fetch get_valuation metrics=FCF_Yield mode=NTM into valuation.current (only a no-rows re-fetch may leave this blank)')
         if (valuation['fcf_yield_ntm'] is not None and valuation['fcf_yield_ntm'] is not U and
                 _t(MS) and _g(MS, 'fcf_ltcode') is None):
-            warn('[valuation] FCF YIELD UNCORROBORATED: the card prints FCF Yield (NTM) ' +
+            warn('[valuation] FCF YIELD UNCORROBORATED: the card prints FCF Yield (NTM, not marked on the card) ' +
                  pct1(valuation['fcf_yield_ntm']) + '% from the vendor, but this issuer has no FCF ' +
                  'consensus (the Step 0 probe set fcf_ltcode to null), so there is no Free Cash Flow ' +
                  'row on the page and the lens cannot be cross-checked against the document\'s own ' +
@@ -1677,8 +1863,10 @@ def main():
     setup = None
     if len(d30) >= 2:
         first, last = d30[0], d30[-1]
-        lo, hi_vol = d30[0], d30[0]
-        for p in d30:
+        _cut30 = _add_days_iso(last['date'], -30)
+        w30 = [p for p in d30 if _ge(p['date'], _cut30)] or d30
+        lo, hi_vol = w30[0], w30[0]
+        for p in w30:
             if p['close'] < lo['close']:
                 lo = p
             if p['volume'] > hi_vol['volume']:
@@ -1822,7 +2010,8 @@ def main():
             for k in js_keys(pairs[g]):
                 cur, base = pairs[g][k]
                 if _t(row) and k in (['target_q', 'fy0', 'fy1'] if g == 'yy' else ['target_q', 'next_q']):
-                    cur, base = _as_printed(cur, base, [row.get(c, U) for c in cols], _or(row.get('fmt', U), '$M'))
+                    rf = _or(row.get('fmt', U), '$M')
+                    cur, base = _as_printed(cur, base, rf, row_unit_of('sf', row.get('ltcode', U), rf))
                 out[g][k] = growth_pct(cur, base)
                 if (out[g][k] is None and cur is not None and cur is not U and base is not None and
                         base is not U and _le(base, 0)):
@@ -1903,8 +2092,8 @@ def main():
             n = num_row.get(k, U)
             d = den_row.get(k, U) if _t(den_row) else None
             if n is not None and n is not U and _num_is_finite(d) and abs(d) >= 1e3:
-                n, d = (_shown(n, [num_row.get(c, U) for c in COLKEYS], num_row.get('fmt', U)),
-                        _shown(d, [den_row.get(c, U) for c in COLKEYS], den_row.get('fmt', U)))
+                n, d = (_shown(n, num_row.get('fmt', U), row_unit_of('sf', num_row.get('ltcode', U), num_row.get('fmt', U))),
+                        _shown(d, den_row.get('fmt', U), row_unit_of('sf', den_row.get('ltcode', U), den_row.get('fmt', U))))
             o[k] = _round(_mul(_div(n, d), 100), 10) if (n is not None and n is not U and _t(d)) else None
             if o[k] is not None:
                 any_ = True
@@ -2189,12 +2378,21 @@ def main():
             return {'v': r[fy0], 'label': _trim(_replace('\\s*\\(.*$', _S(r['name']), ''))} if _t(r) else None
         return _or(_or(pick('\\bEBITDA(re)?\\b'), pick('\\b(AFFO|FFO)\\b')), None)
     lev_den = _lev_den()
-    valuation['net_debt_ebitda'] = _round(_div(V['net_debt'], lev_den['v']), 10) \
-        if (V['net_debt'] is not None and V['net_debt'] is not U and V['net_debt'] > 0 and _t(lev_den)) else None
+    _nde_insync = vn.get(tid + '|Net_Debt_EBITDA_Ratio', U)
+    _nde_insync = _nde_insync if (_isnum(_nde_insync) and _num_is_finite(_nde_insync)) else None
+    _nd_pos = V['net_debt'] is not None and V['net_debt'] is not U and V['net_debt'] > 0
+    if _nd_pos and _nde_insync is not None:
+        valuation['net_debt_ebitda'] = _round(_nde_insync, 10)
+        valuation['net_debt_ebitda_label'] = 'Net Debt / EBITDA'
+        valuation['net_debt_ebitda_calc'] = False
+    else:
+        valuation['net_debt_ebitda'] = _round(_div(V['net_debt'], lev_den['v']), 10) \
+            if (_nd_pos and _t(lev_den)) else None
+        valuation['net_debt_ebitda_label'] = None if valuation['net_debt_ebitda'] is None \
+            else 'Net Debt / FY0 ' + _S(lev_den['label']) + ' (calc.)'
+        valuation['net_debt_ebitda_calc'] = valuation['net_debt_ebitda'] is not None
     incl_lease = _test('incl', _S(_or(valuation['debt_label'], '')), 'i')
-    valuation['net_debt_ebitda_label'] = None if valuation['net_debt_ebitda'] is None \
-        else 'Net Debt / ' + _S(lev_den['label']) + (' (incl-lease debt)' if incl_lease else '')
-    if valuation['net_debt_ebitda'] is not None and incl_lease:
+    if valuation.get('net_debt_ebitda_calc') and incl_lease:
         warn('[valuation] Net Debt / ' + _S(lev_den['label']) + ' is ' + _S(valuation['net_debt_ebitda']) +
              'x on the INCL-OPERATING-LEASE debt basis, because §3 requires that basis for the EV ' +
              'bridge and this row divides the same net debt. The row is labelled with the basis, but ' +
@@ -2346,11 +2544,11 @@ def main():
                 delta = _round(raw_delta, 0)
                 delta_unit = 'bps'
             elif _gt(post['value'], 0):
-                raw_delta = growth_pct(*_as_printed(lat['value'], post['value'], rvals, m['fmt']))
+                raw_delta = growth_pct(*_as_printed(lat['value'], post['value'], m['fmt'], row_unit_of('rev', m['ltcode'], m['fmt'])))
                 delta = _round(raw_delta, 1)
                 delta_unit = '%'
             else:
-                raw_delta = abs_change(*_as_printed(lat['value'], post['value'], rvals, m['fmt']))
+                raw_delta = abs_change(*_as_printed(lat['value'], post['value'], m['fmt'], row_unit_of('rev', m['ltcode'], m['fmt'])))
                 delta = _round(raw_delta, 2)
                 delta_unit = 'abs'
         for an, a, bn, b in [['Pre', pre, 'Post', post], ['Post', post, 'Inter-Q', inter],
@@ -2736,7 +2934,7 @@ def main():
     evo_items = js_cmp_sort(list(evo_map.values()), lambda a, b: order_rank(a['ltcode']) - order_rank(b['ltcode']))
     prior_year_of = prior_year_guess
     evolution = {'columns': [_g(p, 'q') for p in prints] + [_S(_g(Q, 'target_q')) + 'E'],
-                 'print_dates': [_g(p, 'call_date') for p in prints] + [_g(meta['upcoming'], 'call_date')], 'blocks': []}
+                 'print_dates': [_g(p, 'call_date') for p in prints] + [_g(_or(_g(meta, 'upcoming'), {}), 'call_date')], 'blocks': []}
     for item in evo_items:
         sf_row_for_item = next((r for r in sf['rows'] if _seq(r['ltcode'], item['ltcode'])), U)
         is_pct = bool((_t(sf_row_for_item) and _seq(sf_row_for_item['fmt'], '%'))
@@ -2788,13 +2986,21 @@ def main():
         bv = [c[k] for c in block['cols'] for k in ['guide_point', 'guide_hi', 'guide_lo', 'consensus', 'actual']]
         growth_blk = _test('-(Y|Q|IMY|IMQ)$', item['ltcode'], 'i') or _test('Y\\/Y|Q\\/Q', item['lineitem'], 'i')
         block['dp'] = 2 if (_test('FX', item['lineitem'], 'i') or (is_pct and not growth_blk and _rate_dp(bv) == 2)) else 1
+        b_unit = None
+        if not is_pct:
+            bnums = [v for v in bv if _num_is_finite(v)]
+            if _is_money_fmt(block['fmt']):
+                b_unit, b_own = MU.row_unit(bnums, [letter_of(v, block['fmt']) for v in bnums], COMPANY_UNIT)
+            else:
+                b_unit, b_own = MU.per_row_letter([letter_of(v, block['fmt']) for v in bnums if v != 0]), False
+            block['unit'], block['unit_own'] = b_unit, b_own
         for c in block['cols'][:-1]:
             for key, ref in [['vs_guide_hi', c['guide_hi']], ['vs_cons', c['consensus']]]:
                 if c[key] is not None:
                     c[key] = (_round(_sub(_round(c['actual'], block['dp']), _round(ref, block['dp'])), block['dp']) if is_pct
-                              else _round(pct_change(*_as_printed(c['actual'], ref, bv, block['fmt'])), 1))
+                              else _round(pct_change(*_as_printed(c['actual'], ref, block['fmt'], b_unit)), 1))
         s0 = block['cols'][-1]
-        sc, sh, sl = [None if v is None else (_round(v, block['dp']) if is_pct else _shown(v, bv, block['fmt']))
+        sc, sh, sl = [None if v is None else (_round(v, block['dp']) if is_pct else _shown(v, block['fmt'], b_unit))
                       for v in [s0['consensus'], s0['guide_hi'], s0['guide_lo']]]
         if sc is not None and (sh is not None or sl is not None):
             sh, sl = (INF if sh is None else sh), (-INF if sl is None else sl)
@@ -2940,9 +3146,6 @@ def main():
                  'beat history: no pre-print ' + _S(_g(beat_kpi, 'name')) + ' consensus for ' + _S(pq) + ' -> fetch preprint_snapshots for ' + _S(BK) + ' (the §7 plain call, no date window)')
         credit[_S(pq)] = {'rev': discredit(cons_r, a_r), 'kpi': discredit(cons_k, a_k),
                           'csR': cons_r, 'acR': a_r, 'csK': cons_k, 'acK': a_k}
-        if cons_k and cons_r:
-            b_k, b_r = cons_k['brokers'], cons_r['brokers']
-            pass
         rx = next((r for r in evolution['reactions'] if _seq(r['q'], pq)), U)
         if not _t(rx):
             series = _or(mkt.get(tid, U), [])
@@ -3301,6 +3504,14 @@ def main():
         if _isnum(Vc.get('dividend_yield', U)):
             add(_round(Vc['dividend_yield'] * 100, 10), 'pct', _rate_dp([Vc['dividend_yield'] * 100]))
         add(Vc.get('net_debt_ebitda', U))
+        SIc = _or(Vc.get('short_interest', U), {})
+        if isinstance(SIc, dict) and SIc.get('status') == 'ok':
+            if _isnum(SIc.get('days_to_cover')):
+                add(SIc['days_to_cover'])
+                add(_round(SIc['days_to_cover'], 1))
+            add(SIc.get('pct_float'), 'pct', 2)
+            add(SIc.get('change_pct'), 'pct', 1)
+            add(SIc.get('trend_pct'), 'pct', 1)
         for L in _or(Vc.get('lenses', U), []):
             if not _isnum(L['value']):
                 continue
@@ -3442,10 +3653,89 @@ def main():
              'cannot win the spine slot). Say which basis the table prints wherever the guide is quoted, ' +
              'or supply the adjusted code in Step 0 if InSync estimates it.')
 
+    def units_for():
+        sgc = sf.get('show_guide_column', U)
+        show = {'guidance_target_q': sgc is not False and (sgc is True or len(_or(sf.get('guidance_target_q', U), [])) > 0),
+                'guidance_fy': _t(sf.get('show_fy_guide_column', U)),
+                'guidance_fy1': sf.get('show_fy1_guide_column', U) is True}
+
+        def guide_vals(r):
+            out = []
+            for lk in ['guidance_target_q', 'guidance_fy', 'guidance_fy1']:
+                if not show[lk]:
+                    continue
+                gg = next((x for x in _or(sf.get(lk, U), []) if _seq(_g(x, 'ltcode'), r['ltcode'])), U)
+                if not _t(gg):
+                    continue
+                lo, hi, pt = _g(gg, 'lo'), _g(gg, 'hi'), _g(gg, 'point')
+                if _seq(_g(gg, 'bound'), 'min'):
+                    out.append(lo)
+                elif _seq(_g(gg, 'bound'), 'max'):
+                    out.append(hi)
+                elif _num_is_finite(pt):
+                    out.append(pt)
+                else:
+                    out += [lo, hi]
+            return [v for v in out if _num_is_finite(v)]
+        rcols = _or(revisions.get('columns', U), [])
+        rows = []
+        for r in sf['rows']:
+            if _seq(r.get('fmt', U), '%'):
+                continue
+            rows.append(('sf', r, [r.get(k, U) for k in COLKEYS if _num_is_finite(r.get(k, U))] + guide_vals(r)))
+        for r in revisions['rows']:
+            if r['is_pct'] or _seq(r.get('fmt', U), '%'):
+                continue
+            vals = []
+            for c in rcols:
+                v = next((r[k] for k in c['keys'] if r.get(k, U) is not None and r.get(k, U) is not U), None)
+                if _num_is_finite(v):
+                    vals.append(v)
+            rows.append(('rev', r, vals))
+        card = [k for k in ['market_cap', 'total_debt', 'cash', 'net_debt', 'ev'] if _num_is_finite(valuation.get(k, U))]
+        letters = [letter_of(v, '$M') for t, r, vals in rows if _is_money_fmt(_or(r.get('fmt', U), '$M')) for v in vals if v != 0]
+        letters += [letter_of(v, '$M') for b in evolution['blocks'] if not b.get('is_pct') and _is_money_fmt(b['fmt'])
+                    for c in b['cols'] for k in ['guide_point', 'guide_hi', 'guide_lo', 'consensus', 'actual']
+                    for v in [c[k]] if _num_is_finite(v) and v != 0]
+        letters += [letter_of(valuation[k], '$M') for k in card if valuation[k] != 0]
+        company = MU.most_common(letters, 'M')
+        out = {'company': company, 'sf': {}, 'rev': {}, 'own': {'sf': {}, 'rev': {}}, 'card': {}}
+        for t, r, vals in rows:
+            fmt = _or(r.get('fmt', U), '$M')
+            if _is_money_fmt(fmt):
+                u, own = MU.row_unit(vals, [letter_of(v, fmt) for v in vals], company)
+            else:
+                u, own = MU.per_row_letter([letter_of(v, fmt) for v in vals if v != 0]), False
+            out[t][_S(r['ltcode'])] = u
+            out['own'][t][_S(r['ltcode'])] = own
+        for k in card:
+            out['card'][k] = MU.row_unit([valuation[k]], [letter_of(valuation[k], '$M')], company)[0]
+        return out
+    units = units_for()
+
+    def _defaults(u):
+        return (u['company'] == 'M' and all(v == ('' if _seq(_or(r.get('fmt', U), '$M'), '$') or _seq(r.get('fmt', U), '#') else 'M')
+                                            for t, rs in [('sf', sf['rows']), ('rev', revisions['rows'])]
+                                            for r in rs if _S(r['ltcode']) in u[t] for v in [u[t][_S(r['ltcode'])]]))
+    if forced_units is None and not _defaults(units):
+        return main(units)
+    if forced_units is not None and units != forced_units:
+        warn('[units] a unit changed between the two compute passes (' + _S(js_json(forced_units)) +
+             ' -> ' + _S(js_json(units)) + '); the document prints the first. Report this as a defect.')
+        units = forced_units
+    meta_money_unit = units['company']
+    for t, rs in [('sf', sf['rows']), ('rev', revisions['rows'])]:
+        for r in rs:
+            k = _S(r['ltcode'])
+            if k in units[t]:
+                r['unit'], r['unit_own'] = units[t][k], units['own'][t][k]
+    valuation['money_units'] = units['card']
+
     computed = {
         'generated_from': in_path, 'citable': citable,
         'meta': {'ticker': _g(meta, 'ticker'), 'company': _g(meta, 'company'), 'quarters': Q, 'fiscal': FY, 'asof': _g(meta, 'asof'),
-                 'prepared': _or(_g(meta, 'prepared'), None), 'upcoming': _g(meta, 'upcoming'), 'currency': CUR, 'seq_label': SEQ_LABEL},
+                 'prepared': _or(_g(meta, 'prepared'), None), 'upcoming': _g(meta, 'upcoming'), 'currency': CUR, 'seq_label': SEQ_LABEL,
+                 'money_unit': meta_money_unit},
         'valuation': valuation, 'earnings_setup': setup, 'summary_financials': sf, 'revisions': revisions, 'beat_history': beat,
         'guidance_evolution': evolution, 'guidance_live': {
             'target_q': sf['guidance_target_q'],

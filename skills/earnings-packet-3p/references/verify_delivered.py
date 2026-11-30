@@ -36,7 +36,11 @@ THE CHECKS
 V1 dispersion   printed Low <= printed Mean <= printed High
 V2 guidance     the printed Position follows from the printed band and printed consensus
 V3 valuation    printed "vs 1-yr" equals printed LTM / printed 1-yr average - 1
-V4 magnitude    no row mixes $B with $M or with an unsuffixed number in its data cells
+V4 magnitude    no column mixes magnitude letters (k / M / B / T) in its money cells: the
+                house unit rule prints one unit per table, and a row that keeps its own
+                letter says so on its name ('Revenue (B)'), so such a row is exempt. A
+                verbatim guidance column ('as published') is exempt: it quotes the issuer's
+                own form.
 V5 precision    every printed percentage carries 1 decimal, or 2 on a '%2' rate row
 V6 identity     masthead ticker, filename ticker and, if present, packet_computed.json all
                 name the same issuer. This is the check that catches a validator run from
@@ -124,6 +128,9 @@ def num(s):
         return -v if neg else v
     except ValueError:
         return None
+
+
+OWN_MARK = re.compile(r"\([^()]*[kMBT]\)\s*$")
 
 
 def suffix(s):
@@ -218,13 +225,17 @@ def verify(path):
                                 f"{r[0]!r}: LTM {r[iLTM]} over 1-yr {r[i1y]} implies "
                                 f"{d:+.1f}%, page prints {r[iVs]}"))
 
-        for r in tab[1:]:
-            money = [c for c in r[1:] if MONEY.match(c.strip())]
-            sfx = {suffix(c) for c in money} - {None}
+        for ci in range(1, len(head)):
+            if "published" in head[ci].lower():
+                continue
+            money = [r[ci] for r in tab[1:] if ci < len(r) and MONEY.match(r[ci].strip())
+                     and not OWN_MARK.search(r[0] or "")]
+            sfx = {suffix(c) for c in money} - {None, ""}
             if len(sfx) > 1:
                 out.append(("V4", f"table {ti}",
-                            f"{r[0]!r}: one row, magnitudes {sorted(s or 'bare' for s in sfx)}: "
+                            f"{head[ci]!r}: one column, magnitudes {sorted(sfx)}: "
                             f"{money[:6]}"))
+        for r in tab[1:]:
             for c in r[1:]:
                 m = PCT.match(c.strip())
                 if m and m.group(2) is not None and len(m.group(2)) not in (1, 2):

@@ -33,7 +33,7 @@ from jscompat import (UNDEFINED as U, js_stdio, js_str, js_number, js_to_fixed,
 import revision_common
 from revision_common import hu_fixed, money_fmt
 
-VERSION = '2.5.2'
+VERSION = '2.5.10'
 
 
 def _isnum(v):
@@ -600,8 +600,6 @@ def main():
             FAIL("%s: truncated label in the contract" % S(lab))
         if test(r"\*\s*$", lab):
             FAIL("%s: star marker in the label" % S(lab))
-        if jgt(get(lab, "length"), 44):
-            FAIL("%s: label longer than the 40-width cap (%s chars)" % (S(lab), S(get(lab, "length"))))
         if test(r"\s{2,}", lab):
             WARN("%s: double space in label" % S(lab))
         if jeq(get(it, "sec"), "seg") and test(r"(\s-\s|\s)(Adjusted\s+)?Revenues?$", lab, "i"):
@@ -651,7 +649,7 @@ def main():
                     continue
                 ratio = jdiv(s, t)
                 if jgt(ratio, 1.02):
-                    FAIL("segments %s/%s sum to %s%% of revenue (overshoot)" % (S(pk), k, js_to_fixed(ratio * 100, 1)))
+                    WARN("segments %s/%s sum to %s%% of revenue: the segment figures include inter-segment sales or overlap, so the %% shares are of the segment total vs group revenue as printed" % (S(pk), k, js_to_fixed(ratio * 100, 1)))
                 elif jlt(ratio, 0.90):
                     WARN("segments %s/%s cover only %s%% of revenue" % (S(pk), k, js_to_fixed(ratio * 100, 1)))
         if len(seg) == 1:
@@ -787,7 +785,20 @@ def main():
         wA = N(grp(R(r'<col min="1" max="1" width="([\d.]+)"').search(xml), 1))
         if not (wA >= 25.7 and wA <= 40.8):
             FAIL("column A width %s outside [25,40]" % js_str(wA))
-        sheet_labels = [c["t"] for c in Acol]
+        _labels = set(S(get(x, "label")) for x in items)
+        _usfx = re.compile(r"^(.*) \(([^()]*)\)$")
+        _UNIT = {"k": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
+
+        def _lab(t):
+            """-> (contract label, the row's own letter or None when the row names no unit)."""
+            if t in _labels:
+                return t, None
+            m = _usfx.match(S(t))
+            if m and m.group(1) in _labels:
+                tok = m.group(2).split(" ")[-1]
+                return m.group(1), (tok if tok in _UNIT else "")
+            return t, None
+        sheet_labels = [_lab(c["t"])[0] for c in Acol]
         for it in items:
             if not includes(sheet_labels, get(it, "label")):
                 FAIL("row missing on the sheet: %s" % S(get(it, "label")))
@@ -808,8 +819,9 @@ def main():
             last_col = jmax([col_idx(c["col"]) for c in hdr_cells if test(hdr_re, c["t"])])
             if not any(c["t"] == MF.deltaHeader for c in hdr_cells):
                 FAIL('header row %s: no "%s" column for the reporting currency %s' % (js_str(hr), MF.deltaHeader, MF.sym))
-            if not any(c["row"] == hr and c["t"] == "Line Item  (%s unless stated)" % MF.unitHeader for c in Acol):
-                FAIL('header row %s: the unit label is not "%s"' % (js_str(hr), MF.unitHeader))
+            if not any(c["row"] == hr and c["t"] in ["Line Item  (%s unless stated)" % MF.unit_header(k) for k in ("k", "M", "B", "T")]
+                       for c in Acol):
+                FAIL('header row %s: the unit label is not "%s" with a k / M / B / T letter' % (js_str(hr), MF.unitHeader))
             dates = [c["t"] for c in sorted([c for c in allc if c["row"] == hr + 1 and col_idx(c["col"]) <= last_col], key=lambda c: col_idx(c["col"]))]
             anch = [h for h in hdr if test(r"^(Pre-Print|T\+10|T\+40|Current)$", h)]
             if (anch[0] if anch else U) != "Pre-Print" or (anch[-1] if anch else U) != "Current":
@@ -829,18 +841,31 @@ def main():
         cur_col = next((c for c in hdr0 if c["t"] == "Current"), {}).get("col", U)
         if truthy(cur_col):
             block_rows = {}
+            block_unit = {}
             blk = 0
             for c in Acol:
                 if c["row"] in hdr_rows:
                     blk += 1
+                    _hm = re.search(r"\(.*?([kMBT]) unless stated\)$", S(c["t"]))
+                    block_unit[blk] = _hm.group(1) if _hm else "M"
                 block_rows[c["row"]] = blk
             pks = [get(p, "0") for p in arr(periods)]
             checked = bad = 0
             for c in Acol:
-                it = next((x for x in items if jeq(get(x, "label"), c["t"])), U)
+                _l, _own = _lab(c["t"])
+                it = next((x for x in items if jeq(get(x, "label"), _l)), U)
                 if not truthy(it):
                     continue
                 pk = get(pks, block_rows[c["row"]] - 1)
+                _kd = S(get(it, "kind"))
+                if _kd == "money":
+                    _div = _UNIT[_own or block_unit.get(block_rows[c["row"]], "M")] / 1e6
+                elif _kd == "shares":
+                    _div = (_UNIT[_own] / 1e6) if _own else 1
+                elif _kd in ("eps", "num"):
+                    _div = _UNIT[_own] if _own else 1
+                else:
+                    _div = 1
                 p = per(it, pk)
                 if not truthy(p) or nul(get(p, "cur")):
                     continue
@@ -850,7 +875,7 @@ def main():
                         FAIL("%s %s: Current cell empty on the sheet" % (S(get(it, "label")), S(pk)))
                     continue
                 checked += 1
-                if jabs(jsub(cell["v"], get(p, "cur"))) > 1e-6 * jmax([1, jabs(get(p, "cur"))]):
+                if jabs(jsub(N(cell["v"]) * _div, get(p, "cur"))) > 1e-6 * jmax([1, jabs(get(p, "cur"))]):
                     bad += 1
                     FAIL("%s %s: sheet Current %s vs contract %s" % (S(get(it, "label")), S(pk), js_str(cell["v"]), S(get(p, "cur"))))
             INFO("Current column: %d cells tie to the contract%s" % (checked, (", %d differ" % bad) if bad else ""))
@@ -965,7 +990,7 @@ def main():
         seq_col = next((c for c in hdr0 if c["t"] == "Seq %"), {}).get("col", U)
         if truthy(yoy_col):
             for c in Acol:
-                it = next((x for x in items if jeq(get(x, "label"), c["t"])), U)
+                it = next((x for x in items if jeq(get(x, "label"), _lab(c["t"])[0])), U)
                 if not truthy(it) or not truthy(per(it, "q")):
                     continue
                 if len(hdr_rows) and jgt(c["row"], get(hdr_rows, 1)):

@@ -12,7 +12,7 @@
  "company": "<full legal name as InSync returns it>",
  "ticker": "<TICKER>",
  "quarter": "<e.g. 3Q26. MUST be the latest REPORTED quarter: the `staleness` gate blocks anything older than identityProbe.latestFiscalQuarter, and that gate is not downgradable.>",
- "consensusColumn": "<OPTIONAL, default true. Set FALSE only on the tier-3 case - no pre-print as-of consensus for ANY graded line - and then `consensusBasis` is REQUIRED. The renderer drops the Consensus, Delta-vs-Cons and Dir. columns instead of printing three columns of dashes.>",
+ "consensusColumn": "<OPTIONAL, default true. Set FALSE only in the case in SKILL.md's 'A wrap needs something to grade against' paragraph - no pre-print as-of consensus for ANY graded line - and then `consensusBasis` is REQUIRED. The renderer drops the Consensus, Delta-vs-Cons and Dir. columns instead of printing three columns of dashes.>",
  "consensusBasis": "<REQUIRED when consensusColumn is false: one line naming what the print was graded against instead (the guidance midpoint, or a cited preview by filename). It is forced into the Section 4 caption.>",
  "prepared": "<Mon DD, YYYY: today>",
  "reported": "<Mon DD, YYYY: the actual report date from get_call_date, never later than prepared>",
@@ -363,13 +363,14 @@
   ]
  },
  "_valCap_retired": "The Section 10 caption is retired - not read, not rendered, not required. The methodology (how the average was built: the InSync NTM mean over the same multiple via get_valuation mode=NTM with summarize=true over 3y, which returns mean/median/min/max and a data_points count; any n/a and why; the price date) is provenance for `valProvenance`; any n/a and why goes into `valNote` above the table.",
+ "_shortInterest_optional": "The get_short_interest reply ({\"ticker_id\": <id>, \"start_date\": \"3m\"}, fetched with get_market_data), pasted WHOLE as returned under the key `shortInterest`. Leave the key out if the call failed or was not made. The renderer appends ONE `Short interest` row to the Section 10 table from it (n/a when absent or empty); never type that row into valTable. Never blocks.",
  "kpiUniverse": [
   "<every KPI name the MCP returned, verbatim>"
  ],
- "kpiProvenance": "<mcp_top_kpi | mcp_kpi_tier | mcp_discovery>",
- "primaryKpi": "<must match a kpiUniverse member; from kpi_gate.py --pick-primary>",
- "secondaryKpi": "<a different kpiUniverse member; from kpi_gate.py --pick-secondary>",
- "_kpiDiscovery_if_tier3": "Required when kpiProvenance is mcp_discovery: the keyword set used, every candidate ltcode, and which proved out.",
+ "kpiProvenance": "<mcp_top_kpi | kpi_rank | none (Step 0 found no KPI: kpiUniverse [], no primaryKpi/secondaryKpi, kpiRank = the empty --rank JSON)>",
+ "primaryKpi": "<must match a kpiUniverse member; from kpi_gate.py --pick-primary (at kpi_rank: kpiRank.primary)>",
+ "secondaryKpi": "<a different kpiUniverse member; from kpi_gate.py --pick-secondary (at kpi_rank: kpiRank.secondary)>",
+ "_kpiRank_if_kpi_rank": "Required when kpiProvenance is kpi_rank: the whole JSON printed by kpi_gate.py --rank. kpiUniverse, primaryKpi and secondaryKpi are its universe, primary and secondary.",
  "_kpiSubstitutions_if_swapped": "Required for any 'no data -> next KPI' swap: [{dropped, reason, promoted}].",
  "consensusProbe": {
   "asOf": "<the day before the report date>",
@@ -424,7 +425,7 @@
  },
  "guidanceBasis": "<quarter-bar = Prior is the guide the company had given FOR the quarter just reported. forward-vintage = Prior is the previous vintage of the same standing forward guide. annual-roll = (v7.7.4) this issuer guides on a full-year basis ONLY, so Prior is the outgoing fiscal year's guide and New the incoming year's - the two target DIFFERENT periods and the change is a roll-forward, not a revision. The renderer writes the caption sentence from this, so a wrong choice prints a wrong provenance claim that every gate passes.>",
  "revisionsScope": "<one line: which lines you checked for post-print revisions and what came back, whether or not a grid is shown>",
- "sources": "<InSync MCP tools used; [A] reported actual, [E] consensus estimate, [G] company guidance; draft for analyst review, not investment advice>",
+ "sources": "<InSync MCP tools used, get_short_interest included when called; [A] reported actual, [E] consensus estimate, [G] company guidance; draft for analyst review, not investment advice>",
  "_counts": "drove: 2 to 4 drivers, one on what disappointed. mgmt: 3 to 4 bullets. monitor: 3 to 5 items. summary MARKET REACTION: exactly 3. variant: exactly 4 pairs. kpiTable.quarters: exactly 5. snapshot.rows: exactly 7. Nothing checks these counts, and the page-fit gate hard-fails above 4 pages.",
  "_shapes": "summary, variant and kpiHier are [label, [bullet, ...]] pairs: a label plus a LIST of bullets. A bare string in the bullet slot raises. drove, mgmt and guidance are FLAT lists of '**Label:** Clause' strings. monitor is a list of {metric, fact, monitor} objects.",
  "identityProbe": {
@@ -432,6 +433,7 @@
   "company": "REQUIRED. The company_name search_tickerid returned, verbatim. Must equal `company`.",
   "tickerId": "REQUIRED. The numeric ticker_id every later call was made with.",
   "matchType": "REQUIRED. The resolver's match_type: exact_ticker | exact_company | exact_isin | exact_cusip. Anything else BLOCKS - a similarity score is not a discriminator, and an ambiguous match is a question for the user, not a guess.",
+  "region": "OPTIONAL. The company region search_tickerid returned, verbatim (e.g. US). Not US = the short-interest row drops the % of float (an ADR) and its n/a reads 'n/a (US listings only)'.",
   "latestFiscalQuarter": "REQUIRED, and CHECKED since v7.7.0. latest_fiscal_quarter exactly as search_tickerid returned it. The `staleness` gate compares it with `quarter` and blocks a wrap of an older period. Before v7.7.0 nothing read this key: a 1Q26 note rendered clean against a 2Q26 latest, masthead and KPI grid disagreeing on the same page."
  },
  "_unitVocabulary": {
@@ -485,7 +487,7 @@
     "UPDATEDATE": "<YYYY-MM-DD>"
    }
   ],
-  "_why": "Post-print FORWARD consensus (Post-print [E], forwardTable Consensus [E], revisions After [E]). The plain and latest calls can return a 1-2 broker partial update around a print, so pull HISTORY: get_estimates with latest={\"enabled\": false}, updatedate_start=<today-30d YYYY-MM-DD>, updatedate_end=\"today\", limit=\"100\", paged until has_more is false; a code+period with no rows is re-fetched once over 120 days. The FactSet wrapper takes the flat \"latest_enabled\": false, which the standalone MCP rejects: if one form is rejected, retry with the other. Paste EVERY row verbatim; forward_consensus.py picks one per LTCODE and period (newest row with at least 40% of the window's deepest panel, post-print from the day after the call date). Internal: never rendered, and the home of BROKERCOUNT for these cells.",
+  "_why": "Post-print FORWARD consensus (Post-print [E], forwardTable Consensus [E], revisions After [E]). The plain and latest calls can return a 1-2 broker partial update around a print, so pull HISTORY: get_estimates with latest={\"enabled\": false}, updatedate_start=<today-30d YYYY-MM-DD>, updatedate_end=\"today\", limit=\"100\", paged until has_more is false; a code+period with no rows is re-fetched once over 120 days. Some MCP gateways take the flat \"latest_enabled\": false, which the standalone MCP rejects: if one form is rejected, retry with the other. Paste EVERY row verbatim; forward_consensus.py picks one per LTCODE and period (newest row with at least 40% of the window's deepest panel, post-print from the day after the call date). Internal: never rendered, and the home of BROKERCOUNT for these cells.",
   "_postFrom_optional": "<YYYY-MM-DD: only to override the first post-print date the renderer works out from guidanceFreshness.releaseFile>"
  },
  "documentAttempts": [

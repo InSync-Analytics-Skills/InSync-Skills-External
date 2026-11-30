@@ -1,12 +1,12 @@
 ---
 name: earnings-wrap
-version: "7.13.6"
+version: "7.13.24"
 description: "An earnings wrap that tells the story of a quarter already reported: how the company did, what surprised, what drove it, how guidance and expectations moved, what management said and what matters now. Delivered as a three-page PDF. For a line-by-line grade use Earnings Review; for a quick first read use Earnings Flash."
 ---
 
 # Earnings Wrap
 
-**Version: 7.13.6**  ·  Requires `python3` + `weasyprint` (`pip install weasyprint`).
+**Version: 7.13.24**  ·  Requires `python3` + `weasyprint` (`pip install weasyprint`).
 
 This file is the complete operating manual for a normal build. Open a `references/` file only when a gate
 tells you to, or when a line here sends you there. `references/BUILD.md` holds the detail behind every rule
@@ -66,27 +66,36 @@ the **Core Investment Debate**. Primary KPI drives the Event Snapshot and the KP
 Margin drives the snapshot margin row and the profitability line; the Guidance Variable leads Section 7;
 the Core Debate frames the Variant View and the Key Debate line.
 
-**Decision 1 comes from the MCP, never a local file. Descend only on an empty result; never skip a tier,
-never blend two tiers into one universe.**
+**Decision 1 comes from the MCP, never a local file.**
 
 1. **`mcp_top_kpi`** — `search_lineitem` with `queries='all'`, `filter='top_kpi'`. That list IS the universe.
    Pick the Primary KPI MECHANICALLY with `python references/kpi_gate.py --pick-primary
    "name~tags~value~unit;..."` (MCP return order; value = the latest-quarter actual from `get_actuals`, unit as
    returned, so a tag tie goes to the larger line) and the second Key KPI with `--pick-secondary`. Never override
    either.
-2. **`mcp_kpi_tier`** — zero rows: re-run `queries='all'` with NO filter, spanning every KPI tier.
-3. **`mcp_discovery`** — zero rows again: the ticker carries no KPI tagging. Get this sector's discovery
-   keywords from `sector_brief.py` (below), `search_lineitem` with no filter, and PROVE every candidate with
-   `get_actuals` before it enters the universe. Record `kpiDiscovery`.
-4. **Stop.** If discovery proves nothing, say so and stop; do not publish around the gap.
+2. **`kpi_rank`** — zero rows: no KPI tags, so the shared rule in `references/kpi_rank.py` picks. Save
+   `search_tickerid`, `search_lineitem` (`queries='all'`, NO filter) and one `search_lineitem` with the
+   `sector_brief.py` keywords (no filter). `python references/kpi_gate.py --rank PERIOD PRIOR <files>` prints
+   the ltcodes to probe: fetch them with `get_actuals` (both quarters) and the plain `get_estimates` (printed
+   quarter), add those files, re-run. Paste its JSON whole as `kpiRank`; `kpiUniverse`, `primaryKpi` and
+   `secondaryKpi` are its `universe`, `primary` and `secondary`. Never reorder or add.
+3. **No KPI.** If `--rank` returns an empty universe, record `kpiProvenance: "none"`, `kpiUniverse: []`
+   and its JSON as `kpiRank`, leave out `primaryKpi` and `secondaryKpi`, and build on the financial
+   spine: the renderer drops the Section 6 KPI table, writes the disclosure into its caption and expects
+   no KPI rows in the Event Snapshot. Say so in the chat summary.
 
-Record the names in `kpiUniverse` and the tier in `kpiProvenance`, both REQUIRED; disclose any tier past
-the first in `kpiCap` and `sources`.
+A universe of exactly one member has no second Key KPI (`--rank` prints `secondary: null`; `--pick-secondary`
+prints none): leave `secondaryKpi` out and give the Event Snapshot no `(Key KPI)` row. `note_contract` and
+`wrap_eval` accept that; with two or more members `secondaryKpi` stays required.
 
-**Prove-then-include applies at EVERY tier.** A KPI enters only if the printed quarter AND the year-ago
+Record the names in `kpiUniverse` and the tier in `kpiProvenance` (`none` when Step 0 found nothing), both
+REQUIRED; disclose `kpi_rank` in
+`kpiCap` and `sources`.
+
+**Prove-then-include applies at EVERY tier** (`--rank` applies it itself). A KPI enters only if the printed quarter AND the year-ago
 quarter both return a value; a gappy middle is kept, a missing anchor is not. Drop an unusable KPI,
 promote the next-ranked member of the SAME universe, log the swap in `kpiSubstitutions`, and keep at
-least 2 company-specific KPIs. A structurally perfect note with the wrong KPI is a FAILURE.
+least 2 company-specific KPIs where the universe has them (a one-member universe warns, never blocks). A structurally perfect note with the wrong KPI is a FAILURE.
 
 **`_S_` ltcodes are per-ticker and must never be reused across issuers** (the same code is a cost line on
 one issuer and a profit line on another). Only `_P_` codes are stable; re-resolve every `_S_` code
@@ -101,7 +110,7 @@ guidance variable from what the issuer actually guides. `sector_gate` blocks an 
 `guidanceSource:"table"` while `get_guidance` returned rows, or a missing block. A `default` spine warns
 and forces a disclosure line into the Section 6 caption.
 
-For the sector's spine, margin, guidance lens, core debate and Tier-3 keywords, run
+For the sector's spine, margin, guidance lens, core debate and `kpi_rank` keywords, run
 `python references/sector_brief.py "<insync_subindustry>"` (this company's rules only). Read
 `kpi-selection-standard.md` in full only if that returns no row.
 
@@ -115,8 +124,13 @@ Every call goes through `mcp__InSync_MCP__insync_assistant`, operation in `tool_
 `tool_arguments`. Max 5 tool_calls per `execute`. One timeout loses every result in a batch, so batch
 cheap related pulls and never bundle two discovery or semantic searches.
 
+**Rate limits and server errors.** On "Rate limit exceeded" / `rate_limited`, or a server error (5xx,
+timeout after a split): wait 60 seconds and resend once. If it still fails, skip that call's optional
+section with a note and continue; stop and tell the user only if a core call (the company lookup or the
+company's main financial data) cannot be fetched.
+
 1. `search_tickerid` → `ticker_id`, `latest_fiscal_quarter`, `insync_subindustry`, **`match_type`**. Record all
-   of it in `identityProbe`: the `identity` gate takes only an exact identifier match. A similarity score is not
+   of it, plus the company `region`, in `identityProbe`: the `identity` gate takes only an exact identifier match. A similarity score is not
    a discriminator and neither is the symbol; on an ambiguity, ask.
 2. `search_lineitem` (`queries='all'`, `filter='top_kpi'`) → the live top-KPI universe (Step 0); keep each KPI's
    ltcode for the KPI-table series.
@@ -136,7 +150,11 @@ cheap related pulls and never bundle two discovery or semantic searches.
    ON the call.
 7. `get_valuation` (NTM) and `get_market_data` → post-print price, the reaction-session move, the 52-week range.
    All CURRENT market and valuation figures sit on ONE as-of date (the hero price date); print-window prices are
-   historical and carry their own dates.
+   historical and carry their own dates. In the same batch, `get_short_interest` (`ticker_id`,
+   `start_date: "3m"`): paste the reply WHOLE into `shortInterest` (leave it out if the call fails after
+   one retry). The renderer prints it as ONE `Short interest` row in Section 10 (days to cover / % of
+   float, as-of date, change versus prior report; days only for a non-US region; `n/a` with no data).
+   Never type it, it never blocks, and `sources` names `get_short_interest` (BUILD.md "Short interest").
 8. Section 8 and the tone shift come from `get_guidance`'s `outlook` array, the earnings release and the
    transcript: `get_document_tree(ticker_id, latest=true)` returns InSync-hosted file paths and
    `parse_document_content(file_paths=[...], user_prompt="...")` reads them.
@@ -150,7 +168,7 @@ Rules:
   pagination block, `get_guidance` can return 100 rows against a `limit` of 50, and a zero-row result carries no
   `has_more`.
 - **Screen peers with `country="United States of America"`** (`country="US"` hangs to the 180s ceiling;
-  `region="US"` spans the Americas and trips `one_currency`). **Pass `insync_subindustry` VERBATIM** from the
+  `region="US"` spans the Americas and returns the wrong set). **Pass `insync_subindustry` VERBATIM** from the
   payload; an unmatched label hangs the full 180s.
 - **Adjusted (non-GAAP) first**, GAAP only as fallback and marked with an asterisk. Single company →
   `calendarize:false` (fiscal basis).
@@ -165,7 +183,8 @@ Rules:
 - **Read `CURRENCY` on every `get_market_data` row you use** (it is per-row). Drop sessions that disagree, take
   the price and the reaction move from a single-currency run, and record `priceBasis`.
 - **Sanity-check every `get_valuation` multiple against the company's own average**; where they cannot be
-  reconciled, print `n/a` and say so in `valNote`.
+  reconciled, print `n/a` and say so in `valNote`. A row more than 20x from its own average or peer median
+  is dropped by the renderer, which adds the `valNote` line and a WARN itself.
 - Take the reaction move from the session AFTER the call date when the company reports post-close.
 - For the own-history average call `get_valuation` NTM with `summarize: true` over `start_date: "3y"` and read
   `data_points` (the sample size). **Both are provenance and neither goes on the page**: record them in
@@ -189,8 +208,10 @@ set `consensusColumn: false` and write `consensusBasis` naming what you graded a
 midpoint, or a cited preview by filename). `graded_column` blocks the all-dashes note.
 
 **Reporting currency and dual-listed issuers.** Fundamentals stay in the **reporting** currency on a
-fiscal basis, never converted. Price, the reaction move and all multiples stay in the currency of the
-listing InSync prices. Name both bases in the Event Snapshot rows and `valNote`, and never mix two
+fiscal basis, never converted. Price and the reaction move stay in the currency of the listing InSync
+prices; market cap prints as InSync returns it (usually the reporting currency); multiples are InSync's
+own valuation fields, printed as returned, with no reconciliation of your own. Name both bases in the
+Event Snapshot rows and `valNote` (e.g. "Price in USD; financials and market cap in CNY"), and never mix two
 currencies inside one table (`one_currency`). **Pence trap:** where prices are in minor units (GBp) and
 financials in major units (GBP), the raw ratio is inflated about 100x; reconcile before printing, or
 drop the multiple and say so in one line.
@@ -321,7 +342,7 @@ picked shows either against the one before it, step back one and note it.
 FORWARD period, where the plain and `latest` calls can return a 1-2 broker partial update around a print. Pull
 HISTORY: `get_estimates(ticker_id, ltcode, fiscal_period, latest={"enabled": false}, updatedate_start=<today-30d
 YYYY-MM-DD>, updatedate_end="today", limit="100")`, paged until `has_more` is false; a code+period with no rows
-is re-fetched once over 120 days. (The FactSet wrapper takes the flat `"latest_enabled": false`, which the
+is re-fetched once over 120 days. (Some MCP gateways take the flat `"latest_enabled": false`, which the
 standalone MCP rejects: if one form is rejected, retry with the other.) Paste the raw rows VERBATIM into
 `forwardConsensus.rows` and write each cell as `{"fwd": {"ltcode", "period"}, "u"}`: the renderer picks the row
 (newest row with at least 40% of the window's deepest panel, post-print from the day after the call date) and drops a
@@ -338,8 +359,17 @@ deltas at 1 dp; a bare count `#` whole. The full table is in BUILD.md ("Rounding
 
 **Every printed change is computed from the DISPLAYED figures** (house rule, as in earnings-flash-skill): Section 4,
 snapshot, KPI-table and revisions deltas close against the two cells beside them; a base under 1bn (money) or 1.00 (per
-share) is computed from full values. Nothing widens; a rate row whose largest value is under 5% prints 2 dp; one unit per
-row by its largest value (under 1bn `$M`, then `$B`, `$T`); negatives print a true minus (`−$1.23B`, `−1.2%`).
+share) is computed from full values. Nothing widens; a rate row whose largest value is under 5% prints 2 dp; negatives print a true minus (`−1.2%`).
+
+**Money in tables prints in the unit InSync uses most for the company** (the house unit rule): the
+renderer counts the letter of every money cell the note's tables print (by size, as InSync writes it:
+T, B, M, k) and every table uses the most common one (tie: the smaller), plain numbers, k and M whole,
+B and T 2 dp (`1,265` under `Metric ($M unless stated)`, `175.29` under `(KRW T unless stated)`). A money
+row that would print 0 or need more than 9 digits keeps its own unit on its name (`Smartphone EBIT (₩B)`).
+Per-share and count rows print 2 dp in their own most common letter, named on the row (`Adj EPS ($)`,
+`Adjusted EPS (₩ k)`, `Deliveries (k)`). %, x, the share price and charts keep their formats; nothing is
+converted. **Prose keeps its own format** (`$22.97B`); the checks compare prose and tables by value. Give
+money values at the precision the MCP returns.
 
 **The unit vocabulary.** Every row carries a `u`; the vocabulary with an example each is the `u`
 annotation in `config_skeleton.json`. An unrecognised token, or `#` on a fractional value, is a HARD
@@ -358,6 +388,12 @@ real multiple with no peer set or no history to average; say which in `valNote`)
 the comparison is MEANINGLESS (the quantity does not exist). So the `Price` and `52-week range` rows carry
 an EMPTY `3Y Avg` and an EMPTY `Peer Median`, and stay in Section 10. Keep `n/a` for the genuinely
 unavailable. A Peer Median cell is `{"peers": {name: multiple, ...}, "u": "x"}`: the renderer takes the median.
+Multiples do not depend on currency: a peer in another currency is compared as returned, and a currency
+difference never blanks the Peer Median or stops the note. A peer missing a multiple is left out of that
+cell; only with NO peer data at all is the column `n/a`, with "no comparable peer data in InSync" in
+`valNote`. If the multi-company peer call fails on "LTCODE(s) not found in database: X", drop the named
+code(s) and re-send once, then fall back to one company per call; on a timeout or 5xx retry once after a
+short wait, then one company per call, never waiting indefinitely (BUILD.md "No peer set / peer currency"). A peer that comes back with NO rows from the one call (InSync can return none for a company that restated) is fetched again on its own, in its own currency, before its cells may show n/a.
 
 **Section 10 has no caption** (`valCap` is retired). `valNote` stays required and SUBSTANTIVE: what the
 sector is valued on, the currency basis, and the reason for any `n/a`. Never put the methodology on the
@@ -377,7 +413,7 @@ and the edge cases (a non-guiding issuer, no peer set, a half-yearly filer) are 
 |---|---|
 | Executive Summary | what SURPRISED. Close on the single unresolved question |
 | 2 Variant View | what the market may MISUNDERSTAND, never a restatement of results. Every claim carries a number or a sourced quote |
-| 3 Event Snapshot | the seven headline reads at a glance. Rows 1 and 3 must be different metrics |
+| 3 Event Snapshot | the seven headline reads at a glance (six with a one-member KPI universe, five with none). Rows 1 and 3 must be different metrics |
 | 4 Results versus Expectations | the graded print. Never grade a quarter against a full-year guide |
 | 5 What Drove the Quarter | WHY, with magnitude on every driver, and one bullet on what disappointed |
 | 6 KPI Hierarchy | each KPI's ROLE, ranked for this company this quarter |
@@ -389,7 +425,7 @@ and the edge cases (a non-guiding issuer, no peer set, a half-yearly filer) are 
 **Audit-trail blocks, all REQUIRED, each with a gate that refuses the build without it:** `kpiUniverse`,
 `kpiProvenance`, `primaryKpi`, `secondaryKpi`, `consensusProbe`, `spineProbe`, `sectorProfile`,
 `priceBasis`, `guidanceBasis`, `revisionsScope`, `identityProbe`, `guidanceFreshness`,
-`guidanceConsensusProbe` and `documentAttempts`, plus `kpiDiscovery` at Tier 3 and `kpiSubstitutions` for
+`guidanceConsensusProbe` and `documentAttempts`, plus `kpiRank` at `kpi_rank` and `kpiSubstitutions` for
 any swap. Each is a written claim that a step was actually run (BUILD.md "Audit-trail blocks").
 
 **Polarity: declare it once.** Name any lower-is-better row (combined ratio, loss ratio, churn, vacancy,
@@ -418,11 +454,13 @@ by SIGN, which prints bad news green, and the run says so on stderr. Read those 
   content is the suppressed-cell marker, which `house_asserts` exempts); "±" not "+/-"; "versus" not "vs"
   (section titles too); ranges use "to".
 - **The driver KPI MUST appear in BOTH the Results and KPI tables** (`relevance` gate). Carry a minimum of 2
-  company-specific KPIs, ranked by importance. **Never use hardcoded industry assumptions and never reuse
+  company-specific KPIs, ranked by importance (fewer only when the universe has fewer: one warns, none
+  builds on the financial spine with the gap disclosed). **Never use hardcoded industry assumptions and never reuse
   another sector's KPIs.** Decompose the company on the dimension it actually reports: segments, geographies,
-  product lines, a subscription stack, same-store comps. Capital-intensive and income sectors (utilities, REITs,
-  telecom, midstream, energy) MUST surface capex, FCF or OCF and DPS or payout, never revenue and EPS alone.
-  Never state that a critical KPI is missing — retrieve it, or flag the report incomplete and stop.
+  product lines, a subscription stack, same-store comps. Capital-intensive sectors (utilities, REITs, telecom,
+  midstream, energy, mining, steel) MUST surface capex, FCF or OCF; income sectors (utilities, REITs, telecom)
+  MUST also surface DPS or payout, never revenue and EPS alone. Retrieve every critical KPI; where InSync
+  genuinely has none, disclose the gap in one line on the page and continue.
 - **Determinism is a design goal, not a preference.** The same company run in different chats must produce
   substantially the same structure, tone, tables, length and detail; differences come from company facts, never
   from model creativity. Would five analysts in five environments produce the same Event Snapshot, KPI

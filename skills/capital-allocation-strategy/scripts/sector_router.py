@@ -10,8 +10,9 @@ which happens when one sector's path falls through to another's wording, or when
 financial-sector branch inserts bank rows for insurers too.
 
 Two defences here:
-  1. Routing is ORDERED and FAILS CLOSED.  An unrecognised sector produces no report at all,
-     rather than a generic template dressed in the wrong sector's vocabulary.
+  1. Routing is ORDERED and never guesses a sector.  An unrecognised sector raises RoutingError;
+     run_pipeline then builds on the generic profile with no sector template (no sector
+     vocabulary) and discloses why, rather than a template dressed in the wrong sector's words.
   2. Every template declares forbidden_fields.  guard_output() scans the rendered text and a hit
      is a hard build failure.  That check catches every leaked field.
 
@@ -565,9 +566,3 @@ def guard_output(text, routing, *, raise_on_hit=True):
             "A sector report must not contain another sector's vocabulary." % detail)
     return hits
 
-
-def template_summary():
-    return [{"template": k, "engine": v["engine"], "variant": v.get("variant") or "-",
-             "label": v["label"], "required": ", ".join(v["required"]),
-             "leverage": v["leverage"][0]}
-            for k, v in sorted(TEMPLATES.items())]

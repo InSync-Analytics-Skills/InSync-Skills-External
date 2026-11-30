@@ -27,11 +27,11 @@ from decimal import Decimal, ROUND_HALF_UP, localcontext
 from functools import lru_cache
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from jscompat import (js_str, js_to_fixed, js_round, js_parse_float, js_number, js_keys,
+from jscompat import (js_str, js_to_fixed, js_parse_float, js_number, js_keys,
                       js_cmp_sort, js_stdio, _js_read_json, _truthy, UNDEFINED)
 from revision_common import hu_fixed, money_fmt, STRICT_CHECKS
 
-VERSION = '2.5.2'
+VERSION = '2.5.10'
 U = UNDEFINED
 
 
@@ -268,10 +268,6 @@ def JMIN(*a):
 
 def CEIL(x):
     return math.ceil(x) if math.isfinite(x) else x
-
-
-def FLOOR(x):
-    return math.floor(x) if math.isfinite(x) else x
 
 
 def ARR(v):
@@ -574,7 +570,7 @@ def main(argv):
         return s
 
     numFmts = [
-        {'id': 164, 'code': '#,##0.00;(#,##0.00)'}, {'id': 165, 'code': '#,##0.00;(#,##0.00)'}, {'id': 166, 'code': '0.0%;(0.0%)'},
+        {'id': 164, 'code': '#,##0;(#,##0)'}, {'id': 165, 'code': '#,##0.00;(#,##0.00)'}, {'id': 166, 'code': '0.0%;(0.0%)'},
         {'id': 167, 'code': '#,##0.00'}, {'id': 168, 'code': '0.00"x"'}, {'id': 169, 'code': '#,##0'},
         {'id': 170, 'code': '#,##0.00" ▲";#,##0.00" ▼";"–"'},
         {'id': 171, 'code': '#,##0.00" ▲";#,##0.00" ▼";"–"'},
@@ -583,8 +579,12 @@ def main(argv):
         {'id': 174, 'code': '0.00%" ▲";0.00%" ▼";"–"'},
         {'id': 177, 'code': '+0.000;-0.000;"–"'},
         {'id': 175, 'code': '0.00%;(0.00%)'},
+        {'id': 178, 'code': '#,##0.00;(#,##0.00)'},
+        {'id': 181, 'code': '#,##0" ▲";#,##0" ▼";"–"'},
     ]
-    NF = {'money': 164, 'eps': 165, 'pct': 166, 'pct2': 175, 'shares': 167, 'ratio': 168, 'num': 167, 'days': 169}
+    NF = {'money': 164, 'money2': 178, 'eps': 165, 'pct': 166, 'pct2': 175, 'shares': 167,
+          'ratio': 168, 'num': 167, 'days': 169}
+    NF_D = {'money': 181, 'money2': 170}
     fonts = [
         {'color': 'FF243141'}, {'b': 1, 'color': 'FF12314C'}, {'b': 1, 'sz': 9, 'color': 'FFFFFFFF'}, {'b': 1, 'sz': 14, 'color': 'FFFFFFFF'},
         {'i': 1, 'color': 'FF5B6B7B'}, {'b': 1, 'sz': 10, 'color': 'FFFFFFFF'}, {'i': 1, 'sz': 8, 'color': 'FF6B7A8A'}, {'color': 'FF5B6B7B'},
@@ -769,7 +769,7 @@ def main(argv):
         return f'{_MON[dt[1]]} {dt[2]}, {dt[0]}'
 
     def nmB(b):
-        return xf({'f': 1, 'fill': 6 if b else 0, 'h': 'left', 'bd': 1})
+        return xf({'f': 1, 'fill': 6 if b else 0, 'h': 'left', 'bd': 1, 'w': 1})
 
     def nfOf(k):
         return NF.get(k if isinstance(k, str) else S(k), U)
@@ -793,7 +793,7 @@ def main(argv):
             s1.T(r, c, '', blank(b))
 
     def dSty(k, b):
-        return xf({'f': 13, 'fill': 6 if b else 0, 'h': 'right', 'bd': 1, 'nf': 171 if (SEQ(k, 'eps') or SEQ(k, 'ratio')) else 170})
+        return xf({'f': 13, 'fill': 6 if b else 0, 'h': 'right', 'bd': 1, 'nf': 171 if (SEQ(k, 'eps') or SEQ(k, 'ratio')) else NF_D.get(k if isinstance(k, str) else S(k), 170)})
 
     def pSty(p, b, fine):
         return xf({'f': 13, 'fill': 6 if b else 0, 'h': 'right', 'bd': 1, 'nf': 173 if T(p) else (174 if fine else 172)})
@@ -881,23 +881,88 @@ def main(argv):
         return False
     ANCH = [k for k in ARR(ANCH_ALL) if _anch_vis(k)]
 
+    _LSC = {'k': 1e-3, 'M': 1.0, 'B': 1e3, 'T': 1e6}
+    _FULL = {'k': 1e3, 'M': 1e6, 'B': 1e9, 'T': 1e12}
+    _LORD = ('k', 'M', 'B', 'T')
+
+    def _ltr(full):
+        a = abs(full)
+        for cut, L in ((1e12, 'T'), (1e9, 'B'), (1e6, 'M'), (1e3, 'k')):
+            if a >= cut:
+                return L
+        return ''
+
+    def _common(ls):
+        c = {}
+        for L in ls:
+            if L:
+                c[L] = c.get(L, 0) + 1
+        return max(c, key=lambda L: (c[L], -_LORD.index(L))) if c else ''
+
+    def _shown(pk, p):
+        """The figures a row prints in its block: visible anchors that are not collapsed, Current, Low, High."""
+        av = OR(G(AV, pk), {})
+        ks = [a for a in ANCH if SEQ(a, 'pre') or (T(G(av, a)) and T(G(G(av, a), 'distinct')))] + ['cur', 'low', 'high']
+        return [N(G(p, a)) for a in ks if nn(G(p, a)) and math.isfinite(N(G(p, a)))]
+
+    _ml = []
+    for _e in ITER(G(C, 'periods')):
+        _pk = per_of(_e)[0]
+        for _sec in sections():
+            for _it in ARR(G(_sec, 'items')):
+                _p = G(G(_it, 'per'), _pk)
+                if T(_p) and SEQ(G(_it, 'kind'), 'money'):
+                    _ml += [_ltr(v * 1e6) for v in _shown(_pk, _p)]
+    CU = _common(_ml) or 'M'
+
+    def rowUnit(it, pk):
+        """-> (divisor from the contract value to the printed figure, row-name unit suffix, number-format kind)."""
+        p = G(G(it, 'per'), pk)
+        kind = G(it, 'kind')
+        vals = _shown(pk, p) if T(p) else []
+        if SEQ(kind, 'money'):
+            L = CU
+            vs = [abs(v) for v in vals if v]
+            if vs:
+                sc, dp = _LSC[L], (0 if L in ('k', 'M') else 2)
+                if any(a / sc >= 1e9 for a in vs) or any(float(hu_fixed(a / sc, dp)) == 0 for a in vs):
+                    own = _common(_ltr(a * 1e6) for a in vs)
+                    if own and own != L:
+                        L = own
+            return _LSC[L], ('' if L == CU else f' ({MF.unit_header(L)})'), ('money' if L in ('k', 'M') else 'money2')
+        if SEQ(kind, 'eps') or SEQ(kind, 'shares') or SEQ(kind, 'num'):
+            mul = 1e6 if SEQ(kind, 'shares') else 1
+            L = _common(_ltr(v * mul) for v in vals)
+            t = ' '.join(x for x in ((MF.sym if SEQ(kind, 'eps') else ''), L) if x)
+            return (_FULL[L] / mul if L else 1), (f' ({t})' if t else ''), kind
+        return 1, '', kind
+
     def _label_w():
         m = 0
         for sec in sections():
             for it in items_of(sec):
-                n = PLUS(LEN(G(it, 'label')), 3 if T(G(it, 'gaapTwin')) else 0)
+                sfx = max([LEN(rowUnit(it, per_of(e)[0])[1]) for e in ARR(G(C, 'periods'))
+                           if T(G(G(it, 'per'), per_of(e)[0]))] or [0])
+                n = PLUS(PLUS(LEN(G(it, 'label')), sfx), 3 if T(G(it, 'gaapTwin')) else 0)
                 if GT(n, m):
                     m = n
         return JMAX(25, JMIN(40, CEIL(m * 0.87) + 1))
     LABEL_W = _label_w()
-    LABEL_CAP = math.floor((40 - 1) / 0.87)
 
-    def fitLabel(t, extra=U):
-        ex = extra if T(extra) else 0
-        n = PLUS(LEN(t), ex)
-        if LE(n, LABEL_CAP):
-            return t
-        return REPL(r'[\s,;:&-]+$', SLICE(STR_ONLY(t), 0, LABEL_CAP - ex - 1), '', count=1) + '…'
+    def labelLines(t, extra=0):
+        cap = max(8, math.floor((LABEL_W - 1.5) / 0.87) - extra)
+        lines, cur = 1, 0
+        for w in S(t).split():
+            n = len(w)
+            if cur == 0:
+                lines += (n - 1) // cap
+                cur = (n - 1) % cap + 1
+            elif cur + 1 + n <= cap:
+                cur += 1 + n
+            else:
+                lines += 1 + (n - 1) // cap
+                cur = (n - 1) % cap + 1
+        return lines
     CURC = 2 + len(ANCH)
     DC, PCT, YC, QC, LOWC, HIC, CNTC = CURC + 1, CURC + 2, CURC + 3, CURC + 4, CURC + 5, CURC + 6, CURC + 7
     NCOL = CNTC
@@ -926,9 +991,11 @@ def main(argv):
                 p = G(per, pk)
                 if not T(p):
                     continue
+                dv = rowUnit(it, pk)[0]
                 for k in ('pre', 't10', 't40', 'cur'):
-                    maxA = JMAX(maxA, fmtLen(G(p, k)))
-                maxLH = JMAX(maxLH, fmtLen(G(p, 'low')), fmtLen(G(p, 'high')))
+                    maxA = JMAX(maxA, fmtLen(N(G(p, k)) / dv if nn(G(p, k)) else U))
+                maxLH = JMAX(maxLH, fmtLen(N(G(p, 'low')) / dv if nn(G(p, 'low')) else U),
+                             fmtLen(N(G(p, 'high')) / dv if nn(G(p, 'high')) else U))
     ANCH_W = JMIN(15, JMAX(10, CEIL(maxA * 0.9 + 1.5)))
     LH_W = JMIN(15, JMAX(9, CEIL(maxLH * 0.9 + 0.5)))
 
@@ -944,11 +1011,11 @@ def main(argv):
         if c <= HIC:
             return LH_W
         return 8 if c == CNTC else 2.5
+
     if True:
         PXCH = 6.45
         DATEC = NCOL + 2
         compTxt = f"{UP(OR(G(M, 'company'), G(M, 'ticker')))}  ({S(G(M, 'ticker'))})"
-        dates = 'Prepared: ' + fmtDateUS(G(M, 'prepared')) + ('  ·  Expected Earnings Date: ' + fmtDateUS(G(M, 'nextPrintDate')) if T(G(M, 'nextPrintDate')) else '')
         avail = 0
         for c in range(1, NCOL + 2):
             avail += colW(c)
@@ -972,7 +1039,7 @@ def main(argv):
         s1.T(r, 1, band, ST['perBand'])
         s1.setHt(r, 20)
         r += 1
-        s1.T(r, 1, f'Line Item  ({MF.unitHeader} unless stated)', ST['hL'])
+        s1.T(r, 1, f'Line Item  ({MF.unit_header(CU)} unless stated)', ST['hL'])
         for i, h in enumerate([AH(k) for k in ANCH] + ['Current']):
             s1.T(r, 2 + i, h, ST['hR'])
         for i, h in enumerate([MF.deltaHeader, '%Δ since print', 'YoY %', 'Seq %' if hasSeq else '', 'Low', 'High', 'Broker cnt']):
@@ -1010,12 +1077,21 @@ def main(argv):
                 k = G(it, 'kind')
                 if SEQ(k, 'pct') and all(ABS(v) < 0.05 for v in (G(p, x) for x in ANCH + ['cur', 'low', 'high']) if nn(v)):
                     k = 'pct2'
+                dv, usfx, uk = rowUnit(it, key)
+                if not SEQ(k, 'pct2'):
+                    k = uk
+
+                def V(v, dv=dv):
+                    return v if (dv == 1 or not nn(v)) else N(v) / dv
                 isP = G(it, 'isPct')
                 d = G(it, 'fav') if G(it, 'fav') is not U else ('up' if SEQ(G(sec, 'key'), 'seg') else dirOf(G(it, 'label')))
                 twin = T(G(it, 'gaapTwin'))
                 stale = T(G(p, 'stale'))
-                lab = fitLabel(G(it, 'label'), 3 if twin else 0)
-                s1.T(r, 1, lab, xf({'f': 4, 'fill': 6 if band else 0, 'h': 'left', 'bd': 1, 'ind': 1}) if twin else nmB(band))
+                lab = PLUS(G(it, 'label'), usfx)
+                s1.T(r, 1, lab, xf({'f': 4, 'fill': 6 if band else 0, 'h': 'left', 'bd': 1, 'ind': 1, 'w': 1}) if twin else nmB(band))
+                nl = labelLines(lab, 3 if twin else 0)
+                if nl > 1:
+                    s1.setHt(r, 13.5 * nl)
 
                 def putV(c, v, em=U):
                     if nn(v):
@@ -1026,24 +1102,24 @@ def main(argv):
                     if collapsed(ak):
                         s1.T(r, 2 + i, '', blank(band))
                     else:
-                        putV(2 + i, G(p, ak))
+                        putV(2 + i, V(G(p, ak)))
                 if stale and nn(G(p, 'cur')):
-                    s1.N(r, CURC, G(p, 'cur'), vStyStale(k, band))
+                    s1.N(r, CURC, V(G(p, 'cur')), vStyStale(k, band))
                 else:
-                    putV(CURC, G(p, 'cur'), True)
+                    putV(CURC, V(G(p, 'cur')), True)
 
                 def have(a, b):
                     return nn(G(p, a)) and nn(G(p, b))
                 CL = colL(CURC)
                 dec = 2
                 cur_, pre_ = G(p, 'cur'), G(p, 'pre')
-                nil = have('cur', 'pre') and ((ABS(SUB(cur_, pre_) * 10000) < 0.5) if T(isP) else (ABS(SUB(cur_, pre_)) < 0.5 * POW10N(dec)))
+                nil = have('cur', 'pre') and ((ABS(SUB(cur_, pre_) * 10000) < 0.5) if T(isP) else (ABS(SUB(V(cur_), V(pre_))) < 0.5 * POW10N(dec)))
                 if stale or nil:
                     s1.T(r, DC, '–', dashSty(band))
                     s1.T(r, PCT, '–', dashSty(band))
                 else:
                     if not T(isP) and have('cur', 'pre'):
-                        s1.Fo(r, DC, f'{CL}{r}-B{r}', dSty(k, band), SUB(cur_, pre_))
+                        s1.Fo(r, DC, f'{CL}{r}-B{r}', dSty(k, band), SUB(V(cur_), V(pre_)))
                     else:
                         s1.T(r, DC, '', blank(band))
                     pctNil = (not T(isP)) and have('cur', 'pre') and not SEQ(pre_, 0) and ABS(DIV(SUB(cur_, pre_), ABS(pre_))) < 0.0005
@@ -1064,11 +1140,11 @@ def main(argv):
                 else:
                     s1.T(r, QC, '', blank(band))
                 if nn(G(p, 'low')):
-                    s1.N(r, LOWC, G(p, 'low'), vSty(k, band))
+                    s1.N(r, LOWC, V(G(p, 'low')), vSty(k, band))
                 else:
                     s1.T(r, LOWC, '', blank(band))
                 if nn(G(p, 'high')):
-                    s1.N(r, HIC, G(p, 'high'), vSty(k, band))
+                    s1.N(r, HIC, V(G(p, 'high')), vSty(k, band))
                 else:
                     s1.T(r, HIC, '', blank(band))
                 if nn(G(p, 'cnt')):
@@ -1257,7 +1333,7 @@ def main(argv):
             return 'n/a'
         x = N(v)
         if x != x:
-            return (('+' if False else '−') if sign else '') + MF.sym + 'NaN' + 'm'
+            return ('−' if sign else '') + MF.sym + 'NaN' + 'm'
         return f(x)
 
     def fBn(v):

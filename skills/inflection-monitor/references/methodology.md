@@ -478,6 +478,15 @@ materiality gates later. What survives the intersection is the untagged tail.
 The cost is a handful of extra fetch calls. The alternative is a skill whose central claim
 is false.
 
+When the provider tags no KPIs at all, the tag listing is empty by design and the sweep is
+the only source. The starting pool then comes from the shared KPI rule (`kpi_rank.py`, the
+same rule every InSync skill uses): a sector company (bank, insurer, REIT, asset manager,
+utility, managed care) gets its sector list, any other company its segment and operating
+lines that carry consensus, one line per concept. A one-call consensus probe supplies that
+coverage. The sweep's financial-spine lines join the pool, and the scan ranks it by whether
+each line is turning, as for any company. The rule's basis is recorded in the plan and
+`computed.json` (`kpi_pool`), and its duplicate and unit warnings join the engine warnings.
+
 ## 10g. Management commentary
 
 The engine measures. It cannot explain, and the company generally did explain, on the

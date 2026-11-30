@@ -71,6 +71,13 @@ def scorecard_rows(docx_path):
     return rows
 
 
+def band_unit(docx_path):
+    with zipfile.ZipFile(docx_path) as z:
+        xml = z.read("word/document.xml").decode("utf-8")
+    m = re.search(r"\([^()<>]*?(k|M|B|T) unless stated\)", "".join(re.findall(r"<w:t[^>]*>(.*?)</w:t>", xml, re.S)))
+    return m.group(1).upper() if m else None
+
+
 def _mag(s):
     if s.strip() in _BLANK:
         return None
@@ -78,11 +85,41 @@ def _mag(s):
     return (m.group(1).upper() if m else "")
 
 
-def check_row(cells, ltcode=None):
+_TABLE_SCALE = run_math.UNIT_DIV
+
+
+_RANK = ("Miss", "In-Line", "Beat")
+
+
+def _pct_range(x, hx, y, hy):
+    if y - hy <= 0.0 <= y + hy:
+        return None
+    vals = [(xa - ya) / abs(ya) * 100.0 for xa in (x - hx, x + hx) for ya in (y - hy, y + hy)]
+    return min(vals), max(vals)
+
+
+def _raw_verdict(v, is_pct):
+    if is_pct:
+        v, thr = float(run_math._r(v, 2)), run_math.PCT_BEAT_MISS_THRESHOLD_PPT
+    else:
+        v, thr = float(run_math._r(v, 1)), run_math.BEAT_MISS_THRESHOLD * 100
+    return "Beat" if v >= thr else ("Miss" if v <= -thr else "In-Line")
+
+
+
+
+def check_row(cells, ltcode=None, unit=None, full=None):
+    """Re-derive one scorecard row. `full` = computed.json's unrounded values for the row
+    ({"actual", "estimate", "prior"}); when given, Delta % and YoY on a small base and the verdict
+    are checked against them, because that is where the pipeline takes them from."""
     name, p_s, a_s, e_s, d_s, dp_s, y_s, verdict = cells
     out = []
     a, e, p, d = (parse_disp(x) for x in (a_s, e_s, p_s, d_s))
     is_pct = a_s.strip().endswith("%")
+    bare = unit is not None and _mag(a_s) == ""
+    tscale = _TABLE_SCALE.get(unit, 1.0) if bare else 1.0
+    a, e, p, d = (None if x is None else x * tscale for x in (a, e, p, d))
+    fa, fe, fp = ((full or {}).get(k) for k in ("actual", "estimate", "prior"))
 
     mags = {k: _mag(v) for k, v in
             (("actual", a_s), ("estimate", e_s), ("prior", p_s), ("delta", d_s))}
@@ -94,54 +131,77 @@ def check_row(cells, ltcode=None):
             + f" ({a_s} / {e_s} / {p_s} / {d_s}). A reader's subtraction is not wrong here, "
               f"it is impossible.")
 
-    ha, he, hp = disp_half(a_s), disp_half(e_s), disp_half(p_s)
+    ha, he, hp = (disp_half(x) * tscale for x in (a_s, e_s, p_s))
     guard_e, guard_p = small_base_disp(e_s), small_base_disp(p_s)
+    if bare:
+        fl = 1e9 if unit in ("M", "B", "T") else tscale
+        guard_e = (abs(fe) < fl) if fe is not None else (e is not None and abs(e) - he < fl)
+        guard_p = (abs(fp) < fl) if fp is not None else (p is not None and abs(p) - hp < fl)
 
     if None not in (a, e, d):
         scale = max(abs(a), abs(e), 1.0)
-        if abs((a - e) - d) > scale * 1e-9 + 1e-6 + ((ha + he + disp_half(d_s)) if guard_e else 0.0):
+        if abs((a - e) - d) > scale * 1e-9 + 1e-6 + ((ha + he + disp_half(d_s) * tscale) if guard_e else 0.0):
             out.append(f"DELTA — {a_s} - {e_s} = {a - e:,.6g} but the row prints {d_s}")
 
     if not is_pct and None not in (a, e) and e and dp_s.strip() not in _BLANK:
-        want = (a - e) / abs(e) * 100.0
         got = parse_disp(dp_s)
-        tol = 0.055 + ((100.0 * (ha + abs(a / e) * he) / abs(e)) if guard_e else 0.0)
-        if got is not None and abs(want - got) > tol:
-            out.append(f"DELTA % — {a_s} vs {e_s} is {want:+.2f}% but the row prints {dp_s}")
+        tol = 0.055
+        if re.search(r"\.\d\d%", dp_s):
+            tol = 0.005
+            rng = (((fa - fe) / abs(fe) * 100.0,) * 2 if (None not in (fa, fe) and fe)
+                   else _pct_range(a, ha, e, he))
+        elif guard_e and None not in (fa, fe) and fe:
+            rng = ((fa - fe) / abs(fe) * 100.0,) * 2
+        else:
+            rng = _pct_range(a, ha, e, he) if guard_e else ((a - e) / abs(e) * 100.0,) * 2
+        if got is not None and rng and not (rng[0] - tol <= got <= rng[1] + tol):
+            out.append(f"DELTA % — {a_s} vs {e_s} is {(a - e) / abs(e) * 100.0:+.2f}% but the row prints {dp_s}")
 
     if None not in (a, p) and p and y_s.strip() not in _BLANK:
         got = parse_disp(y_s)
         if got is not None:
-            if "bps" in y_s:
-                want = (a - p) * 100.0
-                tol = 100.0 * (ha + hp) + 0.5
-            else:
-                if (a >= 0) != (p >= 0):
-                    want = got = 0.0
+            yu = "bps" if "bps" in y_s else "%"
+            if yu == "bps":
+                if None not in (fa, fp):
+                    rng, tol = ((fa - fp) * 100.0,) * 2, 0.5
                 else:
-                    want = (a - p) / abs(p) * 100.0
-                tol = 0.055 + ((100.0 * (ha + abs(a / p) * hp) / abs(p)) if (guard_p and p) else 0.0)
-            if abs(want - got) > tol:
-                unit = "bps" if "bps" in y_s else "%"
-                out.append(f"YoY — {a_s} against {p_s} is {want:+.2f}{unit} "
+                    rng, tol = ((a - p) * 100.0,) * 2, 100.0 * (ha + hp) + 0.5
+            elif (a >= 0) != (p >= 0):
+                rng, tol = None, 0.0
+            elif guard_p and None not in (fa, fp) and fp:
+                rng, tol = ((fa - fp) / abs(fp) * 100.0,) * 2, 0.055
+            else:
+                rng, tol = (_pct_range(a, ha, p, hp) if guard_p else ((a - p) / abs(p) * 100.0,) * 2), 0.055
+            if rng and not (rng[0] - tol <= got <= rng[1] + tol):
+                want = (a - p) * 100.0 if yu == "bps" else (a - p) / abs(p) * 100.0
+                out.append(f"YoY — {a_s} against {p_s} is {want:+.2f}{yu} "
                            f"but the row prints {y_s}")
 
     if verdict in ("Beat", "Miss", "In-Line") and None not in (a, e) and ltcode:
         lb = run_math._lower_is_better(name, ltcode)
-        if is_pct:
-            diff = round(d, 6) if d is not None else a - e
-            thr = run_math.PCT_BEAT_MISS_THRESHOLD_PPT
-            raw = "Beat" if diff >= thr else ("Miss" if diff <= -thr else "In-Line")
+        if None not in (fa, fe):
+            raw = run_math.compute_variance(fa, fe, None, is_pct=is_pct)["beat_miss"]
+            allowed = {raw} if raw else set(_RANK)
         else:
-            dp = parse_disp(dp_s)
-            if dp is None:
-                dp = (a - e) / abs(e) * 100.0 if e else 0.0
-            thr = run_math.BEAT_MISS_THRESHOLD * 100
-            raw = "Beat" if dp >= thr else ("Miss" if dp <= -thr else "In-Line")
-        want = raw if raw == "In-Line" else (("Miss" if raw == "Beat" else "Beat") if lb else raw)
-        if want != verdict:
-            out.append(f"VERDICT — {a_s} vs {e_s} (lower_is_better={lb}) reads {want} "
-                       f"but the row prints {verdict}")
+            if is_pct:
+                diff = round(d, 6) if d is not None else a - e
+                raw = _raw_verdict(diff, True)
+                rng = (a - e - ha - he, a - e + ha + he)
+            else:
+                dp = parse_disp(dp_s)
+                if dp is None:
+                    dp = (a - e) / abs(e) * 100.0 if e else 0.0
+                raw = _raw_verdict(dp, False)
+                rng = _pct_range(a, ha, e, he) if e else None
+            allowed = {raw}
+            if rng:
+                lo, hi = (_RANK.index(_raw_verdict(x, is_pct)) for x in rng)
+                allowed |= set(_RANK[lo:hi + 1])
+        flip = {"Beat": "Miss", "Miss": "Beat", "In-Line": "In-Line"}
+        want = {flip[x] for x in allowed} if lb else allowed
+        if verdict not in want:
+            out.append(f"VERDICT — {a_s} vs {e_s} (lower_is_better={lb}) reads "
+                       f"{'/'.join(sorted(want))} but the row prints {verdict}")
         if not run_math._polarity_declared(name, ltcode):
             out.append(f"POLARITY UNRESOLVED — {ltcode} has no registry entry and matches no "
                        f"polarity term, so {verdict} rests on the higher-is-better DEFAULT. "
@@ -195,10 +255,16 @@ def magnitude_drift(printed, computed_path):
                 f"page prints {len(printed)}."]
     out = []
     cols = (("priorActual", 1), ("currentActual", 2), ("currentEstimate", 3),
-            ("deltaAbsolute", 4))
+            ("deltaAbsolute", 4), ("deltaPercent", 5), ("yoyChange", 6), ("beatMiss", 7))
     for w, p in zip(want, printed):
+        cells = w.get("table") or w
         for key, idx in cols:
-            wm, pm = _mag(str(w.get(key, ""))), _mag(p[idx])
+            if ((w.get("tableUnit") is not None or idx > 4)
+                    and str(cells.get(key, w.get(key)) or "").replace("−", "-").strip() != p[idx].strip()):
+                out.append(f"{p[0]}: TABLE CELL DRIFT — {key} computed as '{cells.get(key)}' "
+                           f"but the page prints '{p[idx]}'.")
+                continue
+            wm, pm = _mag(str(cells.get(key, ""))), _mag(p[idx])
             if wm is None or pm is None:
                 continue
             if wm != pm:
@@ -217,10 +283,20 @@ def check(docx_path, pdf_path=None, computed_path=None):
         except Exception:
             want = []
     lts = [str(w.get("ltcode") or "") for w in want] if len(want) == len(rows) else [None] * len(rows)
+    fulls = [w.get("full") for w in want] if len(want) == len(rows) else [None] * len(rows)
+    if len(want) == len(rows):
+        units = [w.get("tableUnit") for w in want]
+    else:
+        bu = band_unit(docx_path)
+        units = []
+        for c in rows:
+            tg = run_math.unit_from_tag(c[0])
+            units.append((tg if tg is not None else bu)
+                         if re.fullmatch(r"[+\-]?[\d,]+(?:\.\d+)?", c[2].strip()) else None)
     defects, notes, na_cells = [], [], 0
-    for cells, lt in zip(rows, lts):
+    for cells, lt, unit, full in zip(rows, lts, units, fulls):
         na_cells += sum(1 for c in cells if c.strip() in ("N/A", "n/a"))
-        for d in check_row(cells, lt):
+        for d in check_row(cells, lt, unit, full):
             (notes if d.startswith("POLARITY UNRESOLVED") else defects).append(
                 f"{cells[0]}: {d}")
     if want:

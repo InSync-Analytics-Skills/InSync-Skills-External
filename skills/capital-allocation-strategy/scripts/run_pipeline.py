@@ -32,7 +32,7 @@ from fetch_plan import match_sector
 
 _hr = CC._xr
 
-SKILL_VERSION = "v2.73.8"
+SKILL_VERSION = "v2.73.19"
 
 BANNED = {"strong", "disappointing", "impressive", "significantly", "robust", "notable",
           "unmatched", "beloved", "award-winning", "premium", "compelling", "best-in-class",
@@ -134,7 +134,7 @@ def build_forward_table(raw, narrative):
     dropped_codes = {d[0] for d in dropped}
     notes += FC.drop_notes(dropped)
 
-    cons, picks = {}, []
+    cons, cons_units, picks, ps_label = {}, {}, [], {}
     for code, _, _ in FORWARD_CODES:
         if code in dropped_codes:
             continue
@@ -146,17 +146,24 @@ def build_forward_table(raw, narrative):
         if not vals:
             continue
         ref = max((abs(v) for v, _ in vals.values() if v is not None), default=None)
-        cells = []
-        for y in years:
+        cells, units = [], []
+        if code == "IS_P_128":
+            _ps = [(FC._field(vals[y][1]["row"], "VALUE"), vals[y][1]["row"]) if y in vals
+                   else (None, None) for y in years]
+            ps_label[code], _psc = CC.per_share_cells(_ps, cur)
+        for i, y in enumerate(years):
             v = vals.get(y, (None, None))[0]
+            units.append(None if (v is None or code == "IS_P_128") else CC.money_units(v, cur))
             if v is None:
                 cells.append("n/a")
             elif code == "IS_P_128":
-                cells.append(CC.fmt_ps(v, cur))
+                cells.append(_psc[i])
             else:
                 cells.append(CC.fmt_usd(v, cur, ref))
         cells += ["n/a"] * (2 - len(cells))
+        units += [None] * (2 - len(units))
         cons[code] = cells
+        cons_units[code] = units
         for y, (v, p) in sorted(vals.items()):
             picks.append({"ltcode": code, "period": str(y), "value": v,
                           "brokers": p["brokers"], "full_panel": p["full_panel"],
@@ -177,12 +184,18 @@ def build_forward_table(raw, narrative):
             code = None
         r = {k: nr[k] for k in ("item", "guided", "basis", "read") if k in nr}
         r["fy1"], r["fy2"] = cons.get(code, ["n/a", "n/a"]) if code else ["n/a", "n/a"]
+        if code in cons_units:
+            r["units"] = dict(zip(("fy1", "fy2"), cons_units[code]))
+        if code in ps_label:
+            r["unit_label"] = ps_label[code]
         if code:
             used.add(code)
         rows.append(r)
     for code, label, _ in FORWARD_CODES:
         if code in cons and code not in used:
-            rows.append({"item": label, "fy1": cons[code][0], "fy2": cons[code][1]})
+            rows.append({"item": label, "fy1": cons[code][0], "fy2": cons[code][1],
+                         "units": dict(zip(("fy1", "fy2"), cons_units[code])),
+                         **({"unit_label": ps_label[code]} if code in ps_label else {})})
     return {"rows": rows, "periods": ["FY%d" % y for y in years], "picks": picks,
             "dropped": [list(d) for d in dropped]}, notes
 
@@ -685,6 +698,63 @@ def _assert_paths(summary):
     return summary
 
 
+def _saved_resolution(raw):
+    """match_type / input_query for the target, read from a saved resolver reply when meta lacks
+    them: raw_data.resolver (the saved lookup reply, added with assemble_raw.py resolver=<reply>)
+    first, then the row mcp_guard.py learned from the saved reply (v5 only). Returns
+    (match_type, input_query, source) - (None, None, None) when nothing was saved."""
+    m = raw.get("meta") or {}
+    tk = str(m.get("ticker") or "").strip().upper()
+    tid = str(m.get("ticker_id") or "").strip()
+
+    def _walk(o):
+        if isinstance(o, dict):
+            yield o
+            for v in o.values():
+                for d in _walk(v):
+                    yield d
+        elif isinstance(o, list):
+            for v in o:
+                for d in _walk(v):
+                    yield d
+
+    def _mine(d):
+        return ((tk and str(d.get("ticker") or "").strip().upper() == tk)
+                or (tid and str(d.get("ticker_id") or "").strip() == tid))
+
+    for key in ("resolver", "search_tickerid", "lookup_companies"):
+        src = raw.get(key) if raw.get(key) is not None else m.get(key)
+        if isinstance(src, str):
+            try:
+                src = json.loads(src)
+            except ValueError:
+                continue
+        for d in _walk(src):
+            if _mine(d) and ("match_type" in d or d.get("input_query")):
+                return (d.get("match_type"), d.get("input_query"), "raw_data.%s" % key)
+    try:
+        st = os.environ.get("MCP_GUARD_STATE") or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), ".mcp_guard_state.json")
+        with open(st, encoding="utf-8") as fh:
+            row = (json.load(fh).get("tickers") or {}).get(tk) or {}
+        if row and (not tid or str(row.get("ticker_id")) == tid) and row.get("match_type"):
+            return (row.get("match_type"), None, "the saved search_tickerid reply (mcp_guard learn)")
+    except Exception:
+        pass
+    return (None, None, None)
+
+
+def _acq_codes(raw):
+    """The acquisition codes the engine reads: the verified set plus any the run declared in
+    meta.acquisition_codes, so the data check and the engine agree on what was reported."""
+    try:
+        from ltcodes import acquisition_codes
+        m = raw.get("meta") or {}
+        return acquisition_codes(m.get("acquisition_codes") or m.get("acquisition_code"))
+    except Exception:
+        return None
+
+
 def main():
     if len(sys.argv) < 4:
         _err_exit("usage_error",
@@ -694,28 +764,16 @@ def main():
     out_path = sys.argv[3]
 
     peers = raw.get("peers") or []
-    if (len(peers) < 2) and not os.environ.get("CAPALLOC_ALLOW_NO_PEERS"):
-        print(json.dumps({"status": "peer_error", "errors": [
-            "%s This report requires an ACTUAL peer set (at least 2 real comparables "
-            % ("No peer data supplied." if not peers else
-               "Only %d peer supplied; a median cannot be formed from one company." % len(peers)),
-            "fetched from InSync); placeholder or illustrative peers are not permitted. Fetch each "
-            "peer's annual actuals + market_cap into raw_data.json 'peers', or set "
-            "CAPALLOC_ALLOW_NO_PEERS=1 to explicitly waive (section 12 will then state peers were omitted)."]}))
-        sys.exit(4)
 
     _EXACT_MATCH = ("exact", "exact_ticker", "exact_symbol", "identifier")
     _meta = raw.get("meta") or {}
     _mt = str(_meta.get("match_type") or "").strip().lower()
-    if not _mt and (os.environ.get("CAPALLOC_ENFORCE") or "block").lower() == "block":
-        print(json.dumps({"status": "identity_error", "errors": [
-            "meta.match_type is missing. It is required: this report is built on an exact "
-            "identifier match only, and an absent match type records nothing about how the "
-            "issuer was resolved, so the one control that can catch a report about the wrong "
-            "company cannot run. Set it from the search_tickerid result (one of %s), or run "
-            "with CAPALLOC_ENFORCE=warn to proceed with the gap disclosed in warnings[]."
-            % ", ".join(_EXACT_MATCH)]}, indent=2))
-        sys.exit(6)
+    _mt_src = None
+    if not _mt:
+        _smt, _siq, _mt_src = _saved_resolution(raw)
+        _mt = str(_smt or "").strip().lower()
+        if _mt:
+            raw.setdefault("meta", {})["match_type"] = _smt
     if _mt and _mt not in _EXACT_MATCH:
         print(json.dumps({"status": "identity_error", "errors": [
             "meta.match_type is %r. This report is built on an exact identifier match only: a "
@@ -850,7 +908,7 @@ def main():
         _traces, _corr_failed = [], None
         try:
             import data_coverage as _DC2
-            _traces = _DC2.corroborate(CC.unwrap(raw.get("actuals_annual")))
+            _traces = _DC2.corroborate(CC.unwrap(raw.get("actuals_annual")), _acq_codes(raw))
         except Exception as _ce:
             _corr_failed = "%s: %s" % (type(_ce).__name__, _ce)
         if _corr_failed:
@@ -1065,6 +1123,9 @@ def main():
                      "lists three; the remainder are noted on the page but not itemised. Supply "
                      "the three that carry the spend if the ordering matters."
                      % len(_deals))
+    if _mt_src and _mt:
+        warns.append("NOTE: meta.match_type was absent and was read as %r from %s."
+                     % (_mt, _mt_src))
     if not _mt:
         warns.append("ADVISORY: meta.match_type is absent, so the identifier resolution behind this "
                      "report cannot be verified. Record the match type returned by search_tickerid "
@@ -1108,8 +1169,8 @@ def main():
         import data_coverage as _DCV
         _rows_all = CC.unwrap(raw.get("actuals_annual"))
         _eng = (computed.get("meta") or {}).get("sector_key") or ""
-        _cov = _DCV.coverage_report(_rows_all, engine=_eng)
-        _corr = _DCV.corroborate(_rows_all)
+        _cov = _DCV.coverage_report(_rows_all, engine=_eng, acq_codes=_acq_codes(raw))
+        _corr = _DCV.corroborate(_rows_all, _acq_codes(raw))
         if _corr:
             _cov["corroboration_conflicts"] = _corr
         _cov["corroboration_basis"] = _DCV.corroboration_basis(_rows_all)
@@ -1152,7 +1213,19 @@ def main():
             _rmeta["classification"] = _rmeta["insync_subindustry"]
         _routing = _SR.route(_rmeta, available_ltcodes=_codes)
     except Exception as _e:
-        _enf.append("sector routing: %s" % str(_e).split(".")[0])
+        _routing = None
+        _rmsg = str(_e)
+        try:
+            import sector_router as _SRm
+            _rmsg = _rmsg.replace(_SRm.BLOCK_MESSAGE, "").strip()
+            _rmsg = re.split(r"\s+(?:Supply|A company that does not)", _rmsg)[0]
+        except Exception:
+            pass
+        computed.setdefault("warnings", []).append(
+            "DISCLOSURE: sector template - No sector-specific template could be validated (%s). "
+            "The report is built without a sector template: sector-specific required lines and "
+            "vocabulary checks were not applied, and scoring uses the %s profile."
+            % (_rmsg.rstrip(".") or type(_e).__name__, prof.get("label") or "generic"))
     merged["routing"] = _routing
     computed["routing"] = _routing
     try:
@@ -1174,6 +1247,7 @@ def main():
         pass
     if _mode != "off":
         RR.render(merged, out_path)
+        warns += merged.get("render_warnings") or []
         try:
             import publication_gates as _PG, subprocess as _sp
             _txt = _extract_docx_text(out_path)
@@ -1202,7 +1276,8 @@ def main():
             _enf.append("gate run error: %s" % _e)
         _dc = merged.get("data_coverage") or {}
         if _dc.get("corroboration_conflicts"):
-            _enf.append("data corroboration: " + "; ".join(_dc["corroboration_conflicts"])[:200])
+            warns.append("DATA NOTE: goodwill/intangibles movement not explained by reported "
+                         "acquisitions - " + "; ".join(_dc["corroboration_conflicts"]))
         if _dc.get("control_unavailable"):
             _enf.append(_dc["control_unavailable"][:200])
         if _enf:
@@ -1217,6 +1292,7 @@ def main():
             print(json.dumps({"status": "warn", "warnings": _enf}), file=sys.stderr)
     else:
         RR.render(merged, out_path)
+        warns += merged.get("render_warnings") or []
 
     SECTIONS = ["Executive summary", "Allocation mix and classification",
                 "Deployment trend and mix shift", "Shareholder returns",

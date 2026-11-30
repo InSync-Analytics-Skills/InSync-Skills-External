@@ -19,8 +19,8 @@ run or environment. Writing may vary slightly; the information architecture may 
   appends the Y/Y column automatically from the value series, so the model cannot choose the format.
 - **Rule 11 - KPI history table shows value + Y/Y for every row.** The table is 5 consecutive
   quarters (printed quarter last) with the trailing Y/Y column. `wrap_eval` FAILS the build if the
-  KPI table is not the `KPI ... Y/Y` shape, or if any row shows a printed value with no Y/Y (a Y/Y of
-  `n/a` is allowed ONLY when the printed-quarter value is itself unreported).
+  KPI table is not the `KPI ... Y/Y` shape. A row with a printed value and no year-ago figure prints a
+  dash in Y/Y (the renderer warns); it never blocks.
 - **Rule 12 - Fixed sector KPI templates.** KPI selection comes from the MCP ladder ranking (Primary /
   Secondary / Supporting), not from model discretion, so two runs pick the same KPIs. Canonical
   spines: Retail = Comparable Sales (P) / Traffic, Ticket (S) / Digital, Membership, Advertising,

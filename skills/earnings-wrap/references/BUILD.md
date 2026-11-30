@@ -1,4 +1,4 @@
-# Build guide — earnings wrap v7.13.6
+# Build guide — earnings wrap v7.13.24
 
 This file describes the shipped pipeline. The renderer carries its CSS inline; there is no
 separate HTML template or header spec to follow.
@@ -17,17 +17,17 @@ itself, so there is no second command to forget:
 
 | Gate | Blocks on |
 |------|-----------|
-| `kpi_gate` | Primary KPI is not a member of `kpiUniverse`; empty universe; `mcp_discovery` provenance with no `kpiDiscovery`; a Primary KPI that is a single generic word; an ABSENT, empty or whitespace-only `primaryKpi`, and an absent or empty `kpiProvenance`. Neither field is rendered, so without the check a note with no audit trail would look identical to one with it. `classify_mcp` matches by normalised-string containment in either direction (so `Segment A Revenue` finds `Segment A - Revenue`), which is why a bare `Revenue` is refused: it would otherwise match any `... - Revenue` line. A Primary KPI names a driver, so it reads like `Regulated Electric Revenue`, never `Revenue` |
+| `kpi_gate` | Primary KPI is not a member of `kpiUniverse`; empty universe under a KPI tier (`kpiProvenance: "none"` with an empty universe, no `primaryKpi`/`secondaryKpi` and the empty `--rank` JSON as `kpiRank` warns instead and builds on the financial spine); `kpi_rank` provenance whose `kpiRank` is missing or disagrees with `kpiUniverse`, `primaryKpi` or `secondaryKpi`; a Primary KPI that is a single generic word; an ABSENT, empty or whitespace-only `primaryKpi`, and an absent or empty `kpiProvenance`. Neither field is rendered, so without the check a note with no audit trail would look identical to one with it. `classify_mcp` matches by normalised-string containment in either direction (so `Segment A Revenue` finds `Segment A - Revenue`), which is why a bare `Revenue` is refused: it would otherwise match any `... - Revenue` line. A Primary KPI names a driver, so it reads like `Regulated Electric Revenue`, never `Revenue` |
 | `consensus_gate` | a Results row never probed; a `c:null` whose probe found a value; a `c:null` with no `evidence`; a graded `c` that does not match the probed `found` |
-| `spine_gate` | the revenue ltcode returned a line that does not read as a top line (default-deny), or no Y/Y anywhere in the window; `accepted` + `acceptedReason` downgrades a genuinely exotic top line to a warning and cannot rescue a different concept |
+| `spine_gate` | the revenue ltcode returned a line that does not read as a top line (default-deny); no Y/Y anywhere in the window blocks only on such a line (on a real top line it warns: a short history, the Y/Y cells print a dash); `accepted` + `acceptedReason` downgrades a genuinely exotic top line to a warning and cannot rescue a different concept |
 | `sector_gate` | Step 0 decisions 2 to 4 undeclared or unproved: an unreturned margin ltcode, `guidanceSource:"table"` while `get_guidance` returned rows, or no `sectorProfile` at all. A `default` spine warns and self-discloses |
 | `broker_count` | a graded Results row with no `BROKERCOUNT`, or a negative one. **The minimum panel is 1** (`BROKER_FLOOR = 1`: a zero-broker row is swapped for the next-ranked KPI, or prints ungraded - it never blocks). Broker counts are internal, so no caption discloses them |
 | `broker_disclosure` | The word "broker" or "brokers" in any rendered caption or any prose string in the config. Broker counts cannot be disclosed, so none may reach the page: they live in `consensusProbe`, which this lint skips along with every other audit-trail block. The failure names the field and quotes the text |
 | `table_contract` | the `guidanceTable` head is not the four contract columns, or `valTable` lacks an own-average or peer column, or a row is shorter than its head |
-| `valuation_sanity` | a Section 10 multiple sitting more than 20x from the company's OWN history average. Only a unit, currency or feed error moves a multiple that far; a real one that merely halves or doubles is left alone |
+| `valuation_sanity` | never blocks: a Section 10 multiple sitting more than 20x from the company's OWN history average (or an own average 20x from the peer median) is DROPPED from the table, with a `valNote` line and a WARN. Only a unit, currency or feed error moves a multiple that far; a real one that merely halves or doubles is left alone |
 | `price_basis` | a missing or contradicted `priceBasis` block. `get_market_data` returns a CURRENCY per ROW and does not guarantee one across a window (one pull can mix sessions from two listings in two currencies), so the currency is declared and the gate refuses a note whose printed price disagrees with it |
-| `note_contract` | a Section 7 with neither `guidanceTable` nor `forwardTable`, or both; a missing `secondaryKpi` (row 2 of the snapshot was the last unpinned choice in a fixed grid), a `guidanceBasis` outside the closed set (`Prior [G]` means two different things and the reader cannot tell which), or a missing `revisionsScope` (an omitted revision row and an unrevised line look identical) |
-| `relevance` | four MUST rules from SKILL.md: the Primary KPI absent from the Results table or the KPI table (matched on token sets, so a reordered name still counts); a KPI table with fewer than 2 company-specific rows, where "company-specific" needs at least TWO tokens or an exact canonical match, matching the minimum in `kpi_gate.classify_mcp`; a capital-intensive or income sector with no capex/FCF/OCF/FFO line or no dividend/payout line anywhere; a `reported` date later than `prepared` |
+| `note_contract` | a Section 7 with neither `guidanceTable` nor `forwardTable`, or both; a missing `secondaryKpi` when `kpiUniverse` has two or more members (row 2 of the snapshot was the last unpinned choice in a fixed grid; a one-member universe has none), a `guidanceBasis` outside the closed set (`Prior [G]` means two different things and the reader cannot tell which), or a missing `revisionsScope` (an omitted revision row and an unrevised line look identical) |
+| `relevance` | four MUST rules from SKILL.md: the Primary KPI absent from the Results table or the KPI table (matched on token sets, so a reordered name still counts); a KPI table with fewer than 2 company-specific rows (a WARN, not a block, when `kpiUniverse` itself has only one member; no KPI table at all is legal only at `kpiProvenance: "none"`), where "company-specific" needs at least TWO tokens or an exact canonical match, matching the minimum in `kpi_gate.classify_mcp`; a capital-intensive sector with no capex/FCF/OCF/FFO line (an income sector (REIT, utilities, telecom) with no dividend/payout line is a WARN, not a block: the note says InSync returned none); a `reported` date later than `prepared` |
 | `one_currency` | a single table mixing two currencies, detected by symbol AND three-letter code |
 | `identity` | `identityProbe` records what `search_tickerid` returned - ticker, company, tickerId, `matchType` - and the masthead must agree with it. Only an exact identifier match may be wrapped. The resolver screens on a similarity score, and a score near 99 can still return a different issuer at status success, so only the match TYPE discriminates. No code can prove the MCP returned the issuer you meant; this makes the claim explicit and checkable, and a human still reads the masthead. |
 | `palette` | an unresolved `__TOKEN__` in the stylesheet (a colour written anywhere but `PALETTE`) |
@@ -36,8 +36,7 @@ itself, so there is no second command to forget:
 | `unit` | a `u` token outside the documented vocabulary, or `#` (a count in WHOLE units) carrying a fractional value. NOT downgradable by `INSYNC_GATE_MODE=warn`: an unknown token prints a bare float with no currency and no magnitude, and `#` on a count in millions rounds it to a whole number, so a Results row can read `17 \| 17 \| -0.4%` — two identical cells with a surprise between them |
 | `polarity` | a row whose name reads lower-is-better (combined/loss/expense/efficiency ratio, cost of risk, provisions, churn, vacancy, net debt...) that is declared nowhere. An undeclared row colours by SIGN, so a rising combined, loss or expense ratio — bad news — would print in GREEN. Declare once, in `snapshot.inv` or as `inv: true` on the `results` row; `_polarity_set` applies it to every table. Cues are phrases with their sense pinned: on a bank a Tier 1 leverage ratio (capital over exposure) and provision COVERAGE (reserves over bad loans) are higher-is-better, so `HIGHER_IS_BETTER_EXEMPT` wins wherever both match, and `snapshot.noinv` is the escape for a cue that still misfires — it satisfies the gate AND marks the row in the rendered HTML, so `polarity_colour_lint` honours the same declaration while still reading only the delivered document. The cue list covers the cost lines utilities, banks and industrials report: interest expense, capex, capital expenditure, operation and maintenance, fuel, cost of goods/sales/revenue, operating expense, opex, selling general, impairment, catastrophe, accident year, ex cat, days inventory, days payable, restructuring. `capex` is in the CUE LIST and deliberately not in `polarity_registry.json`, because its direction is sector dependent: a rate-base build is a utility's growth signal and an asset-light issuer's cash drain. The gate only ever ASKS, so listing it forces ONE explicit declaration per note instead of two analysts silently choosing opposite colours for the same line |
 | `snapshot_contract` | a numeric delta typed into the snapshot's Change column. Raised by `normalise_snapshot` before any other gate, so it is never downgradable. `ref` fixes the Actual cell; a hand-typed Change cell could still put a wrong Y/Y on page 1 against the right one on page 2 |
-| `graded_column` | A Results table that SHOWS a Consensus column where not one row carries a consensus value: three columns of dashes on a note that says it grades the print against consensus. `consensus_gate` cannot see it, because every row was probed and every `found: null` carried evidence, so the audit trail is perfect and only the PAGE is wrong. The tier-3 escape is `consensusColumn: false` plus a required `consensusBasis`, and the renderer then genuinely drops the Consensus, &Delta; vs Cons and Dir. columns instead of em-dashing them. Where SOME rows grade and others do not, the ungraded rows are NAMED on stderr and nothing blocks |
-| `valuation_sanity` (FX arm) | A price-derived multiple on a DUAL-CURRENCY issuer with no reconciliation recorded in `valFxBasis`. The band arm above is 20x wide and structurally cannot see an FX error: a 100x pence error is caught, a 1.3x FX error is nowhere near. Worse, the current-versus-history check is SELF-CONSISTENT because both sides carry the same error. A price in one currency divided by forward EPS in another gives a plausible-looking multiple; the naive ratio MATCHING the returned multiple is the tell. The gate cannot convert (no FX rate in the payload, and an invented one is a fabricated figure) so it asks for the reconciliation to be done and recorded, or the rows to print `n/a` |
+| `graded_column` | A Results table that SHOWS a Consensus column where not one row carries a consensus value: three columns of dashes on a note that says it grades the print against consensus. `consensus_gate` cannot see it, because every row was probed and every `found: null` carried evidence, so the audit trail is perfect and only the PAGE is wrong. The escape (SKILL.md's "A wrap needs something to grade against" paragraph) is `consensusColumn: false` plus a required `consensusBasis`, and the renderer then genuinely drops the Consensus, &Delta; vs Cons and Dir. columns instead of em-dashing them. Where SOME rows grade and others do not, the ungraded rows are NAMED on stderr and nothing blocks |
 | `note_contract` (growth arm) | A `results` row that is already a Y/Y series and does not say so. `kpiTable` rows carry `kind` (level/rate/growth) and SKILL.md requires the driver KPI in BOTH tables, so an `Organic Net Revenue Growth` row under a column headed plainly `Y/Y` would print the change IN the rate, not a Y/Y. Caught two ways: `kpiTable` declaring the same metric as growth while `results` does not (a note contradicting itself), or a name cue on a `%` row. Declaring `kind: "growth"` marks the row with a dagger and forces one explanatory line into the Section 4 caption |
 | `kpi_nesting` | A declared Primary KPI that is a COMPONENT of another KPI row in the same note: materially smaller in the SAME units and sharing that line's distinguishing tokens. A `top_kpi` universe can tag a sub-line (`Segment A - Product X Revenue`) as `driver_kpi` so it wins `pick_primary_kpi` on tag priority over the segment line it sits inside, and the Event Snapshot would then lead with a sub-line above its own parent, inverting the KPI Hierarchy. The gate does NOT re-pick - model-side overriding is the variance the tie-break removes - it only ASKS, and `kpiNesting: {"accepted": true, "reason": "..."}` proceeds |
 | `staleness` | A wrap of a period older than `identityProbe.latestFiscalQuarter`. Without it a build relabelled to an older quarter would render clean, the masthead reading `1Q26` while the Section 6 KPI grid still ended at a column headed `2Q26 [A]`. The ±1-year band in `relevance` is deliberately too wide to catch it. **NOT downgradable by `INSYNC_GATE_MODE=warn`**: a wrong period on the page is not a config shape, and there is no migration in which shipping last quarter's wrap is the right answer |
@@ -103,7 +102,7 @@ All emit `class="data"`; `wrap_eval` rejects any other table class. You supply r
 
 | Table | Built by | Notes |
 |-------|----------|-------|
-| Event Snapshot | `eventSnapshot()` | `Metric \| Actual \| Change (Y/Y)`, 7 fixed rows; needs the `(Primary KPI)` and `(Key KPI)` tags |
+| Event Snapshot | `eventSnapshot()` | `Metric \| Actual \| Change (Y/Y)`, 7 fixed rows; needs the `(Primary KPI)` and `(Key KPI)` tags (no `(Key KPI)` row when `kpiUniverse` has one member) |
 | Results versus Expectations | `resultsTable()` | banded; computes Y/Y, the sequential change and Δ vs consensus, plus the arrow, from `{a,c,py,pq,u,inv}`. The sequential column is headed by CADENCE: `Q/Q` quarterly, `H/H` half-yearly, `Prior FY` annual |
 | KPI Performance | `kpiHistoryTable()` | 5 consecutive quarters, printed last, plus an always-present Y/Y column |
 | Guidance | `tbl()` | mandatory whenever the company guides; section 7 must contain a table |
@@ -127,18 +126,36 @@ precisions on one page:
 
 | kind | decimals | example |
 |---|---|---|
-| money, at EVERY magnitude | 2 | `$39.31B`, `$617.10M`, `EUR 4.72B`, `GBp 83.37M` |
-| per-share | 2 | `$1.87`. Per-share is money with no magnitude, so the money rule covers it |
+| money, at EVERY magnitude (gates and prose) | 2 | `$39.31B`, `$617.10M`, `EUR 4.72B`, `GBp 83.37M` |
+| money in a TABLE (a currency token with a magnitude) | the note's most common unit: k and M whole, B and T 2 | `39,306` under `Metric ($M unless stated)`, `39.31` under `($B unless stated)` |
+| per-share | 2 | `$1.87`; in a table `1.87` on `Adj EPS ($)` (its own letter on the row name). Per-share is money with no magnitude |
 | percentages | 1; 2 for a rate row whose largest value is under 5% | `74.9%`, `+2.6pp`, `2.45%` |
 | multiples | 2 | `24.80x` |
-| counts with a magnitude | 2 | `16.72M`, `149.25K`, `3.72B` |
+| counts with a magnitude | 2 | `16.72M`, `149.25K`, `3.72B`; in a table `149.25` on `Deliveries (k)` |
 | bare `#` | whole units | `1,482`. Refuses a fractional value |
 | bare numbers (`2d`) | 2 | `16.72` |
 | negatives | U+2212 minus before the currency symbol, never a hyphen or brackets | `−$1.23B`, `−1.2%`, `−0.5pp` |
 
-**One unit per row (house rule R3).** Choose the row's `u` from its LARGEST value: under 1bn in
-`$M`, under 1tn in `$B`, else `$T` (any currency token the same way); every cell of the row then
-prints in that unit. A column listing one metric over time follows the same rule.
+**Unit tokens in the config (house rule R3).** Choose the row's `u` from its LARGEST value: under
+1bn in `$M`, under 1tn in `$B`, else `$T` (any currency token the same way), and give the value at
+the precision the MCP returns. The token is the input unit; it is not what a table prints.
+
+**Money in tables: the house unit rule.** Every table is built under `_money_table`, twice: a probe of
+EVERY table first counts the letter of each money cell the note prints (a currency token with a
+magnitude; the letter follows the full value as InSync writes it: >= 1e12 T, >= 1e9 B, >= 1e6 M,
+>= 1e3 k), and the note's unit is the most common letter (tie: the smaller) in the most common currency.
+Every table then prints those cells as plain numbers in that unit (k and M whole with thousands
+separators, B and T 2 dp), and the first header of each table holding one says so (`Metric ($M unless
+stated)`, `KPI (₩T unless stated)`, `(KRW T unless stated)` for an ISO code). Row exception
+(`_row_unit`): a money row that would print 0 / 0.00 in that unit, or need more than 9 digits before
+the point, or is in another currency, prints in its own most common letter shown on the row name
+(`Smartphone EBIT (₩B)`). Per-share money (a currency with no magnitude) and counts (`#`, `#K`, `#M`,
+`#B`) print 2 dp in the most common letter of their own values, named on the row (`Adj EPS ($)`,
+`Adjusted EPS (₩ k)`, `Deliveries (k)`); the share price row keeps `$136.50`. %, x, `2d`, `bn`
+unchanged. Each such cell carries its unit (`data-m`, `data-mk`) so the checks read every cell at its
+own scale. The printed changes use the printed levels (`_r1` with `dp_quantizer(dp, u)`), full values on
+a base under 1bn (money) or 1.00 (per share) as before. The gates and the prose keep the token format
+(`$22.97B`); `validate_wrap` and the prose advisory compare tables and prose by VALUE.
 
 **Two unit tokens were retired**, and a config carrying either gets a migration message naming
 its replacement rather than the generic "not in the vocabulary" list:
@@ -169,7 +186,7 @@ prose it has to hold in context. The renderer ignores unknown keys, so the `_hel
 
 `references/sample_config.json` is the authoritative POPULATED example; read it when you need to see a filled note rather than a form. Required
 fields beyond the prose: `kpiUniverse`, `kpiProvenance`, `consensusProbe`, `sectorProfile`,
-`spineProbe`, plus `kpiDiscovery` when provenance is `mcp_discovery` and `kpiSubstitutions` when a
+`spineProbe`, plus `kpiRank` when provenance is `kpi_rank` and `kpiSubstitutions` when a
 KPI was swapped for lack of data.
 
 SKILL.md carries the JUDGEMENT (what each section's writing has to do) and this file plus the
@@ -193,16 +210,40 @@ The edge cases SKILL.md points here for: a non-guiding issuer, no peer set, a ha
   not try to force it.
 - Guidance is usually annual on these issuers; see `guidanceBasis` below.
 
-**No peer set.** `table_contract` requires `valTable` to carry a peer column named `Peer Median` or
-`Peer Range`. Where no peer set can be screened on ONE basis - the common case for a non-USD issuer,
-whose US-screened comps are built on a different currency basis - **keep the column**, put `"n/a"` in
-every peer cell as `n/a` plain text, and say in `valNote` why. (`n/a` is the UNAVAILABLE case. An EMPTY cell means the comparison is MEANINGLESS, as on the Price and 52-week range rows.) Do NOT compute a median yourself:
-the note never carries a figure the renderer did not draw, and a peer median you averaged is exactly
-the kind of number no layer can check. Where a peer set exists on one basis, pass the
-peers' own multiples from `get_valuation` and let the renderer take the median:
+**No peer set / peer currency.** `table_contract` requires `valTable` to carry a peer column named
+`Peer Median` or `Peer Range`. Multiples do not depend on currency, so a peer that reports or lists in
+another currency than the company is compared as it is: **a currency difference never empties the peer
+column and never stops the note** (house peer-table rule, 2026-11-18). Pass the peers' own multiples from
+`get_valuation`, exactly as InSync returns them, and let the renderer take the median:
 `{"peers": {"PEER1": 21.4, "PEER2": 18.2, "PEER3": 25.1}, "u": "x"}` (names are provenance).
-Under 3 valid values it prints `n/a`. Give each peer in the Current cell's unit: a yield as a percentage
-(`get_valuation` returns FCF_Yield 0.0497; the cell takes 4.97).
+A peer with no value or a broken value for a multiple is simply left out of that cell's `peers`; the
+renderer takes the median of the valid values and prints `n/a` only when none is left. Give each peer in
+the Current cell's unit: a yield as a percentage (`get_valuation` returns FCF_Yield 0.0497; the cell takes 4.97).
+Do NOT compute a median yourself: a peer median you averaged is exactly the kind of number no layer can
+check. Only where NO peer has any data does every peer cell carry `"n/a"` (plain text) with the
+`valNote` line "no comparable peer data in InSync"; keep the column and build the note. (`n/a` is the
+UNAVAILABLE case. An EMPTY cell means the comparison is MEANINGLESS, as on the Price and 52-week range
+rows.)
+
+**If the peer call errors.** A value missing for one company does not fail a multi-company call; InSync
+returns no row for it and that peer drops out of the cell. A code that does not exist in InSync's database
+fails the WHOLE call (`status: "error"`, `validation_error`, "LTCODE(s) not found in database: X"). On
+that error drop the code(s) the message names and re-send once; if it still fails, fetch the peers one
+company per call. A validation error comes back at once, not as a timeout. On a TIMEOUT or a 5xx, retry
+once after a short wait, then fetch the peers one company per call; never wait indefinitely. Never stop
+the note and never blank the peer column because of this. A peer that comes back with NO rows from the one call (InSync can return none for a company that restated) is fetched again on its own, in its own currency, before its cells may show n/a.
+
+**Short interest (`shortInterest`, optional).** Fetch `get_short_interest` (`{"ticker_id": "<id>", "start_date": "3m"}`) in the same step as the price and
+valuation calls and paste the reply WHOLE, as returned, into `shortInterest` (a failed or skipped call:
+leave the key out). Record the company `region` `search_tickerid` returned in `identityProbe.region`.
+The renderer appends ONE row, `Short interest`, to the Section 10 table: Current `3.0 days / 3.79% of
+float` from the newest `settlement_date` row (days to cover 1 dp, % of float 2 dp, both as returned,
+never recomputed), the comparison columns empty, and Basis `as of Oct 31, 2026, -9.0% versus prior
+report` (`change_pct`, signed, 1 dp). Field names are read in any case. A non-US region (an ADR) or a
+null % prints days only; no rows, an error or no key prints `n/a`, or `n/a (US listings only)` for a
+non-US region. Never type this row into `valTable` (a typed one is replaced), and nothing blocks over
+short interest: FINRA data covers US listings only. Prose may cite only the row's figures. Name
+`get_short_interest` in `sources`.
 
 **A non-guiding issuer.** Where `get_guidance` returns ZERO rows, delete `guidanceTable` and
 `guidanceTableCap` and add `forwardTable` with the head exactly
@@ -231,7 +272,8 @@ both, never neither. `guidanceBasis` is still required and still describes what 
   KPI-table or dict-snapshot row whose metric Section 4 also prints (same `crosstable_lint` label
   key, same `u`) uses Section 4's precision via `shared_results_dp`; each table still uses its OWN
   operands, so a real `py` vs `vals` conflict still blocks. `derived_lint` re-derives a Results
-  surprise to its own rounding, and to the printed-cell tolerance only on a small-base row.
+  surprise to its own rounding; on a small-base row it re-derives it from the full figures the
+  renderer worked it from (the row's `data-ac`), exactly as the renderer did.
 - `IS_P_102` (adjusted revenue) is frequently empty; `IS_P_101` is often the only series.
 - **The adjusted margin codes are often the ones with no data, and the fallback is the rule, not a
   footnote.** On some issuers `IS_P_102`, `IS_P_106-M` and `IS_P_110-M` return ZERO rows on both
@@ -330,7 +372,8 @@ SKILL.md names the gates and states the contract; this is what each one blocks o
 - **house_asserts** — punctuation, brand, base64 logo, print-color-adjust portability guard.
 - **format_lint** — sentence/bullet length caps, one-comma rule, bullet dominance.
 - **wrap_eval** — fixed 10-section skeleton and order; table whitelist; Event Snapshot
-  `Metric | Actual | Change` grid with the (Primary KPI) and (Key KPI) tags; KPI history
+  `Metric | Actual | Change` grid with the (Primary KPI) and (Key KPI) tags (no (Key KPI) row with a
+  one-member KPI universe); KPI history
   `KPI ... Y/Y` value+growth grid (every value row also shows a Y/Y); mandatory Guidance table;
   no advisory lexicon (buy/sell/overweight/price target...). `\bbuy\b` and `\bsell\b` exclude
   `-side`, so "buy-side" and "sell-side" pass.
@@ -338,6 +381,8 @@ SKILL.md names the gates and states the contract; this is what each one blocks o
   SAME value. It reads the rendered HTML, not the config, which is the only way to see a
   disagreement between two tables. Give a snapshot row a 4th element naming the Results row
   it restates and the renderer formats both cells from the same figure, so they cannot differ.
+  A bare number takes the unit its own cell carries (`data-m`, set by the renderer for every
+  figure printed in a house unit); a bare `2d` cell stays a bare number.
 - **numbers_lint** — INDEPENDENTLY recomputes every consensus surprise, beat/miss verdict and
   estimate-revision change from the raw figures; a mislabeled or fabricated number fails here.
 - **dedup_lint** — each fact stated once (the stock move appears once).
@@ -350,8 +395,8 @@ SKILL.md names the gates and states the contract; this is what each one blocks o
   an unevidenced `c:null`, or a graded number that does not match the probe BLOCKS the build.
 - **spine_gate** — the revenue ltcode must be proved to RETURN a revenue line. `spineProbe`
   records the LINEITEM `get_actuals` actually returned and whether Y/Y came back. It is
-  DEFAULT-DENY: a line that does not read as a top line BLOCKS the build, as does one with no Y/Y
-  anywhere in the window. Sector top lines are recognised (net interest income, premiums, FFO,
+  DEFAULT-DENY: a line that does not read as a top line BLOCKS the build, as does such a line with no
+  Y/Y anywhere in the window. A real top line with no Y/Y (a new listing) WARNS and prints a dash. Sector top lines are recognised (net interest income, premiums, FFO,
   rental income, fee and commission income). For anything genuinely unusual, set
   `spineProbe.revenue.accepted` true with an `acceptedReason` — that downgrades it to a warning
   and leaves the justification in the config. The override cannot rescue a line that names a
@@ -359,7 +404,7 @@ SKILL.md names the gates and states the contract; this is what each one blocks o
   `IS_P_101` returns a line such as "Total Net Income". This is the only failure mode in the skill that is otherwise SILENT: the number is
   present and internally consistent, so `numbers_lint` cannot see it.
 - **valuation_sanity** — a Section 10 multiple more than 20x from the company's OWN history
-  average BLOCKS. Only a unit, currency or feed error moves a multiple that far; one that merely
+  average is DROPPED from the table, with a `valNote` line and a WARN (never a block). Only a unit, currency or feed error moves a multiple that far; one that merely
   halves or doubles is untouched. For a non-USD issuer `get_valuation` can return a current
   multiple orders of magnitude away from its own three-year mean, with a market capitalisation to
   match; a note built from that payload would print an absurd multiple on a page that looks perfect.
@@ -386,7 +431,7 @@ SKILL.md names the gates and states the contract; this is what each one blocks o
   null, which is the honest recording when the probe genuinely found nothing, and without this gate
   the note would render with the Consensus, Δ-vs-Cons and Dir. columns dashed on every row and
   every layer passing: a wrap that grades nothing. A wholly empty column BLOCKS, and the way out is
-  SKILL.md's tier-3 branch: `consensusColumn: false` plus a written `consensusBasis` naming what
+  SKILL.md's "A wrap needs something to grade against" paragraph: `consensusColumn: false` plus a written `consensusBasis` naming what
   you graded against instead (the guidance midpoint, or a cited preview). The renderer then draws
   four columns (`Metric | Actual [A] | Y/Y | <cadence>`) rather than seven with three of them
   empty. `consensusColumn: false` with a graded row still present also blocks, because dropping
@@ -433,18 +478,19 @@ SKILL.md lists the blocks and what each one is for; these are the full field rul
   substitution). Shape and rules in Step 0 above. Checked by `sector_gate()` at render time.
 - **`kpiUniverse`** — the live MCP KPI list (names) resolved by the Step 0 ladder; the Primary KPI
   must be a member (checked by the gate). This maps KPI relevance to the MCP, not a local file.
-- **`kpiProvenance`** — REQUIRED, one of `mcp_top_kpi`, `mcp_kpi_tier`, `mcp_discovery`; the ladder
-  tier that produced `kpiUniverse`. The gate reads it, and `mcp_kpi_tier` / `mcp_discovery` must be
-  disclosed in `kpiCap` and `sources`.
-- **`kpiDiscovery`** — REQUIRED when `kpiProvenance` is `mcp_discovery`:
-  `{keywords:[...], candidates:[{name, ltcode, proved: true|false}]}`. It is the audit trail showing
-  each KPI was recovered by an MCP keyword search and proved against `get_actuals`. Unproved
-  candidates stay listed as `proved: false` and are excluded from the KPI table.
+- **`kpiProvenance`** — REQUIRED, `mcp_top_kpi`, `kpi_rank` or `none`; the Step 0 tier that produced
+  `kpiUniverse`. `none` says both tiers ran and found nothing: `kpiUniverse` is empty, `primaryKpi` and
+  `secondaryKpi` are left out, `kpiRank` holds the empty `--rank` JSON, and Section 6 shows no KPI table
+  with the disclosure in its caption. The gate reads it, and `kpi_rank` must be disclosed in `kpiCap` and `sources`.
+- **`kpiRank`** — REQUIRED when `kpiProvenance` is `kpi_rank`: the whole JSON printed by
+  `kpi_gate.py --rank` (`basis`, `sector`, `universe`, `ltcodes`, `primary`, `secondary`, `skipped`,
+  `warnings`). The gate refuses the build unless `kpiUniverse`, `primaryKpi` and `secondaryKpi` equal
+  its `universe`, `primary` and `secondary`. With one member `secondary` is null and `secondaryKpi` is
+  left out.
 - **`kpiSubstitutions`** — REQUIRED whenever the Data-availability substitution rule (Step 0) dropped
   a KPI for lack of data and pulled another in its place:
   `[{dropped, droppedLtcode, reason:"no printed value" | "no year-ago anchor", replacement,
-  replacementLtcode}]`. This is the audit trail for the "no data -> next KPI" swap, mirroring
-  `kpiDiscovery`. Empty or omitted when every selected KPI proved out on the first pass. A KPI kept
+  replacementLtcode}]`. This is the audit trail for the "no data -> next KPI" swap. Empty or omitted when every selected KPI proved out on the first pass. A KPI kept
   despite a partial history (printed and year-ago anchors present, some intermediate quarter `n/a`)
   is NOT a substitution and is not logged here.
 - **`forwardConsensus`** (v7.13.4) — the raw history rows behind every post-print FORWARD figure:
@@ -475,7 +521,7 @@ get_estimates(ticker_id, ltcode=<forward ltcodes>, fiscal_period=<forward period
               limit="100")             ← page with offset until has_more is false
 ```
 
-- The FactSet wrapper takes the FLAT form `"latest_enabled": false` instead of the nested object,
+- Some MCP gateways take the FLAT form `"latest_enabled": false` instead of the nested object,
   and the standalone MCP rejects that flat form ("Unexpected parameter"). If one form is rejected,
   retry the same call with the other. `mcp_guard` rewrites a flat `latest_enabled` to the nested
   form for this MCP (it used to drop it, which silently turned the history pull into the plain call).
@@ -523,13 +569,13 @@ the information architecture may not.
 
 - **Rule 9 - Event Snapshot is standardized (3-column grid).** A `Metric | Actual | Change` grid with
   the same 7 rows, in this order, for every company: (1) Primary KPI `(Primary KPI)`, (2) a second
-  Key KPI `(Key KPI)`, (3) Key Margin `(Key Margin)`, (4) Revenue, (5) Adj EPS or the sector bottom
+  Key KPI `(Key KPI)` (dropped only when `kpiUniverse` has one member, leaving 6 rows), (3) Key Margin `(Key Margin)`, (4) Revenue, (5) Adj EPS or the sector bottom
   line, (6) Stock reaction, (7) Current price. Never reorder by company.
 - **Rule 10 - Every KPI shows BOTH a value AND a Y/Y.** Never a percentage alone, never an absolute
   alone. `kpiHistoryTable` appends the Y/Y column itself, so the model cannot choose the format.
 - **Rule 11 - KPI history is 5 consecutive quarters, printed quarter last,** with the trailing Y/Y.
-  `wrap_eval` FAILS a row showing a printed value with no Y/Y (a `n/a` Y/Y is legal only when the
-  printed value is itself unreported).
+  A row with a printed value and no year-ago figure prints a dash in Y/Y and the renderer warns; it
+  never blocks.
 - **Rule 12 - Sector KPI spines are fixed,** not model discretion, so two runs pick the same KPIs.
   The spine per sector is in `references/kpi-selection-standard.md`; the ranking within it comes
   from the MCP ladder, never from judgement.
@@ -582,7 +628,12 @@ the only revenue series, so use it without ceremony when `IS_P_102` returns noth
 `IS_P_128`, reported EPS `IS_P_127`, adj gross margin `IS_P_106-M`, adj EBIT margin `IS_P_110-M`,
 adj opex `IS_P_108`, buyback `CF_P_101`, dividend `CF_P_104`. Segment codes are company-specific
 (`search_lineitem`). Valuation (NTM): `Market_Cap`, `EV`, `P/E_Adj_Ratio`, `EV/EBITDA_Adj`,
-`P/S_Ratio`, `FCF_Yield`. **Net cash = Market_Cap less EV.**
+`P/S_Ratio`, `FCF_Yield`. **Net debt is pulled, never derived:** `BS_P_109` (Net Debt
+Incl-Operating Lease, the default, the basis the preview card uses) or `BS_P_115` (Ex-Operating
+Lease), latest reported quarter, as InSync returns it; print the basis with the figure ("Net debt
+(incl. leases)"). Net cash is negative net debt. Never compute it as Market_Cap less EV: EV also
+carries minority interests and preferred stock (AT&T: EV less market cap $183.4B against
+`BS_P_109` $167.4B).
 
 **The reported twin is the FALLBACK, and it is a rule.** `IS_P_109-M` is the
 reported EBIT margin and `IS_P_105-M` the reported gross margin. On some issuers the adjusted
@@ -594,7 +645,7 @@ which basis the note printed.
 
 - **3 Event Snapshot** — `snapshot` = a standardized grid, never a prose blob:
   `{head:["Metric","Actual","Change"], rows:[7 fixed rows], w:[...]}`. Rows in fixed order (Rule 9):
-  (1) Primary KPI `(Primary KPI)`, (2) second Key KPI `(Key KPI)`, (3) Key Margin `(Key Margin)`,
+  (1) Primary KPI `(Primary KPI)`, (2) second Key KPI `(Key KPI)` (none with a one-member universe), (3) Key Margin `(Key Margin)`,
   (4) revenue, (5) Adj EPS or the sector bottom line, (6) Stock reaction (Actual = 1-day % move,
   Change = muted print-date context), (7) Current price (Actual = price, Change = muted as-of date).
   A row that restates a Results line MUST carry a 4th element naming that row (for example
@@ -603,7 +654,8 @@ which basis the note printed.
   (stock reaction, current price) carry a literal string.
   Each fundamental row carries one Change (Y/Y) column, rates in pp, as a green-up / red-down delta;
   the beat/miss surprise lives in Section 4. Labels adapt by sector, the grid and row order do not.
-  `wrap_eval` FAILS the build if the snapshot lacks the `(Primary KPI)` or `(Key KPI)` tag, or is not
+  `wrap_eval` FAILS the build if the snapshot lacks the `(Primary KPI)` tag, lacks the `(Key KPI)` tag
+  (unless `kpiUniverse` has one member: the renderer then marks the snapshot and `wrap_eval` accepts it), or is not
   the Metric|Actual|Change grid.
 
 - **7 Guidance and Estimate Revisions** — `guidanceTone`, `guidance` bullets (close with a
@@ -853,8 +905,7 @@ On a peer screen:
 | `region="US"` | seconds, and wrong |
 
 The obvious fix is the trap: `region="US"` means **the Americas**, so a US screen can return a
-Latin American issuer reporting in another currency. That lands straight on the `one_currency` gate and, if it survives
-into Section 10, on the peer comps. **Peer screens use `country="United States of America"`.**
+Latin American issuer: the wrong peer set. **Peer screens use `country="United States of America"`.**
 
 ### `parse_document_content` takes `file_paths` and `user_prompt`, nothing else
 
@@ -893,7 +944,9 @@ Every other check in this package reads the config or the HTML the renderer just
 producer's own opinion of itself. A systematic arithmetic error in the renderer (a percentage
 helper scaled wrong, say) would pass every one of them.
 
-`derived_lint` re-derives each printed delta FROM THE PRINTED CELLS BESIDE IT, with arithmetic
+`derived_lint` re-derives each printed delta FROM THE PRINTED CELLS BESIDE IT (on a small-base
+Results row, from the full figures the renderer used, carried on the row as `data-ac` and trusted
+only when the printed cells are their rounding), with arithmetic
 written in `validate_wrap.py` and shared with nothing. It never reads the config. Because a printed
 cell is rounded, the error bound on a ratio re-derived from two of them is computed per row rather
 than compared against a fixed tolerance — otherwise the layer would report its own arithmetic.
@@ -952,6 +1005,7 @@ disables.
 | `self_check.py` | the install suite, including the positive tests (internal edition only) |
 | `kpi_gate.py --pick-primary` / `--pick-secondary` | choose a KPI mechanically from the tagged universe via TAG_RANK, instead of by judgement |
 | `kpi_gate.py --check-mcp "<Primary KPI>" "<name1;name2;...>" [provenance]` | grade one declared Primary KPI against a pasted universe. It REFUSES a single generic word |
+| `kpi_gate.py --rank PERIOD PRIOR FILE...` | the `kpi_rank` tier (no `top_kpi` tags): the ltcodes to probe, then the ranked `kpiRank` block from `kpi_rank.py` |
 | `kpi_gate.py --selftest-mcp` | the ladder's own offline regression cases. No file and no MCP call anywhere in the loop |
 | `preflight.py` | the local environment check: fonts, renderer, logo, page fit. It takes **no arguments** |
 | `check_masthead.py <rendered.pdf> [--brand <name>\|<path/to/brand.json>]` | re-measure the masthead. `--brand` takes EITHER a brand name to measure or a path to a brand spec to read: an existing file is a spec, anything else is the brand line |

@@ -34,6 +34,7 @@ from decimal import Decimal, ROUND_HALF_UP, Context
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from jscompat import js_str, js_to_fixed, js_round, js_number, js_stdio, UNDEFINED
+import money_unit as MU
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -234,32 +235,31 @@ def xlFixed(n, dp=UNDEFINED):
     return s[1:] if (r == 0 and s.startswith('-')) else s
 
 
-MONEY_DP_MIN = 2
-MONEY_MAGS = [{'min': 1e6, 'div': 1e6, 'suf': 'T'}, {'min': 1e3, 'div': 1e3, 'suf': 'B'},
-              {'min': 0, 'div': 1, 'suf': 'M'}]
+MONEY_UNIT = 'M'
 
 
-def moneyShape(values):
-    vals = values if isinstance(values, list) else []
-    nums = [v for v in vals if is_num(v) and math.isfinite(v)]
-    nz = [a for a in (abs(v) for v in nums) if a > 0]
-    if not nz:
-        return {'div': 1, 'suf': 'M', 'dp': MONEY_DP_MIN}
-    mx = max(nz)
-    m = next((x for x in MONEY_MAGS if mx >= x['min']), MONEY_MAGS[-1])
-    return {'div': m['div'], 'suf': m['suf'], 'dp': MONEY_DP_MIN}
+def rowMoneyUnit(row):
+    u = G(row, 'unit') if isinstance(row, dict) else UNDEFINED
+    return u if (isinstance(u, str) and u in MU.DIV_M) else MONEY_UNIT
 
 
-def moneyRow(row, values):
-    if not jt(row):
-        return moneyShape(values)
-    if not jt(G(row, '__money')):
-        setprop(row, '__money', moneyShape(values))
-    return G(row, '__money')
+def rowLetter(row):
+    u = G(row, 'unit') if isinstance(row, dict) else UNDEFINED
+    return u if (isinstance(u, str) and u in MU.DIV_ABS) else ''
 
 
-def deltaShape(shape, d):
-    return shape if jt(shape) else {'div': 1, 'suf': 'M', 'dp': MONEY_DP_MIN}
+def rowName(row):
+    nm = jstr(G(row, 'name'))
+    fmt = G(row, 'fmt')
+    if jt(G(row, 'is_pct')) or seq(fmt, '%'):
+        return nm
+    if seq(fmt, '$'):
+        return nm + ' (' + MU.per_label(CS, rowLetter(row)) + ')'
+    if seq(fmt, '#'):
+        return nm + ((' (' + rowLetter(row) + ')') if rowLetter(row) else '')
+    if jt(G(row, 'unit_own')):
+        return nm + ' (' + MU.ccy_unit(CS, rowMoneyUnit(row)) + ')'
+    return nm
 
 
 _RE_GROUP = re.compile(r'\B(?=(\d{3})+(?!\d))', re.ASCII)
@@ -269,14 +269,16 @@ def groupDigits(s):
     return _RE_GROUP.sub(',', s)
 
 
-def fmtM(n, shape=UNDEFINED):
+def fmtM(n, unit=UNDEFINED):
     if nn(n) or not jisfinite(n):
         return MDASH
-    sh = shape if jt(shape) else moneyShape([n])
-    x = jnum(n)
-    parts = xlFixed(abs(x) / sh['div'], sh['dp']).split('.')
-    s = CS + groupDigits(parts[0]) + '.' + parts[1] + sh['suf']
-    return MINUS + s if x < 0 else s
+    return MU.money_text(jnum(n), unit if unit in MU.DIV_M else MONEY_UNIT)
+
+
+def fmtPer(n, letter=''):
+    if nn(n) or not jisfinite(n):
+        return MDASH
+    return MU.per_text(jnum(n), letter if letter in MU.DIV_ABS else '')
 
 
 CS = '$'
@@ -285,7 +287,7 @@ ZERO_DEC = {'JPY', 'KRW', 'VND', 'CLP', 'ISK', 'PYG', 'RWF', 'UGX', 'VUV',
             'XAF', 'XOF', 'XPF', 'BIF', 'DJF', 'GNF', 'KMF'}
 
 
-def fmtEps(n, minor=UNDEFINED):
+def fmtEps(n):
     if nn(n) or not jisfinite(n):
         return MDASH
     x = jnum(n)
@@ -296,10 +298,22 @@ def fmtEps(n, minor=UNDEFINED):
     return MINUS + s if x < 0 else s
 
 
-def fmtMag(n):
+def fmtMag(n, key):
     if nn(n) or not jisfinite(n):
         return MDASH
-    return fmtM(n)
+    u = G(jor(G(V, 'money_units'), {}), key)
+    return MU.box_text(jnum(n), CS, u if (isinstance(u, str) and u in MU.DIV_M) else MONEY_UNIT)
+
+
+def fmtPx(n, ccy, sym):
+    if nn(n) or not jisfinite(n):
+        return MDASH
+    x = jnum(n)
+    a = abs(x)
+    dec = 0 if (isinstance(ccy, str) and ccy in ZERO_DEC and not (a > 0 and a < 1)) else 2
+    parts = xlFixed(a, dec).split('.')
+    s = sym + groupDigits(parts[0]) + ('' if dec == 0 else '.' + parts[1])
+    return MINUS + s if x < 0 else s
 
 
 def fmtGrowth(n, nm=UNDEFINED):
@@ -328,49 +342,11 @@ def rateDp(values):
     return 2 if nz and max(nz) < 5 else 1
 
 
-def fmtSignedM(n, shape=UNDEFINED):
-    if nn(n) or not jisfinite(n):
-        return MDASH
-    sh = deltaShape(shape, n)
-    x = jnum(n)
-    sp = xlFixed(abs(x) / sh['div'], sh['dp']).split('.')
-    s = CS + groupDigits(sp[0]) + '.' + sp[1] + sh['suf']
-    return (MINUS if x < 0 else '+') + s
-
-
-def fmtCount(n, shape=UNDEFINED):
+def fmtSignedM(n, unit=UNDEFINED):
     if nn(n) or not jisfinite(n):
         return MDASH
     x = jnum(n)
-    a = abs(x)
-    sign = MINUS if x < 0 else ''
-    if isinstance(shape, dict):
-        parts = xlFixed(a / shape['div'], shape['dp']).split('.')
-        return sign + groupDigits(parts[0]) + '.' + parts[1] + shape['suf']
-    return sign + groupDigits(xlFixed(a, 0))
-
-
-COUNT_MAGS = [{'min': 1e9, 'div': 1e9, 'suf': 'B'}, {'min': 1e6, 'div': 1e6, 'suf': 'M'}]
-
-
-def countShape(values):
-    nums = [v for v in (values if isinstance(values, list) else []) if is_num(v) and math.isfinite(v)]
-    nz = [a for a in (abs(v) for v in nums) if a > 0]
-    if not nz:
-        return None
-    mx = max(nz)
-    m = next((x for x in COUNT_MAGS if mx >= x['min']), None)
-    if m is None:
-        return None
-    return {'div': m['div'], 'suf': m['suf'], 'dp': MONEY_DP_MIN}
-
-
-def countRow(row, values):
-    if not jt(row):
-        return countShape(values)
-    if G(row, '__count') is UNDEFINED:
-        setprop(row, '__count', countShape(values))
-    return G(row, '__count')
+    return (MINUS if x < 0 else '+') + MU.money_text(abs(x), unit if unit in MU.DIV_M else MONEY_UNIT)
 
 
 def fmtCell(row, v):
@@ -379,13 +355,11 @@ def fmtCell(row, v):
     if nn(v):
         return MDASH
     fmt = G(row, 'fmt')
-    if seq(fmt, '#'):
-        return fmtCount(v, G(row, '__count'))
+    if seq(fmt, '#') or seq(fmt, '$'):
+        return fmtPer(v, rowLetter(row))
     if seq(fmt, '%'):
         return fmtPct(v, jor(G(row, '__pdp'), 1))
-    if seq(fmt, '$'):
-        return fmtEps(v, MINOR_has(G(row, 'ltcode')))
-    return fmtM(v, G(row, '__money'))
+    return fmtM(v, rowMoneyUnit(row))
 
 
 def clsColor(n, pol=UNDEFINED, dp=UNDEFINED):
@@ -700,7 +674,7 @@ def buildChartXml(BH):
             '<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart></c:chartSpace>')
 
 
-BAND, HEAD, RULE, GRID, THBG, ROWHEAD, NOTEBG = '121110', '1A1A1A', 'E8850C', 'DDDDDD', 'EDEDED', 'EDEDED', 'F6F3EE'
+HEAD, RULE, GRID, THBG, ROWHEAD, NOTEBG = '1A1A1A', 'E8850C', 'DDDDDD', 'EDEDED', 'EDEDED', 'F6F3EE'
 ZEBRA, RULE_H, RULE_R, BOXC = 'F5F0E8', 'BBBBBB', 'EEEEEE', 'C9C9C9'
 NOTE_BORDER = {'green': '1E7A34', 'red': 'B02A1F', 'yellow': 'B25E08', 'blue': 'E8850C'}
 PAGE = 10800
@@ -962,16 +936,12 @@ hasLogo = False
 MK = {}
 
 
-def MINOR_has(x):
-    return any(seq(x, m) for m in MINOR_LIST)
-
-
 def fyLbl(y):
     return '—' if (nn(y) or seq(y, '')) else jstr(y)[2:]
 
 
 def bandLabel(grp):
-    return ('Key Financial Metrics' if seq(grp, 'fin') else 'Top Operating KPIs') + ' (units as stated per row)'
+    return ('Key Financial Metrics' if seq(grp, 'fin') else 'Top Operating KPIs') + ' (' + MU.ccy_unit(CS, MONEY_UNIT) + ' unless stated)'
 
 
 def heading(text):
@@ -998,7 +968,9 @@ def titleHeader():
     meta = G(C, 'meta')
     prep = G(meta, 'prepared')
     asof = monthName(prep if jt(prep) else G(G(meta, 'asof'), 'market'))
-    expectedDt = monthName(G(G(meta, 'upcoming'), 'call_date'))
+    upc = G(meta, 'upcoming')
+    upcDt = G(upc, 'call_date') if isinstance(upc, dict) else None
+    expectedDt = monthName(upcDt) if jt(upcDt) else 'date not announced'
     M = jor(G(BRAND, 'masthead') if jt(BRAND) else BRAND, {})
     LOGOW = 1150
     DATE_SZ = 18
@@ -1135,6 +1107,25 @@ def theSetup():
     body.append(para('', {'spaceAfter': 40}))
 
 
+def shortInterestText(si):
+    """The card's short-interest value. Main form '3.0 days / 3.79% of float (as of Oct 30, 2026)',
+    then the change vs prior report and the 3-month trend. Days only for a non-US company (ADR) or a
+    null %; 'n/a' (+ '(US listings only)' for a non-US company) when there are no rows or an older
+    computed.json carries no block. Values as compute stored them; nothing recomputed here."""
+    if not isinstance(si, dict) or not seq(si.get('status'), 'ok') or nn(si.get('days_to_cover')):
+        return 'n/a (US listings only)' if (isinstance(si, dict) and si.get('region_us') is False) else 'n/a'
+    t = xlFixed(si['days_to_cover'], 1) + ' days'
+    if not nn(si.get('pct_float')):
+        t += ' / ' + fmtPct(si['pct_float'], 2) + ' of float'
+    if jt(si.get('settlement_date')):
+        t += ' (as of ' + monthName(si['settlement_date']) + ')'
+    if not nn(si.get('change_pct')):
+        t += '  ·  ' + fmtPct(si['change_pct'], 1, True) + ' vs prior report'
+    if not nn(si.get('trend_pct')):
+        t += '  ·  ' + fmtPct(si['trend_pct'], 1, True) + ' over 3 months'
+    return t
+
+
 def valuation():
     heading('Valuation')
     g = [3300, 2100, 3300, 2100]
@@ -1142,14 +1133,18 @@ def valuation():
     def kv(l, v):
         return [l, v]
     price = G(V, 'price')
+    pxCcy = jstr(jor(G(V, 'price_ccy'), CURM))
+    pxSym = jstr(jor(G(V, 'price_symbol'), CS))
     rowsL = [
-        kv('Price', MDASH if nn(price) else fmtEps(price)), kv('Market Cap', fmtMag(G(V, 'market_cap'))),
-        kv(jor(G(V, 'debt_label'), 'Total Debt (incl-leases)'), fmtMag(G(V, 'total_debt'))), kv('Cash', fmtMag(G(V, 'cash'))),
-        kv('Net Debt', fmtMag(G(V, 'net_debt'))), kv('Enterprise Value', fmtMag(G(V, 'ev')))
+        kv('Price', MDASH if nn(price) else fmtPx(price, pxCcy, pxSym)), kv('Market Cap', fmtMag(G(V, 'market_cap'), 'market_cap')),
+        kv(jor(G(V, 'debt_label'), 'Total Debt (incl-leases)'), fmtMag(G(V, 'total_debt'), 'total_debt')),
+        kv('Cash', fmtMag(G(V, 'cash'), 'cash')),
+        kv('Net Debt (calc.)' if G(V, 'net_debt_calc') is True else 'Net Debt', fmtMag(G(V, 'net_debt'), 'net_debt')),
+        kv('Enterprise Value (calc.)' if G(V, 'ev_calc') is True else 'Enterprise Value', fmtMag(G(V, 'ev'), 'ev'))
     ]
 
     def money2(x):
-        return MDASH if nn(x) else fmtEps(x)
+        return MDASH if nn(x) else fmtPx(x, pxCcy, pxSym)
 
     def withPct(x, p, pos):
         if nn(x):
@@ -1171,7 +1166,8 @@ def valuation():
     rowsR = [
         kv('52-wk High', withPct(G(V, 'wk52_high'), G(V, 'pct_off_high'), False)),
         kv('52-wk Low', withPct(G(V, 'wk52_low'), G(V, 'pct_above_low'), True)),
-        kv('Book Value/Share', MDASH if bvps is None else fmtEps(bvps))
+        kv('Book Value/Share (calc.)' if G(V, 'bvps_calc') is True else 'Book Value/Share',
+           MDASH if bvps is None else fmtEps(bvps))
     ]
     lenses = G(V, 'lenses')
     if isinstance(lenses, list) and len(lenses):
@@ -1180,12 +1176,12 @@ def valuation():
     else:
         dy = G(V, 'dividend_yield')
         rowsR.append(kv('Dividend Yield', MDASH if dy is None else fmtPct(jnum(dy) * 100, rateDp([jnum(dy) * 100]))))
-        rowsR.append(kv('FCF Yield (NTM)', 'NM' if jt(G(V, 'fcf_yield_nm')) else fmtPct(G(V, 'fcf_yield_ntm'), rateDp([G(V, 'fcf_yield_ntm')]))))
+        rowsR.append(kv('FCF Yield', 'NM' if jt(G(V, 'fcf_yield_nm')) else fmtPct(G(V, 'fcf_yield_ntm'), rateDp([G(V, 'fcf_yield_ntm')]))))
         if jt(G(V, 'ntm_row_mixed_basis')):
-            mixLbl = ('NTM P/E (' + ('rep.' if seq(G(V, 'ntm_pe_basis'), 'GAAP') else 'Adj') + ') | EV/EBITDA (' +
+            mixLbl = ('P/E (' + ('rep.' if seq(G(V, 'ntm_pe_basis'), 'GAAP') else 'Adj') + ') | EV/EBITDA (' +
                       ('rep.' if seq(G(V, 'ntm_ev_ebitda_basis'), 'GAAP') else 'Adj') + ')')
         else:
-            mixLbl = 'NTM P/E | EV/EBITDA'
+            mixLbl = 'P/E | EV/EBITDA'
         pe, eve = G(V, 'ntm_pe'), G(V, 'ntm_ev_ebitda')
         rowsR.append(kv(mixLbl, (MDASH if pe is None else fmtX(pe)) + ' | ' + (MDASH if eve is None else fmtX(eve))))
     nde = G(V, 'net_debt_ebitda')
@@ -1199,17 +1195,44 @@ def valuation():
         td(l[0], g[0], {'left': True, 'b': True}), td(l[1], g[1], {'pol': 'neutral'}),
         td(rowsR[i][0], g[2], {'left': True, 'b': True}), td(rowsR[i][1], g[3], {'pol': 'neutral'})
     ]) for i, l in enumerate(rowsL)]
+    rows.append(tRow([td('Short Interest', g[0], {'left': True, 'b': True}),
+                      cell(para(run(shortInterestText(G(V, 'short_interest')), {'sz': 19}), {'align': 'left'}),
+                           {'w': g[1] + g[2] + g[3], 'gridSpan': 3})]))
     body.append(table(rows, g))
-    fx = G(V, 'fx')
-    if jt(fx) and jt(G(fx, 'rate')):
-        asOf = (', ' + jstr(G(fx, 'as_of'))) if jt(G(fx, 'as_of')) else ''
-        body.append(para(inlineRuns('<i>Price, 52-week range and the daily close series are CONVERTED ' +
-                                    jstr(G(fx, 'from')) + ' → ' + jstr(G(fx, 'to')) + ' at ' + jstr(G(fx, 'rate')) + asOf +
-                                    ((' (' + jstr(G(fx, 'source')) + ')') if jt(G(fx, 'source')) else '') +
-                                    ' — this issuer reports in ' + jstr(G(fx, 'to')) + ' and its listing prices in ' +
-                                    jstr(G(fx, 'from')) +
-                                    '. Percentage moves are ratios and are unaffected. Market cap and EV are as the vendor ' +
-                                    'returned them and are NOT converted.</i>', {'sz': 15, 'color': '6E6E6E'}), {'align': 'left'}))
+    _exc = []
+    if any(re.match(r'P/B', jstr(jor(jor(G(L, 'resolved_metric'), G(L, 'metric')), ''))) for L in (lenses if isinstance(lenses, list) else [])):
+        _exc.append('P / B is LTM')
+    if G(V, 'net_debt_ebitda_calc') is True and not nn(nde):
+        _exc.append('the calculated Net Debt / EBITDA uses FY0')
+    body.append(para(inlineRuns('<i>Note: All valuation ratios are NTM' +
+                                ((' except: ' + '; '.join(_exc)) if _exc else '') + '.</i>',
+                                {'sz': 15, 'color': '6E6E6E'}), {'align': 'left'}))
+    if pxCcy != CURM:
+        body.append(para(inlineRuns('<i>Price and 52-week range in ' + pxCcy + ' as quoted; all other figures in ' +
+                                    CURM + ' as returned by InSync. Nothing is converted.</i>',
+                                    {'sz': 15, 'color': '6E6E6E'}), {'align': 'left'}))
+
+
+def summary_grid(show_g, show_fy_g, show_fy1_g):
+    n_guide = (1 if show_g else 0) + (1 if show_fy_g else 0) + (1 if show_fy1_g else 0)
+    guide_w = 1160 if n_guide >= 2 else 1310
+    base = PAGE - n_guide * guide_w
+    metric_w = js_round(base * (0.235 if n_guide >= 2 else 0.25))
+    data_w = math.floor((base - metric_w) / 7)
+    keys = ['metric', 'py_q', 'prior_q', 'target_q'] + (['guide'] if show_g else []) + \
+        ['next_q', 'fy_prev', 'fy0'] + (['fyg'] if show_fy_g else []) + ['fy1'] + (['fyg1'] if show_fy1_g else [])
+    return [metric_w if k == 'metric' else (guide_w if k in ('guide', 'fyg', 'fyg1') else data_w) for k in keys]
+
+
+def revisions_grid(ncols):
+    bucket_w = math.floor((PAGE - 2500 - 1500 - 1000) / ncols)
+    return [2500] + [bucket_w for _ in range(ncols)] + [1500, 1000]
+
+
+def evolution_grid(n):
+    label = 2400
+    col_w = math.floor((PAGE - label) / n) if n else math.inf
+    return [label] + [col_w] * n
 
 
 def summary():
@@ -1219,20 +1242,7 @@ def summary():
     showFy1G = seq(G(sf, 'show_fy1_guide_column'), True)
     sgc = G(sf, 'show_guide_column')
     showG = (not seq(sgc, False)) and (seq(sgc, True) or jnum(G(jor(G(sf, 'guidance_target_q'), []), 'length')) > 0)
-    nGuide = (1 if showG else 0) + (1 if jt(showFyG) else 0) + (1 if showFy1G else 0)
-    GUIDE_W = 1160 if nGuide >= 2 else 1310
-    base = PAGE - nGuide * GUIDE_W
-    METRIC_W = js_round(base * (0.235 if nGuide >= 2 else 0.25))
-    DATA_W = math.floor((base - METRIC_W) / 7)
-    g = [METRIC_W, DATA_W, DATA_W, DATA_W]
-    if showG:
-        g.append(GUIDE_W)
-    g += [DATA_W, DATA_W, DATA_W]
-    if jt(showFyG):
-        g.append(GUIDE_W)
-    g.append(DATA_W)
-    if showFy1G:
-        g.append(GUIDE_W)
+    g = summary_grid(showG, jt(showFyG), showFy1G)
     wsum = sum(g)
     rows = []
 
@@ -1291,11 +1301,9 @@ def summary():
         def one(v):
             if seq(f, '%'):
                 return fmtPct(v, jor(G(row, '__pdp'), 1) if isinstance(row, dict) else 1)
-            if seq(f, '$'):
-                return fmtEps(v, MINOR_has(ltcode))
-            if seq(f, '#'):
-                return fmtCount(v)
-            return fmtM(v, G(row, '__money') if jt(row) else row)
+            if seq(f, '$') or seq(f, '#'):
+                return fmtPer(v, rowLetter(row))
+            return fmtM(v, rowMoneyUnit(row))
         lo, hi_, pt = G(gg, 'lo'), G(gg, 'hi'), G(gg, 'point')
         if seq(G(gg, 'bound'), 'min') and not nn(lo):
             return GE + one(lo)
@@ -1335,11 +1343,8 @@ def summary():
         prev = gi(rows0, i - 1) if i >= 1 else UNDEFINED
         if seq(G(r, 'group'), 'kpi') and jt(prev) and seq(G(prev, 'group'), 'fin'):
             rows.append(tRow([tdRowhead(bandLabel('kpi'), len(g), wsum)]))
-        moneyRow(r, [G(r, 'py_q'), G(r, 'prior_q'), G(r, 'target_q'), G(r, 'next_q'), G(r, 'fy_prev'), G(r, 'fy0'), G(r, 'fy1')])
         setprop(r, '__pdp', rateDp([G(r, k) for k in ['py_q', 'prior_q', 'target_q', 'next_q', 'fy_prev', 'fy0', 'fy1']]))
-        if seq(G(r, 'fmt'), '#'):
-            countRow(r, [G(r, 'py_q'), G(r, 'prior_q'), G(r, 'target_q'), G(r, 'next_q'), G(r, 'fy_prev'), G(r, 'fy0'), G(r, 'fy1')])
-        rows.append(tRow(cellsFor(td(G(r, 'name'), g[0], {'left': True}), {
+        rows.append(tRow(cellsFor(td(rowName(r), g[0], {'left': True}), {
             'py': fmtCell(r, G(r, 'py_q')), 'prior': fmtCell(r, G(r, 'prior_q')), 'target': fmtCell(r, G(r, 'target_q')),
             'targetOpts': {'b': True},
             'guide': guideCellFor(G(r, 'ltcode'), G(sf, 'guidance_target_q'), G(r, 'fmt'), r), 'next': fmtCell(r, G(r, 'next_q')),
@@ -1424,7 +1429,8 @@ def setupFacts():
     if not nn(G(ES, 'move_30d_pct')):
         bits.append('30-day move ' + pct(G(ES, 'move_30d_pct')))
     if not nn(G(ES, 'drawdown_low')):
-        bits.append('30-day low ' + fmtEps(G(ES, 'drawdown_low'), False) +
+        bits.append('30-day low ' + fmtPx(G(ES, 'drawdown_low'), jstr(jor(G(V, 'price_ccy'), CURM)),
+                                          jstr(jor(G(V, 'price_symbol'), CS))) +
                     ((' (' + jstr(G(ES, 'drawdown_date')) + ')') if jt(G(ES, 'drawdown_date')) else ''))
     if not nn(G(ES, 'pe_now')):
         s = 'NTM P/E ' + fmtX(G(ES, 'pe_now'))
@@ -1459,8 +1465,7 @@ def revisions():
             {'keys': ['latest'], 'label': 'Pre-' + jstr(G(Q, 'target_q')),
              'date': jor(G(r0, 'latest_date') if jt(r0) else r0, '')}
         ]
-    BUCKET_W = math.floor((10800 - 2500 - 1500 - 1000) / len(RCOLS))
-    g = [2500] + [BUCKET_W for _ in RCOLS] + [1500, 1000]
+    g = revisions_grid(len(RCOLS))
     wsum = sum(g)
     DCOL, DIRCOL = len(g) - 2, len(g) - 1
     rows = [tRow([th('Metric', g[0], {'left': True})] +
@@ -1474,9 +1479,6 @@ def revisions():
         acc = []
         for c in RCOLS:
             acc += [G(r, k) for k in jarr(G(c, 'keys'))]
-        moneyRow(r, acc)
-        if seq(G(r, 'fmt'), '#'):
-            countRow(r, acc)
 
         def f(v, r=r):
             if jt(G(r, 'is_pct')):
@@ -1498,15 +1500,14 @@ def revisions():
                 dtxt = ('' if flat else (MINUS if jnum(src) < 0 else ('+' if jnum(src) > 0 else ''))) + mag + '%'
             elif seq(du, 'abs'):
                 dtxt = (MINUS if jnum(dvp) < 0 else '+') + (
-                    fmtEps(abs(jnum(dvp)), MINOR_has(G(r, 'ltcode'))) if seq(G(r, 'fmt'), '$')
-                    else fmtCount(abs(jnum(dvp)), G(r, '__count')) if seq(G(r, 'fmt'), '#')
-                    else fmtM(abs(jnum(dvp)), deltaShape(G(r, '__money'), dvp)))
+                    fmtPer(abs(jnum(dvp)), rowLetter(r)) if (seq(G(r, 'fmt'), '$') or seq(G(r, 'fmt'), '#'))
+                    else fmtM(abs(jnum(dvp)), rowMoneyUnit(r)))
             else:
-                dtxt = fmtSignedM(dvp, G(r, '__money'))
+                dtxt = fmtSignedM(dvp, rowMoneyUnit(r))
         dr = G(r, 'dir')
         dirTxt = '↑' if seq(dr, 'up') else '↓' if seq(dr, 'down') else '→' if seq(dr, 'flat') else MDASH
         cc = clsColor(dvp, G(r, 'polarity'), 0 if seq(du, 'bps') else 1)
-        cells_ = [td(G(r, 'name'), g[0], {'left': True})]
+        cells_ = [td(rowName(r), g[0], {'left': True})]
         for i, c in enumerate(RCOLS):
             k = next((kk for kk in jarr(G(c, 'keys')) if not nn(G(r, kk))), UNDEFINED)
             cells_.append(td(f(None if k is UNDEFINED else G(r, k)), g[i + 1], {'pol': 'neutral'}))
@@ -1533,9 +1534,7 @@ def evolution():
     heading('Guidance Evolution')
     columns = jarr(G(E, 'columns'))
     n = len(columns)
-    label = 2400
-    colW = math.floor((PAGE - label) / n) if n else math.inf
-    g = [label] + [colW] * n
+    g = evolution_grid(n)
     wsum = sum(g)
     pdates = G(E, 'print_dates')
     rows = [tRow([th('Guidance Evolution', g[0], {'left': True})] +
@@ -1546,19 +1545,16 @@ def evolution():
         isFx = re.search(r'FX', jstr(G(b, 'lineitem')), re.I | re.ASCII) is not None
         dec = jor(G(b, 'dp'), 2 if isFx else 1)
         bf = jor(G(b, 'fmt'), '%' if is_pct else '$M')
-        if is_pct or seq(bf, '$') or seq(bf, '#'):
-            bShape = None
-        else:
-            vals = []
-            for c in bcols:
-                vals += [G(c, 'guide_point'), G(c, 'guide_hi'), G(c, 'guide_lo'), G(c, 'consensus'), G(c, 'actual')]
-            bShape = moneyShape(vals)
-        sfx = '' if is_pct else ((' (' + CS + ')') if seq(bf, '$') else '')
+        perBlk = seq(bf, '$') or seq(bf, '#')
+        bUnit = rowLetter(b) if perBlk else rowMoneyUnit(b)
+        sfx = '' if is_pct else ((' (' + MU.per_label(CS, bUnit) + ')') if seq(bf, '$')
+                                 else (((' (' + bUnit + ')') if bUnit else '') if seq(bf, '#')
+                                       else ' (' + MU.ccy_unit(CS, bUnit) + ')'))
 
-        def fnum(v, bf=bf, bShape=bShape):
+        def fnum(v, perBlk=perBlk, bUnit=bUnit):
             if nn(v):
                 return MDASH
-            return fmtEps(v) if seq(bf, '$') else fmtM(v, bShape)
+            return fmtPer(v, bUnit) if perBlk else fmtM(v, bUnit)
         isPoint = all((G(c, 'guide_point') is not None) or (G(c, 'guide_hi') is None and G(c, 'guide_lo') is None)
                       for c in bcols)
         rows.append(tRow([tdRowhead(jstr(G(b, 'lineitem')) + sfx, len(g), wsum)]))
@@ -1765,12 +1761,25 @@ def documentFooter():
                   '; market data ' + jstr(G(asof, 'market')) + '. Draft for analyst review - not investment advice.')
     ft = G(N, 'footer')
     txt = jtrim(jstr(ft)) if (jt(ft) and jtrim(jstr(ft))) else provenance
+    cur = G(G(C, 'meta'), 'currency')
+    conv = G(cur, 'converted') if isinstance(cur, dict) else None
+    if isinstance(conv, list) and conv:
+        codes = []
+        for c in conv:
+            k = jstr(G(c, 'ltcode'))
+            if k not in codes:
+                codes.append(k)
+        c0 = conv[0]
+        txt = (txt + ' ' + jstr(len(conv)) + ' figure(s) (' + ', '.join(codes[0:6]) +
+               (', ...' if len(codes) > 6 else '') + ') came back from InSync in ' + jstr(G(c0, 'from')) + ' and are shown in ' +
+               jstr(G(c0, 'to')) + ', converted at InSync\'s rate of ' + jstr(G(c0, 'rate')) +
+               ' (' + jstr(G(c0, 'rate_date')) + ').')
     body.append(para(inlineRuns(txt, {'sz': 15, 'color': '555555'}),
                      {'topBorder': {'color': GRID, 'sz': 6, 'space': 6}, 'spaceBefore': 220, 'spaceAfter': 0}))
 
 
 def main():
-    global C, N, V, Q, FY, T, CS, CURM, MINOR_LIST, SEQ, hasLogo, FACE_SCALE, BRAND, MK
+    global C, N, V, Q, FY, T, CS, CURM, MINOR_LIST, SEQ, hasLogo, FACE_SCALE, BRAND, MK, MONEY_UNIT
     js_stdio()
     argv = sys.argv[1:]
     computedPath, narrativePath, outPath = (argv + [None, None, None])[:3]
@@ -1790,10 +1799,11 @@ def main():
         raise TypeError('object is not iterable (cannot read property Symbol(Symbol.iterator))')
     MINOR_LIST = list(mc)
     SEQ = jor(G(meta, 'seq_label'), 'Q/Q Growth')
+    mu = G(meta, 'money_unit')
+    MONEY_UNIT = mu if (isinstance(mu, str) and mu in MU.DIV_M) else 'M'
 
     logoPath = os.path.normpath(os.path.join(HERE, '..', 'assets', 'insync_logo.png'))
     hasLogo = os.path.exists(logoPath)
-    hasChart = bool(chartPng) and os.path.exists(chartPng)
 
     FACE_SCALE = _face_scale()
     MK = {

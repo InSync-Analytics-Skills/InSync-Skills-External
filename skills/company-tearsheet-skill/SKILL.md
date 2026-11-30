@@ -1,11 +1,11 @@
 ---
 name: company-tearsheet-skill
-version: "8.1.3"
+version: "8.1.22"
 description: "A one-page tear sheet or company profile: a quick deep dive on any company in any sector. It covers price, key financials, operating KPIs, valuation against its own history, the bull and bear case, key debates, peers and upcoming catalysts, in Word and PDF. For a single quarter's results use Earnings Flash or Earnings Wrap."
 ---
 # Tear Sheet
 
-**Version: 8.1.3**  ·  Requires `python3` only (standard library; no Node, no npm); see §5.
+**Version: 8.1.22**  ·  Requires `python3` only (standard library; no Node, no npm); see §5.
 
 This file is the specification. `references/rules.md` holds the detail of what the scripts decide
 for you; open it where a line below points there.
@@ -78,7 +78,8 @@ guard never changes which issuer, period or ltcode you asked for. Send one seman
 
 ### 6.1 Resolve the company
 `search_tickerid` → `ticker_id`, `company_name`, `latest_fiscal_quarter`, **`industry`**,
-**`match_type`**, **`score`**, **`ambiguous`**.
+**`match_type`**, **`score`**, **`ambiguous`**, and `region` (and `country` if returned) into
+`meta` (short-interest form, §6.7).
 
 - **Pass the TICKER alone.** Setting `company` hangs the call for 180 s (the guard drops it).
 - **Capture `match_type`, `score` and `ambiguous` into `meta`.** A sheet can pass every gate and
@@ -107,6 +108,14 @@ NOT look for `company_master.json`, and do NOT report a missing master as a data
 ticker is supported. If the list is thin, widen it with a second `search_lineitem` on sector
 keywords, no filter **and `"limit": "20"`**, then apply the has-data gate (§9.2).
 
+**No tags (the list comes back EMPTY): the shared rule picks, not you.** Paste
+`"kpi_universe": []`, do NOT write a `kpis` list, and paste `kpi_candidates` instead:
+the widening rows exactly as returned (`{name, ltcode, tags}`) plus `{"ltcode": <code>, "name": <LINEITEM of its get_actuals row>}` for each sector code. The candidates are one `search_lineitem` on sector keywords, no filter, `"limit": "20"` call
+(sector keywords), plus, for a bank / insurer / REIT / asset manager / utility / managed-care
+company, the sector codes listed by `python -c "import sys; sys.path.insert(0, '<skill-dir>/references'); import kpi_rank as k; print(','.join(k.sector_codes(k.detect_sector('<industry>', '<subindustry>'))))"` (empty output = not a sector company).
+Put every candidate code in the §6.4 / §6.5 `get_actuals` / `get_estimates` calls (latest quarter, prior-year
+quarter, estimates), batched. Compute then runs `references/kpi_rank.py` (§9.2).
+
 | Argument | Trap |
 |---|---|
 | `filter` | `"top_kpi"` is the one you want. **`"kpi"` is also accepted**: it means any tier and returns a wider, differently ranked list with no error. Accepted: `standard`, `kpi`, `top_kpi`, `company_kpi`, `driver_kpi`, `industry_kpi`, `earnings_flash_kpi` |
@@ -119,8 +128,9 @@ For Real Estate also include `RT_P_406` (Net Debt/EBITDA, a Key Financials row t
 
 - **`YOY_GROWTH` needs its own NARROW call:** `ltcode: "IS_P_101"`, latest quarter alone; paste
   that enriched row instead of the wide call's plain one. Without it compute reports
-  `QC NOT RUN` for the revenue Y/Y cross-check (±0.5pp). Peer growth needs one narrow call per
-  peer (the field also disappears on multi-ticker and `calendarize` calls).
+  `QC NOT RUN` for the revenue Y/Y cross-check (±0.5pp). Peer growth comes from ONE
+  calendarized multi-ticker call (§6.10); the field can disappear there, and only a peer it is
+  missing for gets its own narrow call.
 - **Restated periods** come back as `R-2Q25`. Paste rows exactly as returned and never hand-edit
   FISCALPERIOD; compute normalises the prefix, so `meta.prior_year_quarter` may be either form.
   An all-blank Y/Y column is the sign of a period mismatch, and eval flags it.
@@ -148,7 +158,7 @@ derive FY1 growth. The latest reported quarter and a fully reported FY0 keep
 `"latest": {"enabled": true, "limit": 1}`. **Forward periods** (next quarter, FY1, FY2, open FY0) come
 from history, separately:
 `{"latest":{"enabled":false},"updatedate_start":"<today-30d>","updatedate_end":"today","limit":"100"}`,
-all pages (FactSet wrapper: flat `"latest_enabled": false`; empty: retry with 120 days).
+all pages (some MCP gateways: flat `"latest_enabled": false`; empty: retry with 120 days).
 Paste every row; compute picks. A forward item lacking `BROKERCOUNT`/`UPDATEDATE` is dropped
 (named in warnings and the chat summary).
 
@@ -159,11 +169,27 @@ fetch its FY0-FY2 and next-quarter consensus, and its FY0 actual (`get_actuals`,
 `get_guidance` for the next quarter (may be empty). Prose only.
 
 ### 6.7 Market data
-Two `get_market_data` calls, batchable in one `insync_assistant` call: today's price
+Two `get_market_data` calls and `get_short_interest`, batchable in one `insync_assistant` call: today's price
 `{"start_date": "1d", "end_date": "today", "limit": "1"}`, and the 52W range
 `{"start_date": "1y", "end_date": "today", "summarize": true}` (use `MIN`/`MAX`). `summarize`
 **cannot** be combined with `aggregation: "daily"`; omit `aggregation`. Copy the price row's
-`CURRENCY` (`AUD`, `CHF`, `USD`...) into `meta.price_currency`; nothing is converted.
+`CURRENCY` (`AUD`, `CHF`, `USD`...) into `meta.price_currency`; nothing is converted. **The price
+and 52-week range always print in that currency, never in the reporting currency** (a US ADR over
+CNY financials prints `$` prices beside `¥` financials); an unset `price_currency` on a non-`$`
+reporter prints `$` and raises `PRICE CURRENCY MISSING`. **Market cap is InSync's `Market_Cap`, as
+returned:** make one extra `get_valuation` call (`"mode": "LTM"`, `"metrics": "Market_Cap"`, `"start_date": "5d"`, `"end_date": "today"`, `"limit": "5"`) beside the §6.8 call and copy the latest value (in
+millions) into `market.market_cap` and its currency into `market.market_cap_currency` (default the
+reporting currency). Only without it, and only when price and financials share a currency, is
+market cap price x FDS. Multiples are InSync's own and print as returned.
+
+**Short interest** (FINRA, US listings only): add `get_short_interest`
+`{"ticker_id": "<id>", "start_date": "3m"}` to the same batch and save the reply as returned as
+`raw_data.json` `short_interest` (an empty `data: []` or an error too; timeout or 5xx: retry once).
+Compute puts the latest row on the PRICE box's context line, `as of <date> · SI 3.0d / 3.79%`
+(days to cover 1 dp, % of float 2 dp, as returned); a non-US company (`meta.region`/`country`
+from §6.1) drops the % (`SI 4.6d`, an ADR's % is on ordinary shares); no data prints `SI n/a`
+(`SI n/a (US listings only)` for a non-US company). It never stops the sheet. Prose may quote
+only `computed.json` `short_interest`; shares are "held short", never "sold short" or "shorted".
 
 ### 6.8 Valuation
 `get_valuation`, **monthly** aggregation, `"limit": "200"` (quarterly rebases every average onto
@@ -185,17 +211,34 @@ window from the series ("2Y Avg", "5Y Avg"): quote its `context`, never rewrite 
 not list it); its latest-quarter value is `market.fds_millions`, for market cap. No separate call.
 
 ### 6.10 Peers
-`search_tickerid` + `get_valuation` per peer. Revenue growth: ONE `get_actuals` call (`IS_P_101`,
-latest + prior-year quarter, `ticker_id` as a comma list) for every peer reporting in the target's
-currency, pasting each peer's `YOY_GROWTH` as `rev_growth`; other currencies get their own call.
+`search_tickerid` + `get_valuation` per peer (multiples do not depend on currency). Revenue
+growth (peer-table currency rule): ONE `get_actuals` call over the target AND every peer
+(`ticker_id` as a comma list, `ltcode: IS_P_101`, latest + prior-year quarter, `calendarize: true`),
+whatever their currencies. InSync returns money in USD and stamps `meta.conversion`: paste it as
+returned into raw_data.json `peer_conversion`; compute prints one note line per converted currency
+under the PEER COMPS table. Paste each peer's `YOY_GROWTH` as returned as `rev_growth`; the skill
+converts nothing and computes nothing across two currencies. A peer the reply carries no
+`YOY_GROWTH` for gets its own narrow call (that peer only), else its cell stays a dash.
+If the one call errors (peer-table currency rule 7): a value missing for one company does
+NOT fail the call (no row comes back; that cell prints a dash). A code InSync does not have fails
+the WHOLE call at once ("LTCODE(s) not found in database: X"): drop the named code and re-send
+once. A timeout or 5xx: wait a few seconds and retry once; never wait indefinitely. If it still
+fails, fetch the growth one company per call and set `"peer_fetch": "per_company"` in
+raw_data.json (each company then stays in its own currency, and the table note says so). A
+failed peer call never stops the sheet and never blanks the table.
 Foreign listings: §7.8. A value refused on the rate limit is written as
-`"unavailable": {"<metric>": "rate_limit"}` (§12.1), never guessed; list each in the delivery message.
+`"unavailable": {"<metric>": "rate_limit"}` (§12.1), never guessed; list each in the delivery message. A peer that comes back with NO rows from the one call (InSync can return none for a company that restated) is fetched again on its own, in its own currency, before its cells may show n/a.
 
 ### 6.11 Assemble, compute, write, render
 Paste the raw MCP rows into `{work_dir}/raw_data.json` (§12.1), run compute, add prose only, then
 eval and render (§10). **Rate limit** about 30 requests a minute: batch up to 5 calls per
 `insync_assistant` request and `sleep 3` only between bursts (after a 5-call batch, before the
 peer loop).
+
+**Rate limits and server errors.** On "Rate limit exceeded" / `rate_limited`, or a server error (5xx,
+timeout after a split): wait 60 seconds and resend once. If it still fails, skip that call's optional
+section with a note and continue; stop and tell the user only if a core call (the company lookup or the
+company's main financial data) cannot be fetched.
 
 ## 7. Sector adaptation
 
@@ -282,6 +325,7 @@ working: say so if the figure is quoted in prose.
 
 ### 9.2 Operational KPIs
 
+**Tagged company** (the `top_kpi` universe is not empty).
 **Selection priority:** (1) the live `top_kpi` universe, the table's core: tags with `top_kpi` /
 `driver_kpi` are Tier 1, others Supporting; names and tiers come from the MCP list and are not
 overridden. (2) The sector's `kpi_keywords` / `kpi_code_whitelist`, **advisory only**, for
@@ -290,30 +334,54 @@ slots still empty. (3) Discovery order `SD_P_*` → `KM_P_*` → `SD_S_*` → `K
 Any code in the `top_kpi` universe qualifies whatever its prefix (for financials that is largely
 `IS_P_*` and `RT_P_*`); the `KM_*` / `SD_*` preference applies only beyond it. Always exclude
 derivative suffixes (`-Y`, `-Q`, `-M`, `-M1`, `-R`) and any `IS_P_` code already used as a Key
-Financials row. **Never invent LTCODEs.**
+Financials row. **Never invent LTCODEs.** Compute adds any tagged `top_kpi` line you left out
+that has a latest-quarter actual (up to 6 rows, in InSync's order) and warns `KPI ROWS ADDED`.
 
 **Has-data gate.** Every slot wants a latest-quarter actual, at least one estimate, and the
 prior-year quarter for a Y/Y row. Compute drops a KPI only when the latest ACTUAL is missing and
 warns when the estimate is; **replacing it is yours**, at selection time, with the next
 qualifying candidate, so each of the 5-6 slots is filled. A KPI with gaps but valid anchors is
-kept (missing quarters read `n/a`). Only an exhausted priority order leaves a slot empty.
+kept (missing quarters read `n/a`). Only an exhausted priority order leaves a slot empty. With no
+KPI data at all, merge prints a NOTE, the KPI block reads "No KPI data in InSync for this period" and
+eval lists it as an advisory: say so in the delivery message (missing data never blocks the sheet).
+
+**No tags** (`kpi_universe` empty): compute picks the KPIs from `kpi_candidates` with the shared
+rule in `references/kpi_rank.py`: the sector list for a bank / insurer / REIT / asset manager /
+utility / managed-care company, else segment and operating lines with consensus (revenue lines
+first, largest first, then segment profit, then drivers; one line per concept). It takes from the
+top, skipping only a line already in Key Financials or one with no latest-quarter actual or
+estimate (the vs Est cell), up to 6 rows, all tier `S`. `unit_divisor` / `lower_is_better` set on
+a candidate row carry through. It records `kpi_basis` (`sector-list` / `segment-rank`) in
+`computed.json` and prints `KPI RULE:` warnings (the basis, duplicates, ~1,000x unit defects);
+say in the delivery message that the KPIs are untagged. A hand-written `kpis` list is replaced.
 
 ### 9.3 KPI units and decimals
 
 - **Volume/count KPIs** (production, subscribers, units, throughput) MUST carry a
   `unit_divisor` converting the MCP absolute into the unit named in the label (raw `2.3500M`
   boe/d ÷ 1000 → `2,350` MBoe/d); without it the KPI renders as dollars. Always name the unit.
-- **Do NOT add `unit_divisor` to a currency KPI.** `kpi_scale()` / `fmt_kpi()` handle
-  small-magnitude currency natively (ARPU `$9.87`, delta `-$0.01`).
+- **Do NOT add `unit_divisor` to a currency KPI.** Compute prints currency KPIs itself: from 1M
+  up in the report's money unit (rules.md §7.10c), below 1M as a per-unit row at 2 dp with its own
+  letter on the name (`ARPU ($)` 9.87, delta `-0.01`).
 - **Ratios** (`3.2187x`) print `3.22x`; vs-Est and Y/Y are the change in turns (`+0.05x`); with
   no declared direction they are ungraded (grey).
 - **Inverted KPIs:** where a LOWER value beats the estimate, set `"lower_is_better": true` or
   list the ltcode under the sector's `lower_is_better_codes`. It sets the `Beat (…)` / `Miss (…)`
   verdict and the Y/Y colour. Eval rejects a verdict that contradicts the figures and warns when a
   name reads as inverted with no flag.
-- **Decimals and rounding are compute's** (rules.md §7.10b): 2 dp money, per-share, multiples;
-  % 1 dp (2 below 5%). Never hand-format or round a number; prose quotes it exactly as printed.
-- **Per-share rows name their unit** (`EPS (Adj) ($/sh)`); each money row carries its own unit.
+- **Decimals and rounding are compute's** (rules.md §7.10b): money in tables and boxes in the
+  report's one unit (k/M whole, B/T 2 dp); per-share, per-unit, counts and multiples 2 dp; % 1 dp
+  (2 below 5%). Never hand-format or round a number.
+- **Money units (house unit rule, rules.md §7.10c).** Key Financials, the Operational KPIs and
+  the MARKET CAP box print money in ONE unit: the most common letter InSync returned for the money
+  the tables print (tie -> smaller). The header carries it once (`Latest` over
+  `(₩T unless stated)`; `OPERATIONAL KPIs ($M unless stated)`) and cells are plain numbers. A row
+  that would print 0 or need more than 9 digits keeps its own letter on its name
+  (`Smartphone EBIT (₩B)`); the MARKET CAP box carries its mark and letter (`₩1,248.52T`).
+  **Prose keeps its usual form** (`$22.97B`, `KRW 195.30T`): quote the row's `prose` field from
+  computed.json (magnitude-adaptive), never re-round by hand.
+- **Per-share, per-unit and count rows name their own unit** (`EPS (Adj) (₩ k)` 11.46,
+  `EPS (GAAP) ($)` 0.27): InSync's most common letter for that row, 2 dp.
 
 ## 10. Build commands
 
@@ -388,13 +456,14 @@ refuses a `computed.json` with `qc.failed` above zero or no `qc` verdict at all.
 {
   "meta": { "ticker": "EXM", "company_name": "Example Co",
             "industry": "Tech Hardware and Semiconductors", "subindustry": "Semiconductors",
-            "match_type": "exact_ticker", "score": 100, "ambiguous": false,
+            "match_type": "exact_ticker", "score": 100, "ambiguous": false, "region": "US",
             "latest_fiscal_quarter": "2Q26", "prior_year_quarter": "2Q25",
             "prepared_date": "September 8, 2026",
             "next_earnings": {"date": "Nov 4, 2026", "period": "3Q FY2026"},
             "next_quarter": "3Q26", "fy1": "2026", "fy2": "2027" },
   "market": { "price": 100.0, "price_date": "2026-09-04", "week52_low": 80.0,
               "week52_high": 120.0, "fds_millions": 1000.0, "dividend_annual": null },
+  "short_interest": { ...the get_short_interest reply, as returned (§6.7)... },
   "kpis": [ {"ltcode": "SD_P_1026", "name": "Data Center - Revenue", "tier": "T1"} ],
   "actuals": [ {"LTCODE": "IS_P_101", "FISCALPERIOD": "2Q26", "VALUE": "$10.0000B",
                 "QUARTERENDDATE": "2026-06-30", "YOY_GROWTH": "20.00%"} ],
@@ -419,6 +488,7 @@ effect, and they are the bulk of a run's cost.
 | `actuals` | `LTCODE`, `FISCALPERIOD`, `VALUE`, `QUARTERENDDATE`, `YOY_GROWTH` |
 | `estimates_*` | `LTCODE`, `FISCALPERIOD`, `VALUE`, `BROKERCOUNT`, `UPDATEDATE`, `YOY_GROWTH` |
 | `valuation` rows | `metric`, `value`, `DATE` |
+| `short_interest` | the reply as returned; rows' `SETTLEMENT_DATE`, `DAYS_TO_COVER`, `PCT_SHARES_OUTSTANDING`, `CHANGE_PCT` (any case) |
 
 **Type each field name once.** Typing is most of a run's time and output cost, so:
 
@@ -430,10 +500,15 @@ effect, and they are the bulk of a run's cost.
   did not return, `row_count` = the rows the MCP returned. Compute expands it to the long form
   and stops on a row of the wrong length or a short count.
 
+No `top_kpi` tags: `"kpi_universe": []` and `kpi_candidates` in place of `kpis` (§6.3, §9.2).
 Per-KPI extras: `unit_divisor` for volume/count KPIs (§9.3), `lower_is_better` for inverted
 ones. Peer extras: `pe_approx` / `ev_ebitda_approx`, which MUST start with `~` (§7.8).
 A refused peer value: `"unavailable": {"<metric>": "rate_limit"}`, metric one of `pe`, `ev_ebitda`,
 `ev_sales`, `pb`, `rev_growth`; it prints `unavail`, outside the rank and median (§6.10).
+Peer-table currency rule (§6.10): `"peer_conversion"` is the peer call's `meta.conversion`, pasted
+as returned (omit it when empty); `"peer_fetch": "per_company"` only when the one-company-per-call
+fallback was used. A peer with no data keeps its row (dash cells); when NO peer has any figure,
+the table prints one line, "No comparable peer data in InSync", and the sheet still builds.
 
 ### 12.2 `prose.json` — what YOU write
 
@@ -473,9 +548,16 @@ You never author this file. The row shapes (values illustrative; compute produce
 ```json
 {
   "market_snapshot":      [ { "label": "PRICE", "value": "$100.00", "context": "52W: $80-$120" } ],
-  "key_financials":       [ { "metric": "Revenue (1Q26)", "value": "$10.00B", "yoy": "+5.0%" } ],
-  "operational_kpis":     [ { "name": "KPI Name", "value": "$1.00B", "vs_est": "+$0.05B",
-                              "yoy": "+10.0%", "trend": "Stable|Accel|Decel" } ],
+  "money_unit":           { "mark": "$", "letter": "M", "label": "$M" },
+  "key_financials":       [ { "metric": "Revenue (1Q26)", "value": "10,000", "yoy": "+5.0%",
+                              "prose": "$10.00B", "in_unit": true, "plain": true },
+                            { "metric": "EPS (Adj) ($)", "value": "1.25", "yoy": "+4.2%",
+                              "plain": true } ],
+  "operational_kpis":     [ { "name": "KPI Name", "value": "1,000", "vs_est": "+50",
+                              "yoy": "+10.0%", "trend": "Stable|Accel|Decel",
+                              "in_unit": true, "plain": true },
+                            { "name": "ARPU", "unit": " ($)", "value": "9.87", "vs_est": "-0.01",
+                              "yoy": "+2.0%", "trend": "Stable", "plain": true } ],
   "valuation_metrics":    [ { "label": "NTM P/E", "current": "20.00x",
                               "context": "5Y Avg 18.00x (+11.1%)" } ],
   "comparable_companies": [ { "name": "Company (TICK)", "pe": "20.00x", "ev_ebitda": "12.00x",
@@ -490,7 +572,7 @@ You never author this file. The row shapes (values illustrative; compute produce
 ## 13. Data sourcing rules
 
 - **Resolution order:** `get_actuals` → `get_estimates` (forward) → `get_valuation` (multiples) →
-  `get_market_data` (prices) → `get_call_date` (earnings dates).
+  `get_market_data` (prices) → `get_short_interest` (short interest) → `get_call_date` (earnings dates).
 - **A dividend yield must be CURRENT.** Compute refuses a series whose newest point is more than
   `DIV_YIELD_MAX_LAG_DAYS` (100) older than the price date, falling back to `dividend_annual` when
   supplied; with neither, the slot is omitted, never estimated.
@@ -533,7 +615,11 @@ Run before shipping: past failures produced clean-looking sheets with rows missi
     `"lower_is_better": true` or both the verdict and the colour are inverted.
 
 **Automated QC** (in compute, results under `qc` in `run_manifest.json` and `computed.json`):
-price inside the 52W range, market cap present, the PEG bound, gross margin inside 0-100%,
+price inside the 52W range (skipped, with a 52W RANGE NOT SHOWN warning and the 52W position at
+n/a, when the range is missing; a missing price still stops), market cap positive where shown (a
+missing market cap, including a price/financials currency split, prints `—` with a MARKET CAP NOT
+SHOWN warning), the PEG bound, gross profit not above revenue (a negative gross profit prints the
+margin n/a with a GROSS MARGIN n/a warning),
 peer-multiple bounds on all four bases (and a NUMBER), revenue Y/Y against the MCP's own
 `YOY_GROWTH` (±0.5pp), the implied EBITDA margin (EV/Sales ÷ EV/EBITDA) inside 0-100%, and no
 sector-suppressed metric in the peer table, a rank or the median. **A QC failure is a STOP:**
@@ -553,7 +639,9 @@ than ship a sheet that looks complete.
 
 ## 16. Attribution
 
-Every output names its source: the footer's provenance line ends `Source: InSync MCP`.
+Every output names its source: the footer's provenance line ends `Source: InSync MCP` (data from
+`get_actuals`, `get_estimates`, `get_valuation`, `get_market_data`, `get_short_interest`,
+`get_call_date`; with data it also reads `short interest as of <date> (FINRA)`).
 
 ## 17. Change control
 

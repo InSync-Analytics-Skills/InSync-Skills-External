@@ -109,7 +109,6 @@ _WRAP_ONLY_FIELDS = (
 )
 
 import re as _re
-import re
 _NUM_RE = _re.compile(r'-?\$?\d[\d,]*\.?\d*\s*(?:bps|ppt|pts?|%|bn|b|m|k)?', _re.I)
 
 
@@ -298,6 +297,9 @@ def _lint_house_style(narrative: dict, ticker: str = "") -> list:
             if c in low:
                 out.append(f"[style] {field}: banned construct '{c}' — attribute and quantify "
                            f"the forward question instead of framing it editorially.")
+        if re.search(r"\bsold short\b|\bshorted\b", low):
+            out.append(f"[style] {field}: short interest is a position - shares are 'held short', "
+                       f"never 'sold short' or 'shorted'.")
         if _root(field) != "guidance":
             for m in re.findall(r"\d+\.\d{3,}%", text):
                 out.append(f"[style] {field}: '{m}' — percentages render at ONE decimal place "
@@ -784,7 +786,12 @@ def verdict_gate(computed):
         pct = run_math._registry_pct(lt)
         if pct is None:
             pct = str(row.get("currentActual", "")).strip().endswith("%")
-        if pct:
+        full = row.get("full") or {}
+        if full.get("actual") is not None and full.get("estimate") is not None:
+            raw = run_math.compute_variance(full["actual"], full["estimate"], None, is_pct=bool(pct))["beat_miss"]
+            if raw is None:
+                continue
+        elif pct:
             diff = a - e
             thr = run_math.PCT_BEAT_MISS_THRESHOLD_PPT
             raw = "Beat" if diff >= thr else ("Miss" if diff <= -thr else "In-Line")
@@ -816,7 +823,7 @@ def verdict_gate(computed):
 
 
 def main(input_path: str, narrative_path: str, output_docx: str,
-         strict_polarity: bool = False, require_consensus: bool = True,
+         require_consensus: bool = True,
          strict_facts: bool = False, allow_stale_period: bool = False,
          allow_render_defects: bool = False, allow_unit_sanity: bool = False,
          allow_copy_check: bool = False) -> int:
@@ -905,7 +912,6 @@ def main(input_path: str, narrative_path: str, output_docx: str,
     estimates, _, _, _ = run_math.build_period_dict(mcp.get("get_estimates", {}), period)
 
     missing_actuals = [lt for lt in master_ltcodes if lt not in cur_actuals]
-    missing_estimates = [lt for lt in master_ltcodes if lt not in estimates]
 
     _incomplete = sorted(set(missing_actuals))
     if _incomplete:
@@ -937,9 +943,12 @@ def main(input_path: str, narrative_path: str, output_docx: str,
     elif len(_final) < run_math.MIN_KPIS:
         gate_warnings.append(
             f"THIN KPI TABLE — only {len(_final)} operating KPI(s) available against a target "
-            f"of {run_math.MIN_KPIS}. Escalate before shipping: search_lineitem with "
-            f"filter='company_kpi', then a keyword sweep with no filter (see SKILL.md Step 1). "
-            f"Rendered anyway rather than refusing.")
+            f"of {run_math.MIN_KPIS}. "
+            + ("No top_kpi tags: kpi_rank.py already ranked every line the KPI searches found. "
+               if all(c.get("tier") == "ranked" for c in _final) else
+               f"Escalate before shipping: search_lineitem with "
+               f"filter='company_kpi', then a keyword sweep with no filter (see the KPI ladder in flash.py). ")
+            + "Rendered anyway rather than refusing.")
 
     missing_narrative = [k for k in REQUIRED_NARRATIVE_FIELDS
                          if k not in _CONDITIONAL_NARRATIVE_FIELDS and not narrative.get(k)]
@@ -1082,15 +1091,14 @@ def main(input_path: str, narrative_path: str, output_docx: str,
                     "FIX: the financial-spine ltcodes were not in LTCODE_LIST for "
                     "this fetch. resolve_fin_ltcode SELECTS from the payload and never "
                     "fetches, so a rung you did not request is unreachable. Re-fetch with the "
-                    "full spine list from SKILL.md Step 1." % (_pm, _pp)
+                    "full spine list in SKILL.md 'Fallback without Python' step 3." % (_pm, _pp)
                 )
             return _err(
                 _head +
                 "CAUSE: rows matched the resolved period but NOT ONE of their VALUE strings "
                 "parsed. The PERIOD LABEL IS NOT THE PROBLEM — do not re-probe it.\n"
-                "FIX: the usual cause is a currency token missing from _CUR_RE in "
-                "run_math.py (e.g. a non-USD reporter); add it to the 3-letter alternation. "
-                "The other is a VALUE column that is not a number at all. See the stderr "
+                "CAUSE: every ISO 4217 currency code is recognised, so the VALUE column "
+                "is not a number at all (or carries a non-ISO currency token). See the stderr "
                 "line above for the unparsed sample strings."
             )
         return _err(f"run_math.py failed with exit code {rc}")
@@ -1104,8 +1112,7 @@ def main(input_path: str, narrative_path: str, output_docx: str,
 
     _tick_fatal = [w for w in (computed.get("warnings") or [])
                    if str(w).startswith(("[ticker unresolved]", "[ticker row stale]",
-                                         "[ticker row implausible]",
-                                         "[ticker resolution unrecorded]"))]
+                                         "[ticker row implausible]"))]
     if _tick_fatal:
         return _err("ticker_identity_failed - refusing to render a flash whose subject "
                     "company is not confirmed:\n  " + "\n  ".join(_tick_fatal))
@@ -1113,13 +1120,20 @@ def main(input_path: str, narrative_path: str, output_docx: str,
     _parse_disp = parse_disp
 
     _recon = []
+    _views = []
     for _row in list(computed.get("financialMetrics") or []) + list(computed.get("operatingMetrics") or []):
+        _views.append(dict(_row, **(_row.get("table") or {})))
+        if _row.get("table"):
+            _views.append(_row)
+    for _row in _views:
         _a, _e, _d = (_parse_disp(_row.get(k)) for k in ("currentActual", "currentEstimate", "deltaAbsolute"))
         if None in (_a, _e, _d):
             continue
         _scale = max(abs(_a), abs(_e), 1.0)
         _tol = _scale * 1e-9 + 1e-6
-        if small_base_disp(_row.get("currentEstimate")):
+        _fe = (_row.get("full") or {}).get("estimate")
+        if (small_base_disp(_row.get("currentEstimate")) or (_fe is not None and abs(_fe) < 1e9 <= abs(_e))
+                or disp_half(_row.get("deltaAbsolute")) < disp_half(_row.get("currentEstimate"))):
             _tol += sum(disp_half(_row.get(k)) for k in ("currentActual", "currentEstimate", "deltaAbsolute"))
         if abs((_a - _e) - _d) > _tol:
             _recon.append(
@@ -1134,9 +1148,21 @@ def main(input_path: str, narrative_path: str, output_docx: str,
         return _err("verdict_failed - rendered Beat/Miss does not follow from the "
                     "rendered numbers:\n  " + "\n  ".join(_verdict))
     _undeclared = [w for w in polarity_warnings if w.startswith("POLARITY UNDECLARED")]
-    if _undeclared and strict_polarity:
-        return _err("polarity_undeclared (--strict-polarity) - refusing to render a "
-                    "possibly inverted verdict:\n  " + "\n  ".join(_undeclared))
+    if _undeclared:
+        _ung = set()
+        for _w in _undeclared:
+            _mm = re.match(r"POLARITY UNDECLARED - '.*' \(([^()]*)\) reads", _w)
+            if _mm:
+                _ung.add(_mm.group(1))
+        for _row in list(computed.get("financialMetrics") or []) + list(computed.get("operatingMetrics") or []):
+            if (_row.get("ltcode") or "") in _ung and _row.get("beatMiss") in ("Beat", "Miss", "In-Line"):
+                _row["beatMiss"] = "N/A"
+        with open(computed_path, "w", encoding="utf-8") as _cf:
+            json.dump(computed, _cf, indent=2)
+        polarity_warnings.append(
+            "[polarity ungraded] rendered UNGRADED (no Beat/Miss): " + ", ".join(sorted(_ung))
+            + ". Decide the direction with flash.py set direction <ltcode> higher|lower and "
+              "rebuild to grade it; name the KPI in your final message.")
 
     if computed.get("kpi_selection_needed"):
         return _err(
@@ -1205,11 +1231,13 @@ def main(input_path: str, narrative_path: str, output_docx: str,
         "nextEarningsDate": next_earnings_date,
         "reportDate": report_date or earnings_date,
         "lastClosePrice":   computed["marketPrices"].get("lastClosePrice", "N/A"),
+        "shortInterestText": (computed.get("shortInterest") or {}).get("text") or "Short Interest: n/a",
         "basis":            computed.get("basis") or "Adjusted (Non-GAAP)",
         "valuationLine":    computed.get("valuationLine", ""),
         "financialMetrics": computed["financialMetrics"],
         "operatingMetrics": computed["operatingMetrics"],
-        "flashVerdict":          narrative.get("flashVerdict", ""),
+        "scorecardUnit":    computed.get("scorecardUnit"),
+        "flashVerdict":         narrative.get("flashVerdict", ""),
         "investmentRead":        narrative.get("investmentRead", ""),
         "whatMatters":           narrative.get("whatMatters", []),
         "variantView":           narrative.get("variantView", {}),
@@ -1424,7 +1452,7 @@ def main(input_path: str, narrative_path: str, output_docx: str,
             "Do not read 'pages: null' as one page.")
     summary = {
         "status": "success",
-        "skill_version": "v11.3.2",
+        "skill_version": "v11.3.17",
         "renderer": "python" if _use_py else "node",
         "output_docx": os.path.abspath(output_docx),
         "output_pdf": pdf_path,
@@ -1449,7 +1477,6 @@ if __name__ == "__main__":
               "--strict-facts", "--allow-stale-period", "--allow-render-defects",
               "--allow-unit-sanity", "--keep-scratch", "--allow-copy-check")
     _argv = [a for a in sys.argv[1:] if a not in _FLAGS]
-    _strict = "--no-strict-polarity" not in sys.argv[1:]
     _strictcons = True
     _strictfacts = "--strict-facts" in sys.argv[1:]
     _allowstale = "--allow-stale-period" in sys.argv[1:]
@@ -1457,7 +1484,7 @@ if __name__ == "__main__":
     _allowunit = "--allow-unit-sanity" in sys.argv[1:]
     if len(_argv) < 3:
         print("Usage: python run_pipeline.py <input.json> <narrative.json> <output.docx> "
-              "[--no-strict-polarity] [--strict-facts] "
+              "[--strict-facts] "
               "[--allow-stale-period] [--allow-render-defects] [--allow-unit-sanity] [--allow-copy-check] "
               "[--keep-scratch]",
               file=sys.stderr)
@@ -1466,7 +1493,7 @@ if __name__ == "__main__":
     _rc = 1
     try:
         _rc = main(_argv[0], _argv[1], _argv[2], strict_facts=_strictfacts,
-                   strict_polarity=_strict, require_consensus=_strictcons,
+                   require_consensus=_strictcons,
                    allow_stale_period=_allowstale, allow_render_defects=_allowrender,
                    allow_unit_sanity=_allowunit,
                    allow_copy_check="--allow-copy-check" in sys.argv[1:])

@@ -11,7 +11,7 @@
       ],
       "multiples": [
         {
-          "label": "P / NTM Adj E",
+          "label": "P / Adj E",
           "ntm_metric": "P/E_Adj_Ratio",
           "stm_metric": "P/E_Adj_Ratio"
         },
@@ -37,17 +37,17 @@
       ],
       "multiples": [
         {
-          "label": "P / NTM Adj E",
+          "label": "P / Adj E",
           "ntm_metric": "P/E_Adj_Ratio",
           "stm_metric": "P/E_Adj_Ratio"
         },
         {
-          "label": "EV / NTM Adj EBITDA",
+          "label": "EV / Adj EBITDA",
           "ntm_metric": "EV/EBITDA_Adj",
           "stm_metric": "EV/EBITDA_Adj"
         },
         {
-          "label": "EV / NTM Revenue",
+          "label": "EV / Revenue",
           "ntm_metric": "EV/Sales",
           "stm_metric": "EV/Sales"
         }
@@ -60,17 +60,17 @@
       ],
       "multiples": [
         {
-          "label": "P / NTM Adj E",
+          "label": "P / Adj E",
           "ntm_metric": "P/E_Adj_Ratio",
           "stm_metric": "P/E_Adj_Ratio"
         },
         {
-          "label": "EV / NTM Adj EBITDA",
+          "label": "EV / Adj EBITDA",
           "ntm_metric": "EV/EBITDA_Adj",
           "stm_metric": "EV/EBITDA_Adj"
         },
         {
-          "label": "EV / NTM Revenue",
+          "label": "EV / Revenue",
           "ntm_metric": "EV/Sales",
           "stm_metric": "EV/Sales"
         }
@@ -85,7 +85,7 @@
       ],
       "multiples": [
         {
-          "label": "P / NTM E (P/E)",
+          "label": "P / E",
           "ntm_metric": "P/E_Ratio",
           "stm_metric": "P/E_Ratio"
         },
@@ -95,7 +95,7 @@
           "stm_metric": "Dividend_Yield"
         },
         {
-          "label": "EV / NTM EBITDA",
+          "label": "EV / EBITDA",
           "ntm_metric": "EV/EBITDA",
           "stm_metric": "EV/EBITDA"
         }
@@ -107,17 +107,17 @@
       ],
       "multiples": [
         {
-          "label": "P / NTM Adj E",
+          "label": "P / Adj E",
           "ntm_metric": "P/E_Adj_Ratio",
           "stm_metric": "P/E_Adj_Ratio"
         },
         {
-          "label": "EV / NTM Adj EBITDA",
+          "label": "EV / Adj EBITDA",
           "ntm_metric": "EV/EBITDA_Adj",
           "stm_metric": "EV/EBITDA_Adj"
         },
         {
-          "label": "EV / NTM Revenue",
+          "label": "EV / Revenue",
           "ntm_metric": "EV/Sales",
           "stm_metric": "EV/Sales"
         }
@@ -131,7 +131,7 @@
       ],
       "multiples": [
         {
-          "label": "EV / NTM Adj EBITDA",
+          "label": "EV / Adj EBITDA",
           "ntm_metric": "EV/EBITDA_Adj",
           "stm_metric": "EV/EBITDA_Adj"
         },
@@ -141,7 +141,7 @@
           "stm_metric": "Dividend_Yield"
         },
         {
-          "label": "P / NTM Adj E",
+          "label": "P / Adj E",
           "ntm_metric": "P/E_Adj_Ratio",
           "stm_metric": "P/E_Adj_Ratio"
         }
@@ -155,17 +155,17 @@
       ],
       "multiples": [
         {
-          "label": "EV / NTM Adj EBITDA",
+          "label": "EV / Adj EBITDA",
           "ntm_metric": "EV/EBITDA_Adj",
           "stm_metric": "EV/EBITDA_Adj"
         },
         {
-          "label": "P / NTM Adj E",
+          "label": "P / Adj E",
           "ntm_metric": "P/E_Adj_Ratio",
           "stm_metric": "P/E_Adj_Ratio"
         },
         {
-          "label": "EV / NTM Revenue",
+          "label": "EV / Revenue",
           "ntm_metric": "EV/Sales",
           "stm_metric": "EV/Sales"
         }
@@ -179,7 +179,7 @@
       ],
       "multiples": [
         {
-          "label": "P / NTM E (P/E)",
+          "label": "P / E",
           "ntm_metric": "P/E_Ratio",
           "stm_metric": "P/E_Ratio"
         },
@@ -203,7 +203,7 @@
       ],
       "multiples": [
         {
-          "label": "P / NTM E (P/E)",
+          "label": "P / E",
           "ntm_metric": "P/E_Ratio",
           "stm_metric": "P/E_Ratio"
         },
@@ -227,7 +227,7 @@
       ],
       "multiples": [
         {
-          "label": "P / NTM Adj E",
+          "label": "P / Adj E",
           "ntm_metric": "P/E_Adj_Ratio",
           "stm_metric": "P/E_Adj_Ratio"
         },
@@ -248,17 +248,17 @@
       ],
       "multiples": [
         {
-          "label": "EV / NTM Revenue",
+          "label": "EV / Revenue",
           "ntm_metric": "EV/Sales",
           "stm_metric": "EV/Sales"
         },
         {
-          "label": "EV / NTM FCF",
+          "label": "EV / FCF",
           "ntm_metric": "EV/FCF",
           "stm_metric": "EV/FCF"
         },
         {
-          "label": "P / NTM Adj E",
+          "label": "P / Adj E",
           "ntm_metric": "P/E_Adj_Ratio",
           "stm_metric": "P/E_Adj_Ratio"
         }
@@ -273,17 +273,17 @@
       ],
       "multiples": [
         {
-          "label": "P / NTM Adj E",
+          "label": "P / Adj E",
           "ntm_metric": "P/E_Adj_Ratio",
           "stm_metric": "P/E_Adj_Ratio"
         },
         {
-          "label": "EV / NTM Adj EBITDA",
+          "label": "EV / Adj EBITDA",
           "ntm_metric": "EV/EBITDA_Adj",
           "stm_metric": "EV/EBITDA_Adj"
         },
         {
-          "label": "EV / NTM Revenue",
+          "label": "EV / Revenue",
           "ntm_metric": "EV/Sales",
           "stm_metric": "EV/Sales"
         }
@@ -298,17 +298,17 @@
       ],
       "multiples": [
         {
-          "label": "EV / NTM Adj EBITDA",
+          "label": "EV / Adj EBITDA",
           "ntm_metric": "EV/EBITDA_Adj",
           "stm_metric": "EV/EBITDA_Adj"
         },
         {
-          "label": "P / NTM Adj E",
+          "label": "P / Adj E",
           "ntm_metric": "P/E_Adj_Ratio",
           "stm_metric": "P/E_Adj_Ratio"
         },
         {
-          "label": "EV / NTM Revenue",
+          "label": "EV / Revenue",
           "ntm_metric": "EV/Sales",
           "stm_metric": "EV/Sales"
         }
@@ -321,17 +321,17 @@
       ],
       "multiples": [
         {
-          "label": "EV / NTM Adj EBITDA",
+          "label": "EV / Adj EBITDA",
           "ntm_metric": "EV/EBITDA_Adj",
           "stm_metric": "EV/EBITDA_Adj"
         },
         {
-          "label": "EV / NTM Revenue",
+          "label": "EV / Revenue",
           "ntm_metric": "EV/Sales",
           "stm_metric": "EV/Sales"
         },
         {
-          "label": "P / NTM E (P/E)",
+          "label": "P / E",
           "ntm_metric": "P/E_Ratio",
           "stm_metric": "P/E_Ratio"
         }
@@ -345,7 +345,7 @@
       ],
       "multiples": [
         {
-          "label": "P / NTM FCF (P/FFO)",
+          "label": "P / FCF (P/FFO)",
           "concept": "P/FFO",
           "ntm_metric": "P/FCF_Ratio",
           "stm_metric": "P/FCF_Ratio"
@@ -356,7 +356,7 @@
           "stm_metric": "Dividend_Yield"
         },
         {
-          "label": "EV / NTM EBITDA",
+          "label": "EV / EBITDA",
           "ntm_metric": "EV/EBITDA",
           "stm_metric": "EV/EBITDA"
         }
@@ -373,17 +373,17 @@
       ],
       "multiples": [
         {
-          "label": "EV / NTM Adj EBITDA",
+          "label": "EV / Adj EBITDA",
           "ntm_metric": "EV/EBITDA_Adj",
           "stm_metric": "EV/EBITDA_Adj"
         },
         {
-          "label": "P / NTM Adj E",
+          "label": "P / Adj E",
           "ntm_metric": "P/E_Adj_Ratio",
           "stm_metric": "P/E_Adj_Ratio"
         },
         {
-          "label": "EV / NTM Revenue",
+          "label": "EV / Revenue",
           "ntm_metric": "EV/Sales",
           "stm_metric": "EV/Sales"
         }
@@ -399,12 +399,12 @@
       ],
       "multiples": [
         {
-          "label": "P / NTM Adj E",
+          "label": "P / Adj E",
           "ntm_metric": "P/E_Adj_Ratio",
           "stm_metric": "P/E_Adj_Ratio"
         },
         {
-          "label": "EV / NTM Adj EBITDA",
+          "label": "EV / Adj EBITDA",
           "ntm_metric": "EV/EBITDA_Adj",
           "stm_metric": "EV/EBITDA_Adj"
         },
@@ -427,17 +427,17 @@
       ],
       "multiples": [
         {
-          "label": "P / NTM Adj E",
+          "label": "P / Adj E",
           "ntm_metric": "P/E_Adj_Ratio",
           "stm_metric": "P/E_Adj_Ratio"
         },
         {
-          "label": "EV / NTM Adj EBITDA",
+          "label": "EV / Adj EBITDA",
           "ntm_metric": "EV/EBITDA_Adj",
           "stm_metric": "EV/EBITDA_Adj"
         },
         {
-          "label": "EV / NTM Revenue",
+          "label": "EV / Revenue",
           "ntm_metric": "EV/Sales",
           "stm_metric": "EV/Sales"
         }
@@ -453,12 +453,12 @@
       ],
       "multiples": [
         {
-          "label": "EV / NTM Adj EBITDA",
+          "label": "EV / Adj EBITDA",
           "ntm_metric": "EV/EBITDA_Adj",
           "stm_metric": "EV/EBITDA_Adj"
         },
         {
-          "label": "P / NTM FCF",
+          "label": "P / FCF",
           "ntm_metric": "P/FCF_Ratio",
           "stm_metric": "P/FCF_Ratio"
         },
@@ -478,7 +478,7 @@
       ],
       "multiples": [
         {
-          "label": "P / NTM E (P/E)",
+          "label": "P / E",
           "ntm_metric": "P/E_Ratio",
           "stm_metric": "P/E_Ratio"
         },
@@ -488,7 +488,7 @@
           "stm_metric": "Dividend_Yield"
         },
         {
-          "label": "EV / NTM EBITDA",
+          "label": "EV / EBITDA",
           "ntm_metric": "EV/EBITDA",
           "stm_metric": "EV/EBITDA"
         }
@@ -509,17 +509,17 @@
       ],
       "multiples": [
         {
-          "label": "P / NTM Adj E",
+          "label": "P / Adj E",
           "ntm_metric": "P/E_Adj_Ratio",
           "stm_metric": "P/E_Adj_Ratio"
         },
         {
-          "label": "EV / NTM Adj EBITDA",
+          "label": "EV / Adj EBITDA",
           "ntm_metric": "EV/EBITDA_Adj",
           "stm_metric": "EV/EBITDA_Adj"
         },
         {
-          "label": "EV / NTM Revenue",
+          "label": "EV / Revenue",
           "ntm_metric": "EV/Sales",
           "stm_metric": "EV/Sales"
         }
@@ -532,17 +532,17 @@
       ],
       "multiples": [
         {
-          "label": "EV / NTM Adj EBITDA",
+          "label": "EV / Adj EBITDA",
           "ntm_metric": "EV/EBITDA_Adj",
           "stm_metric": "EV/EBITDA_Adj"
         },
         {
-          "label": "P / NTM E (P/E)",
+          "label": "P / E",
           "ntm_metric": "P/E_Ratio",
           "stm_metric": "P/E_Ratio"
         },
         {
-          "label": "EV / NTM Revenue",
+          "label": "EV / Revenue",
           "ntm_metric": "EV/Sales",
           "stm_metric": "EV/Sales"
         }
@@ -559,12 +559,12 @@
       ],
       "multiples": [
         {
-          "label": "EV / NTM Adj EBITDA",
+          "label": "EV / Adj EBITDA",
           "ntm_metric": "EV/EBITDA_Adj",
           "stm_metric": "EV/EBITDA_Adj"
         },
         {
-          "label": "P / NTM E (P/E)",
+          "label": "P / E",
           "ntm_metric": "P/E_Ratio",
           "stm_metric": "P/E_Ratio"
         },
@@ -579,17 +579,17 @@
   "default": {
     "multiples": [
       {
-        "label": "EV / NTM Adj EBITDA",
+        "label": "EV / Adj EBITDA",
         "ntm_metric": "EV/EBITDA_Adj",
         "stm_metric": "EV/EBITDA_Adj"
       },
       {
-        "label": "P / NTM Adj E",
+        "label": "P / Adj E",
         "ntm_metric": "P/E_Adj_Ratio",
         "stm_metric": "P/E_Adj_Ratio"
       },
       {
-        "label": "EV / NTM Revenue",
+        "label": "EV / Revenue",
         "ntm_metric": "EV/Sales",
         "stm_metric": "EV/Sales"
       }

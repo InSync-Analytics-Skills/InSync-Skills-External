@@ -1,8 +1,10 @@
 # KPI spines by sub-industry
 
 The scorecard's "Top Operating KPIs" band and the evolution table's band B come from the company's own disclosed drivers.
-Discovery order: (1) the Earnings Preview Portal's Summary Financials rows for the name, if one exists; (2) `search_lineitem filter:"top_kpi"`;
+Discovery order when InSync has KPI tags: (1) the Earnings Preview Portal's Summary Financials rows for the name, if one exists; (2) `search_lineitem filter:"top_kpi"`;
 (3) filter-removed `search_lineitem` for the sector list below; (4) the release's operating tables (parse and add to `facts` if InSync has no series).
+No KPI tags at all: the KPI rows are the top of the ranked list from `scripts/kpi_rank.py` (data-collection.md section 2), in its order,
+skipping only a line without the data a row needs; never a hand-picked list (the table below then only helps with codes and units).
 Pick 5-8 KPIs. Every KPI row needs: five quarters of actuals (nine if it gets a Y/Y sub-row), consensus where any exists (flag thin), prior and new guide where guided.
 
 | insync_subindustry | Driver KPIs (in the order a PM reads them) | Margin line | Notes / verified codes |

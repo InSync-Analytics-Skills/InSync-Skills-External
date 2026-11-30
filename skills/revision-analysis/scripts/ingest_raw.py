@@ -17,6 +17,7 @@ re-triggers a permission prompt. This script gives every ingest the SAME command
 shape - `python <skill>/scripts/ingest_raw.py <src> raw/ <name>` - so one
 "Always allow" covers the entire run. Standard library only.
 """
+import json
 import os
 import re
 import shutil
@@ -25,8 +26,25 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from jscompat import UNDEFINED, _JSErr, _js_read_json, js_keys, js_stdio, js_str
 
-VERSION = '2.5.2'
+VERSION = '2.5.10'
 
+
+
+def _conv_stamp(o):
+    """InSync's conversion stamp (meta.conversion) anywhere in a saved reply, else None. A call that
+    mixes a line named in another currency ("... (USD)") with the company's own lines can come back
+    converted to USD as a whole, stamped here, while its notes still say "conversion failed"."""
+    st = [o]
+    while st:
+        x = st.pop()
+        if isinstance(x, dict):
+            m = x.get("meta")
+            if isinstance(m, dict) and m.get("conversion"):
+                return m["conversion"]
+            st.extend(v for v in x.values() if isinstance(v, (dict, list)))
+        elif isinstance(x, list):
+            st.extend(v for v in x if isinstance(v, (dict, list)))
+    return None
 
 def _pj(*parts):
     return os.path.normpath(os.path.join(*parts))
@@ -107,6 +125,11 @@ def main():
         _log("saved %s (not parseable as JSON: %s)" % (dest, e))
         sys.stdout.flush()
         sys.exit(0)
+    _cv = _conv_stamp(j)
+    if _cv:
+        _log("WARNING: CONVERTED - InSync converted this reply (meta.conversion %s); prepare will refuse it. "
+             "Re-send the call without the lines named in another currency (\"... (USD)\"), fetch those "
+             "in a call of their own, and delete %s." % (json.dumps(_cv)[:120], dest))
 
     lines = []
 

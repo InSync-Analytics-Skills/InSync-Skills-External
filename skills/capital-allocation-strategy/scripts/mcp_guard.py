@@ -35,13 +35,10 @@ TRAPS IT BLOCKS
   6. >5 tool_calls in one execute                  hard cap, rejected server side.
   7. parse_document_content on a file over 5 MB    times out rather than erroring, or elides
                                                    in-band with NO error at all.
-  8. calendarize=true on a MULTI-TICKER get_actuals Returns ZERO rows where the identical call
-                                                   with calendarize=false returns rows. A filer
-                                                   whose periods come back as restated vintages
-                                                   (e.g. "R1-2024") does not survive
-                                                   calendarisation, and the peer median then
-                                                   drops out of the report IN SILENCE, because a
-                                                   median over an empty list is simply absent.
+  8. (retired 2026-11-18) calendarize=true on a   The peer table is now fetched in ONE call,
+     MULTI-TICKER get_actuals                      company and peers, with calendarize=true
+                                                   (house peer-table rule). The guard passes it
+                                                   unchanged.
   9. a get_actuals pull larger than its own page    tickers x ltcodes x periods over `limit` does
                                                    not error - it returns a PARTIAL series and
                                                    sets has_more. 5 years x ~40 codes is the
@@ -255,16 +252,6 @@ def _guard_get_actuals(args, notes):
     codes = _csv(a.get("ltcode"))
     periods = _csv(a.get("fiscal_period"))
 
-    cal = a.get("calendarize")
-    cal_on = cal is True or (isinstance(cal, str) and cal.strip().lower() in ("true", "1", "yes"))
-    if cal_on and len(tickers) > 1:
-        raise Refuse(
-            "get_actuals: calendarize=true across %d ticker_ids. Measured against the live feed, "
-            "this returns ZERO rows where the identical call with calendarize=false returns 18 - "
-            "a filer whose periods come back as restated vintages (e.g. 'R1-2024') does not "
-            "survive calendarisation. It does not error: the peer median just goes absent, "
-            "because a median over an empty list is missing rather than wrong. Drop the argument "
-            "and let the engine align the periods." % len(tickers))
 
     lim_raw = a.get("limit")
     try:
@@ -352,6 +339,24 @@ def _guard_parse_document(args, notes):
 
 
 
+USD_NAMED_CODES = {"CF_P_103"}
+
+
+def _split_usd_named(call, notes):
+    codes = _csv(call["tool_arguments"].get("ltcode"))
+    usd = [c for c in codes if c in USD_NAMED_CODES]
+    rest = [c for c in codes if c not in USD_NAMED_CODES]
+    if not usd or not rest:
+        return [call]
+    a1, a2 = dict(call["tool_arguments"]), dict(call["tool_arguments"])
+    a1["ltcode"], a2["ltcode"] = ",".join(rest), ",".join(usd)
+    notes.append("SPLIT: %s (a line InSync stores in USD) moved to its own get_actuals call: mixed "
+                 "with the company's own lines, InSync can convert the whole call to USD."
+                 % ", ".join(usd))
+    return [{"tool_name": call["tool_name"], "tool_arguments": a1},
+            {"tool_name": call["tool_name"], "tool_arguments": a2}]
+
+
 def check(tool_calls):
     state = _load_state()
     notes = []
@@ -380,7 +385,8 @@ def check(tool_calls):
     expanded = []
     for c in out:
         if c["tool_name"] == "get_actuals":
-            expanded.extend(_split_actuals(c, notes))
+            for part in _split_actuals(c, notes):
+                expanded.extend(_split_usd_named(part, notes))
         else:
             expanded.append(c)
     out = expanded
@@ -566,13 +572,13 @@ def selftest():
                  "tool_arguments": {"file_paths": ["big.pdf"],
                                     "_file_sizes": {"big.pdf": 9 * 1048576}}}]))
 
-    msg = refused([{"tool_name": "get_actuals",
-                    "tool_arguments": {"ticker_id": "1004,1010,1000",
-                                       "ltcode": "BS_P_114,BS_P_115,BS_P_113",
-                                       "fiscal_period": "2024,2025",
-                                       "calendarize": True, "limit": "100"}}])
-    ok("calendarize=true on a multi-ticker pull is refused", bool(msg))
-    ok("the refusal says it returns zero rows, not an error", bool(msg) and "ZERO rows" in msg)
+    st, payload, _ = check([{"tool_name": "get_actuals",
+                             "tool_arguments": {"ticker_id": "1004,1010,1000",
+                                                "ltcode": "BS_P_114,BS_P_115,BS_P_113",
+                                                "fiscal_period": "2024,2025",
+                                                "calendarize": True, "limit": "100"}}])
+    ok("the one peer call (multi-ticker, calendarize=true) passes unchanged",
+       st == "ok" and payload[0]["tool_arguments"].get("calendarize") is True)
     st, payload, _ = check([{"tool_name": "get_actuals",
                              "tool_arguments": {"ticker_id": "1004,1010,1000",
                                                 "ltcode": "BS_P_114,BS_P_115,BS_P_113",
@@ -582,7 +588,7 @@ def selftest():
                              "tool_arguments": {"ticker_id": "20", "ltcode": "IS_P_101",
                                                 "fiscal_period": "3Q26", "calendarize": True,
                                                 "limit": "100"}}])
-    ok("calendarize on a SINGLE ticker is left alone (not the measured trap)",
+    ok("calendarize on a SINGLE ticker is left alone",
        st == "ok" and payload[0]["tool_arguments"].get("calendarize") is True)
 
     st, payload, notes = check([{"tool_name": "get_actuals",
@@ -676,10 +682,22 @@ def main(argv):
 
     if cmd == "learn":
         if len(argv) < 3:
-            sys.stderr.write("learn needs a payload file\n")
+            sys.stderr.write("learn needs the saved search_tickerid reply (a file path, the reply "
+                             "text, or - for stdin)\n")
             return 2
-        with open(argv[2], encoding="utf-8") as fh:
-            print(json.dumps(learn(json.load(fh)), indent=1))
+        src = argv[2]
+        try:
+            if src == "-":
+                payload = json.load(sys.stdin)
+            elif len(src) < 1024 and os.path.isfile(src):
+                with open(src, encoding="utf-8") as fh:
+                    payload = json.load(fh)
+            else:
+                payload = json.loads(src)
+        except ValueError as e:
+            sys.stderr.write("learn: not a saved reply file or valid JSON (%s)\n" % e)
+            return 2
+        print(json.dumps(learn(payload), indent=1))
         return 0
 
     if cmd == "docpick":

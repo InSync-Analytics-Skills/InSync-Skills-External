@@ -5,7 +5,7 @@ description: "Makes finance charts and graphs in the InSync house style: revenue
 
 # Static Charts — the InSync chart engine
 
-*Version 1.9.4*
+*Version 1.9.10*
 
 ## What this skill does, and only this
 
@@ -67,19 +67,24 @@ a spec by hand.
 1. **Get the data first.** Fetch from the InSync MCP (or whatever the
    calling skill already holds). Do not open this skill's scripts until the
    numbers exist.
+   **Rate limits and server errors.** On "Rate limit exceeded" / `rate_limited`, or a server error
+   (5xx, timeout after a split): wait 60 seconds and resend once. If it still fails, skip that call's
+   optional section with a note and continue; stop and tell the user only if a core call (the company
+   lookup or the company's main financial data) cannot be fetched.
 2. **Save the raw rows to JSON**, then reshape them with
    `scripts/build_spec.py --raw raw.json --map map.json --out spec.json`.
    Use this rather than retyping figures into a spec by hand — hand-transcription
    is how a wrong number reaches a chart. `references/data-binding.md` has the
    mapping recipes.
-3. **Pre-flight the data before you build a spec. Two checks, both mandatory.**
+3. **Pre-flight the data before you build a spec. Two checks, both mandatory; neither stops a chart for missing data.**
 
    ```python
    from insync_charts.preflight import normalise_rows, restated_periods, reconcile
 
    rows = normalise_rows(mcp_rows)      # R-1Q25 -> 1Q25; CY- kept
    vals = [rows.get((tid, code, q)) for q in quarters]
-   reconcile(vals, reported_annual=54.1e9, label="revenue", periods=quarters)
+   notes = []
+   reconcile(vals, reported_annual=54.1e9, label="revenue", periods=quarters, notes=notes)
    ```
 
    The engine draws what it is handed and **cannot tell a gap you invented from
@@ -87,9 +92,16 @@ a spec by hand.
    and print "6 of 8 periods reported" just as convincingly for a quarter that
    exists and that your lookup missed. Two things reliably cause that: an
    un-normalised `R-` (restated) period label, and a period missing from a
-   quarterly query. Both produce wrong charts. `reconcile` raises,
-   because a series that does not add up must not reach a chart. Note any restated
-   periods in `options.footnote`.
+   quarterly query. Both produce wrong charts, so rule them out first.
+   `reconcile` checks **flow metrics only** (revenue, EBITDA, operating income,
+   net income, FCF, OCF, capex) and **complete years only**: EPS, margins,
+   multiples, per-share and KPI lines are not summed. It raises only when a
+   complete year's quarters do not add up to the reported year (do not chart
+   that). A year with no reported annual figure (part-complete), a quarter that
+   is genuinely missing, or a short `expect_rows` count does not stop the chart:
+   the function returns None and adds a line to `notes`; chart the missing
+   quarter as n/a and put the `notes` lines (and any restated periods) in
+   `options.footnote`.
 4. **Render:** `python render_chart.py --spec spec.json --out-dir charts/`.
    A JSON manifest listing every output file is printed to stdout; exit code is
    non-zero if any chart failed.

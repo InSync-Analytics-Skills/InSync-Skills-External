@@ -17,9 +17,6 @@ populated example of any file, run the pipeline once and read what it writes.
   "prints":   [ {"q","call_date"} x6, oldest first ],
   "upcoming": { "q","call_date" },
   "asof":     { "estimates","market","peers" },                // ISO dates
-  // OPTIONAL, for an issuer that REPORTS in one currency and LISTS in another
-  // (e.g. reports CNY, lists HKD). Absent - every USD and every single-currency issuer -
-  // nothing converts and output is unchanged.
   // OPTIONAL. THE COMPLETENESS ESCAPE, and the only way to clear a [completeness]
   // warning for data that genuinely does not exist. Without it an operator who re-fetched a
   // window and got nothing has no way to say so, and Step 6's "resolve every [completeness]
@@ -28,18 +25,14 @@ populated example of any file, run the pipeline once and read what it writes.
   // ("IS_P_101|3Q25"). Every completeness site honours it. Use it ONLY after re-probing and
   // getting an empty result, and say in the footer which codes were confirmed absent.
   "absent_confirmed": ["SD_P_1035", "IS_P_101|3Q25"],
+  "region": "US",                     // OPTIONAL: the company `region` (or "country") off the
+                                      // accepted ticker-lookup row. Not US -> the short-interest
+                                      // row drops the % of float (an ADR); absent -> US form.
   "currency_price": "HKD",            // ISO code the PRICE series is quoted in. Declare it when
                                       // the series carries no token and the issuer is non-USD:
-                                      // that is exactly where a listing/reporting split hides.
-  "fx_price_to_report": 0.92,         // multiplier turning ONE price-currency unit into the
-                                      // reporting currency. Converts price, the 52-week range
-                                      // and the daily closes - every price-quoted leg, together.
-                                      // Percentage moves are ratios and are unaffected. Market
-                                      // cap and EV are NOT converted (the payload never says
-                                      // which basis the vendor returns them on); they are
-                                      // cross-checked against price x FDS instead.
-  "fx_as_of": "2026-09-09",           // rate date - printed on the card
-  "fx_source": "...",                 // printed on the card
+                                      // it only sets the symbol the price prints with. Nothing
+                                      // is ever converted (house rule): price and 52-week range
+                                      // stay in the quoted currency, all else as InSync returns it.
   "buckets":  { "pre","post","interq" },                       // ISO dates. NOT offsets: each is the
                                // DATE OF THE RECORD §5 selects, which the column header then prints.
                                // pre = last record dated <= prior-print MINUS 1 DAY (the T-2 column, and
@@ -64,7 +57,9 @@ populated example of any file, run the pipeline once and read what it writes.
   "revision_series": [rows],
   "preprint_snapshots": [rows], // last-6-print windows for every Summary Financials code, newest row per code per window is enough
   "actuals": [rows], "guidance": [rows],
-  "market": { "current":[], "yr_summary":[], "daily_30d":[], "reactions":[] },
+  "market": { "current":[], "yr_summary":[], "daily_30d":[], "reactions":[],
+              "short_interest": {reply} },   // OPTIONAL: the get_short_interest reply saved whole
+                                              // (§3); absent/empty/error -> card prints n/a
   "valuation": { "current":[], "pe_summary":[], "pe_monthly":[] },
   "balance_sheet": [rows]
   // "peers" group RETIRED (Peer Comps card removed) - do not fetch it;
@@ -90,8 +85,9 @@ only available as a DB growth field, back-solve it and mark `SOURCE_DERIVED`.
 ## computed.json (script output — the only legal source for portal numbers)
 
 Sections: `valuation`, `earnings_setup`, `summary_financials` (rows + growth +
-guidance_target_q + guidance_fy + show_fy_guide_column), `revisions`, `beat_history`
-(prints, avgs, whisper), `guidance_evolution` (blocks + reactions), `guidance_live`
+guidance_target_q + guidance_fy + show_fy_guide_column; each row its `unit` / `unit_own`), `revisions` (rows
+with `unit` / `unit_own` + columns), `beat_history` (prints, avgs, whisper), `guidance_evolution` (blocks,
+each with its `unit` / `unit_own`, + reactions), `meta.money_unit`, `valuation.money_units`, `guidance_live`
 (incl. `stale` list = freshness-rule rejects, commentary-only), `peer_comps`
 (rows + stats), `market_expectations` (two_year + irr grid), `warnings`.
 
@@ -159,7 +155,7 @@ can do nothing for a code none of them found.
 consensus VALUE string for the row ("1.50%", "$1,000,000M") — the
 resolver types `fmt` from its shape before falling back to the name ladder; `size`
 is the target-quarter consensus as a plain number and ranks KPI rows by ORDER OF
-MAGNITUDE on EVERY path, not only the segment fallback. Write `size` in the row's OWN reported units with symbols,
+MAGNITUDE on EVERY path, including the untagged path (`kpi_rank.py`). Write `size` in the row's OWN reported units with symbols,
 separators and the scale suffix (`T`/`B`/`M`/`k`/`%`) stripped
 (`"$80,000M"` → `80000`, `"KRW90.0000T"` → `90.0`, `"3,000k boe/d"` → `3000`); do not
 rescale UNITS, but DO express rows on a common scale when one format's rows carry different
@@ -191,9 +187,12 @@ The renderer reads it; you never supply it. The resolver is deterministic:
   name -> `%`; EPS / per-share codes -> `$`; unit/area vocab -> `#`; else `$M`.
 - **multiples** — from `assets/valuation_rules.json`, matched on `insync_subindustry`
   (or `industry`), else the `default` rule. Order = primary, secondary, monitor.
-- **gate** — non-zero exit (no top_kpi universe, or < 3 spine metrics) is the refusal.
+- **gate** — non-zero exit only when < 3 spine metrics resolve (no estimated revenue, profit
+  line and EPS). An empty top_kpi universe is NOT a gate: the shared kpi_rank.py rule ranks the
+  KPIs, or the portal degrades to financials-only with a NOTE (`kpi_source: none`).
 
-Exit non-zero => STOP; do not build a portal without KPI authority.
+Exit non-zero => STOP ("insufficient financials in InSync for <ticker>"); a missing top_kpi tag
+never stops the run.
 
 ## compute_portal.py exit codes
 
@@ -205,8 +204,7 @@ which step produces it. Never patch around one; fix the input it names.
 |---|---|---|
 | `0` | computed | read the warnings; resolve every one before Step 5 |
 | `1` | **usage** — the script was called without its required arguments | every bundled script takes explicit paths; nothing defaults to a filename |
-| `2` | **input contract** — `input.json` is not valid JSON, or a required `meta` block is absent (`metricset`, `metricset.fin_metrics`, `quarters`, `fiscal`, `growth_bases`, `buckets`, `prints`, `upcoming`, `ticker_id`) | the message names each missing block and its step; a document built without any of them is wrong in ways no completeness warning can describe |
-| `3` | **currency basis** — one line item arrived in two currencies, which happens when several ticker_ids are batched into one `get_estimates`/`get_actuals` call | re-fetch one ticker per call (§0 of `data-collection.md`) |
+| `2` | **input contract** — `input.json` is not valid JSON, or a required `meta` block is absent (`metricset`, `metricset.fin_metrics`, `quarters`, `fiscal`, `growth_bases`, `buckets`, `ticker_id`; a missing `prints` or `upcoming` is NOT a refusal: Beat History is omitted, or the masthead prints "date not announced", each with a warning) | the message names each missing block and its step; a document built without any of them is wrong in ways no completeness warning can describe |
 | `4` | **top-line slot** — `meta.metricset.fin_metrics[0]` is a balance-sheet or deferred item | `fin_metrics[0]` is the denominator of every "% of Total Revenue" sub-row and the base of the whole growth grid, the beat series and the whisper; re-run Step 0 with the issuer's consolidated top line first |
 | `8` | **pre-flight input errors** (`validate_input.py` only — compute never returns 8) | run `python3 references/validate_input.py input.json [metricset_input.json]` BEFORE compute. It checks the SEMANTIC contract compute cannot see — compute gates only on PRESENCE of nine `meta` blocks, so it asks "is `growth_bases` there?" and never "are those the right periods?". Checks: period coherence (`py_q` one year back AT THE SAME PERIOD, `growth_bases` agreeing with `quarters`, a uniform cadence, the FY ladder), the four legal `fmt` values and polarity, the ≤5 caps, foreign `TICKER_ID` rows in the four indexed arrays, per-code target-period coverage, bucket order and future dates, mixed 1H/2Q labels, price-basis declaration on a non-USD issuer, `absent_confirmed` entries that still have data, and print ordering/future dates. Optionally pass `metricset_input.json` for the `sample`/`size` evidence checks — those fields live on the resolver's INPUT, so they are invisible from `input.json` |
 | `6` | **wrong listing** — `meta.ticker` carries an exchange suffix whose market prices in one currency while the fetched price series is in another, i.e. `search_tickerid` resolved a DIFFERENT LISTING than the one requested | it does this silently and still reports `success`: a local code can return its US ADR on a fuzzy match, with no `exchange` field in the response to catch it and `region` no help. The substitute prices in a different currency from the fundamentals it serves, so every per-share and valuation figure is out by the FX cross in a document that looks entirely normal. Re-resolve with the local code AND its suffix and verify by the DATA's currency, not the symbol; or build the ADR deliberately, with `meta.ticker` set to the ADR symbol so the check passes honestly |
@@ -256,11 +254,14 @@ attribute it as a quote naming the call ("on the 2Q26 call management guided $2.
 spans are exempt from the number scan and listed for review.
 
 What it covers: the valuation card (with `dividend_yield` scaled to the percent the card
-shows), `earnings_setup`, every Summary Financials cell and sub-row cell, the dedicated
+shows, and the short-interest row: days to cover, % of float at 2 dp, change vs prior report and
+3-month trend at 1 dp), `earnings_setup`, every Summary Financials cell and sub-row cell, the dedicated
 revenue and EPS growth rows, every guide bound, every revisions bucket and delta, every
 evolution cell and reaction, every beat cell and average, the whisper, and the figures
-inside the text of the guides the document prints. A $M cell in a row printed in billions
-(`money-units.md`) may be cited in that form, e.g. "$0.29B".
+inside the text of the guides the document prints. Prose keeps its own format and is matched
+by VALUE: a $M figure from $1bn up to $1tn may be cited in billions, e.g. "$22.97B", and any
+figure may also be cited at the scale its row prints (`money-units.md`: the report's unit or the
+row's own letter).
 
 Why it exists: walking every leaf of `computed.json` and adding v, v/1000, v*1000 and |v|
 for each gives thousands of admissible numbers for a document printing a few hundred. It lets

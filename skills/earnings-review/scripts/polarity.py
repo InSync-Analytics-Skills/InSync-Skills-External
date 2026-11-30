@@ -43,9 +43,6 @@ def resolve(codes, spec_better=None, ticker_id=None):
     if other: return None, f"no registry entry for {', '.join(codes)} at ticker_id {ticker_id}; the registry's {other[0]} is another issuer's line item (company-specific codes differ by company)"
     return None, f"no registry entry for {', '.join(codes) or 'this line'}"
 
-def declared(codes, spec_better=None, ticker_id=None):
-    return resolve(codes, spec_better, ticker_id)[0] is not None
-
 def documented_codes():
     files = [os.path.join(ROOT, "SKILL.md")] + glob.glob(os.path.join(ROOT, "references", "*.md")) + glob.glob(os.path.join(ROOT, "templates", "*.json"))
     out = set()

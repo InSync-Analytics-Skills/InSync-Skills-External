@@ -132,7 +132,7 @@ def main():
     ap.add_argument("--today", required=True)
     ap.add_argument("--eps", required=True, help="the EPS LTCODE used in metrics[] (IS_P_128 or IS_P_127)")
     ap.add_argument("--rev", required=True, help="the revenue LTCODE used in metrics[] (IS_P_102 or IS_P_101)")
-    ap.add_argument("--rev-unit", required=True, choices=("B", "M"), help="the input's rev_unit")
+    ap.add_argument("--rev-unit", required=True, choices=("M", "B", "T"), help="the input's rev_unit")
     ap.add_argument("--kpi", action="append", default=[],
                     help="key=LTCODE:UNIT, the unit as in metrics[].unit ($B, $M, $, %%, M members...); repeatable")
     a = ap.parse_args()
@@ -166,7 +166,7 @@ def main():
     trail, notes = [], []
     for label, fn in cols:
         picks = {k: fn(snaps[k]) for k in codes}
-        e, efb = picks["eps"]
+        e, _ = picks["eps"]
         if e is None:
             notes.append(f"{label}: no EPS snapshot available; column omitted."); continue
         col = {"label": label, "date": e["d"].strftime("%d-%b-%y"), "eps": e["v"],

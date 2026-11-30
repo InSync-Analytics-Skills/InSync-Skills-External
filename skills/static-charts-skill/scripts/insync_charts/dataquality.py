@@ -19,7 +19,6 @@ Severities: `info` (worth recording), `warn` (a reader should be told),
 """
 from __future__ import annotations
 
-import math
 from typing import Any, Dict, List, Optional, Sequence
 
 Number = Optional[float]

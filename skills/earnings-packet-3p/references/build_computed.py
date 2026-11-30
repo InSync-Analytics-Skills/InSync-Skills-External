@@ -87,6 +87,9 @@ import re
 import statistics
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import money_unit as MU
+
 
 def prior_year_key(p):
     p = re.sub(r"^R\d*-", "", str(p))
@@ -139,28 +142,50 @@ def _signed(s):
     return (MINUS + s[1:]) if s.startswith("-") else s
 
 
-_UNIT = {"M": 1.0, "B": 1e3, "T": 1e6}
 _DP = {"$": 2, "$3": 2, "%": 1, "%2": 2, "x": 2, "k": 3, "#B": 2}
+
+COMPANY = "M"
 
 
 def row_fmt(f, vals):
     xs = [abs(v) for v in vals if num(v) is not None]
     top = max(xs) if xs else 0
     if f == "$M":
-        return "$M:" + ("M" if top < 1e3 else "B" if top < 1e6 else "T")
+        return "$M:" + MU.row_unit([v for v in vals if num(v) is not None], COMPANY)[0]
+    if f in MU.PER_FACTOR:
+        return f + ":" + MU.per_letter([v for v in vals if num(v) is not None], f)
     if f in ("%", "%2"):
         return "%2" if top < 5 else "%"
     return f
 
 
+def _set_company(u):
+    global COMPANY
+    COMPANY = u if u in MU.DIV_M else "M"
+
+
+def _split(f):
+    base, _, u = f.partition(":")
+    return base, u
+
+
 def shown(v, f):
-    s = _UNIT[f[3:]] if f.startswith("$M:") else 1.0
-    q = decimal.Decimal(1).scaleb(-(2 if f.startswith("$M") else _DP.get(f, 1)))
-    return float(decimal.Decimal(repr(float(v) / s)).quantize(q, rounding=decimal.ROUND_HALF_UP)) * s
+    base, u = _split(f)
+    if base == "$M":
+        return MU.shown_money(v, u if u in MU.DIV_M else COMPANY)
+    if base in MU.PER_FACTOR and ":" in f:
+        return MU.shown_per(v, base, u)
+    q = decimal.Decimal(1).scaleb(-_DP.get(f, 1))
+    return float(decimal.Decimal(repr(float(v))).quantize(q, rounding=decimal.ROUND_HALF_UP))
 
 
 def _small(base, f):
-    return (f.startswith("$M") and abs(base) < 1e3) or (f in ("$", "$3") and abs(base) < 1)
+    b, u = _split(f)
+    if b == "$M":
+        return abs(base) < max(1e3, MU.DIV_M.get(u, 1.0))
+    if b in ("$", "$3"):
+        return abs(base) < max(1.0, MU.DIV_ABS.get(u, 1.0))
+    return False
 
 
 def r1_change(cur, base, f):
@@ -169,19 +194,31 @@ def r1_change(cur, base, f):
     return pct_change(shown(cur, f), shown(base, f))
 
 
-def _money(v, ccy, u):
+def _money(v, ccy):
     s = _signed(_fixed(v, 2))
-    return MINUS + ccy + s[1:] + u if s.startswith(MINUS) else ccy + s + u
+    return MINUS + ccy + s[1:] if s.startswith(MINUS) else ccy + s
+
+
+def _ccy_mark(ccy):
+    return ccy + " " if re.fullmatch(r"[A-Za-z]{2,}", ccy or "") else ccy
+
+
+def box_money(v, ccy="$", unit=None):
+    u = unit if unit in MU.DIV_M else COMPANY
+    s = _signed(_fixed(v / MU.DIV_M[u], MU.money_dp(u)))
+    mk = _ccy_mark(ccy)
+    return MINUS + mk + s[1:] + u if s.startswith(MINUS) else mk + s + u
 
 
 def fmt_value(v, f, ccy="$"):
     if v is None:
         return "–"
-    if f.startswith("$M"):
-        u = f[3:] or row_fmt("$M", [v])[3:]
-        return _money(v / _UNIT[u], ccy, u)
+    b, u = _split(f)
+    if b == "$M":
+        return box_money(v, ccy, u)
+    f = b if b in MU.PER_FACTOR else f
     if f in ("$", "$3"):
-        return _money(v, ccy, "")
+        return _money(v, ccy)
     if f == "%":
         return _signed(_fixed(v, 1)) + "%"
     if f == "%2":
@@ -239,21 +276,40 @@ def is_rate(fmt, name):
     return bool(re.search(r"\b(ratio|margin|yield|rate)\b\s*%?$|%$", (name or "").strip(), re.I))
 
 
-def build_reaction_rows(P, R):
+def build_reaction_rows(P, R, gaps=None):
+    """gaps: a list the missing-data notes go into (house rule: missing data never stops a
+    run). A print with no close pair, or with rates that cannot be derived, prints a dash in
+    each cell it cannot fill and is named in the warnings."""
+    gaps = gaps if gaps is not None else []
     reaction = []
+    newest = max((str(r.get("date") or "") for r in P.get("reaction", [])), default="")
     for row in P.get("reaction", []):
-        m = need("reaction " + row["q"], row["q"], (R or {}).get("reaction") or {})
+        m = ((R or {}).get("reaction") or {}).get(row["q"])
+        if not isinstance(m, dict):
+            m = {}
         pre = num(m.get("pre"))
         pre = pre if pre is not None else num(m.get("w_pre"))
         day = num(m.get("day"))
         day = day if day is not None else num(m.get("w_day"))
         if None in (pre, day) or not pre:
-            raise Refuse("reaction %s: needs a print-day close pair, either "
-                         "`pre`/`day` (the closes) or `w_pre`/`w_day`" % row["q"])
+            gaps.append("reaction %s (%s): InSync returned no print-day close pair, so every "
+                        "cell of that print is dashed and it is left out of the move band"
+                        % (row["q"], row.get("date")))
+            reaction.append({"q": row["q"], "date": row["date"], "w_pre": None, "w_day": None,
+                             "m0": None, "r0": None, "m1": None, "m5": None, "r5": None})
+            continue
         e = {"q": row["q"], "date": row["date"], "w_pre": pre, "w_day": day,
              "m0": r4(r1_change(day, pre, "$"))}
         derivable = all(num(m.get(k)) is not None for k in ("d1", "d5", "spre", "sday", "s5"))
-        if derivable:
+        if not derivable and str(row.get("date") or "") == newest and all(
+                num(m.get(k)) is None for k in ("r0", "m1", "m5", "r5")):
+            d1, d5 = num(m.get("d1")), num(m.get("d5"))
+            spre, sday, s5 = num(m.get("spre")), num(m.get("sday")), num(m.get("s5"))
+            e["m1"] = r4(pct_change(d1, pre)) if d1 is not None else None
+            e["m5"] = r4(pct_change(d5, pre)) if d5 is not None else None
+            e["r0"] = r4(e["m0"] - pct_change(sday, spre)) if None not in (sday, spre) and spre else None
+            e["r5"] = r4(e["m5"] - pct_change(s5, spre)) if None not in (e["m5"], s5, spre) and spre else None
+        elif derivable:
             d1, d5 = num(m["d1"]), num(m["d5"])
             spre, sday, s5 = num(m["spre"]), num(m["sday"]), num(m["s5"])
             e["m1"] = r4(pct_change(d1, pre))
@@ -261,14 +317,15 @@ def build_reaction_rows(P, R):
             e["r0"] = r4(e["m0"] - pct_change(sday, spre))
             e["r5"] = r4(e["m5"] - pct_change(s5, spre))
         else:
+            absent = []
             for k in ("r0", "m1", "m5", "r5"):
                 v = num(m.get(k))
                 if v is None:
-                    raise Refuse(
-                        "reaction %s: %r is absent and cannot be derived. Supply the "
-                        "closes (pre, day, d1, d5, spre, sday, s5) so the builder derives "
-                        "all four rates, or supply all of r0, m1, m5 and r5." % (row["q"], k))
+                    absent.append(k)
                 e[k] = v
+            if absent:
+                gaps.append("reaction %s: %s absent and not derivable from the closes InSync "
+                            "returned, so those cells are dashed" % (row["q"], ", ".join(absent)))
         reaction.append(e)
     return reaction
 
@@ -331,6 +388,44 @@ def _last_calls(raw, asof):
     return out
 
 
+def _fx_rate(r):
+    """The rate as InSync stamped it, only grouped for reading: 1,356.57 / 32.1234 / 0.03084012."""
+    if abs(r) >= 100:
+        return "{:,.2f}".format(r)
+    s = ("{:,.4f}" if abs(r) >= 1 else "{:.8f}").format(r).rstrip("0")
+    head, _, tail = s.partition(".")
+    return head + "." + (tail + "00")[:max(2, len(tail))]
+
+
+def peer_fx_notes(conversion, fetch):
+    """PEER-TABLE CURRENCY RULE. The lines printed under the peer table, built from InSync's own
+    `meta.conversion` on the one calendarized peer call: one line per converted currency, none
+    when nothing was converted. Both stamp shapes are read and the rate is printed as stamped,
+    never inverted: {currency, date, rate} (USD = local / rate) prints "KRW at 1,356.57";
+    {from, to, date, rate} (to = from x rate) prints "TWD to USD at 0.03084012". A peer set
+    fetched one company per call (rule 7 fallback) stays in each company's own currency, and
+    says so."""
+    out = []
+    seen = set()
+    for c in (conversion if isinstance(conversion, list) else []):
+        if not isinstance(c, dict):
+            continue
+        frm = str(c.get("from") or c.get("currency") or "").strip().upper()
+        to = str(c.get("to") or "USD").strip().upper()
+        rate = num(c.get("rate"))
+        if not frm or frm == to or rate is None or (frm, to) in seen:
+            continue
+        seen.add((frm, to))
+        d = _as_date(c.get("date"))
+        when = (", %d %s" % (d.day, d.strftime("%b %Y"))) if d else ""
+        pair = ("%s to %s" % (frm, to)) if c.get("from") else frm
+        out.append("Peer figures in %s as converted by InSync (%s at %s%s)" % (to, pair, _fx_rate(rate), when))
+    if str(fetch or "") == "per_company":
+        out.append("Peer figures fetched one company per call, so each stays in its own currency "
+                   "with its own symbol")
+    return out
+
+
 def build_peers(plan, raw):
     P = plan.get("peers")
     if not P:
@@ -340,14 +435,15 @@ def build_peers(plan, raw):
         raise Refuse("plan.json declares `peers` but raw_mcp.json carries no `peers` block")
 
     vm = P.get("val_metrics") or []
+    notes = []
     if not vm:
-        raise Refuse("peers.val_metrics is empty: the valuation band is built from the "
-                     "sector lens, so it cannot be omitted")
-    lead = next((m for m in vm if m.get("lead")), None) or vm[0]
+        notes.append("peers.val_metrics is empty: no peer valuation multiple, so the valuation "
+                     "band of section 8 is left out and a note says so")
+    lead = (next((m for m in vm if m.get("lead")), None) or vm[0]) if vm else {}
     lead_key = str(lead.get("key") or "")
-    if not lead_key:
+    if vm and not lead_key:
         raise Refuse("peers.val_metrics: the lead entry carries no `key`")
-    stem = re.sub(r"_(ntm|ltm)$", "", lead_key)
+    stem = re.sub(r"_(ntm|ltm)$", "", lead_key or "pe_ntm")
     lead_ltm, lead_1y, lead_vs = stem + "_ltm", stem + "1y_mean", stem + "_vs_1y"
 
     referenced = [m["key"] for m in
@@ -358,20 +454,31 @@ def build_peers(plan, raw):
     import datetime as _dt
     asof = _as_date((plan.get("meta") or {}).get("prepared")) or _dt.date.today()
     calls = _last_calls(raw, asof)
-    notes = []
+    nodata = set()
     if "peer_call_dates" not in raw:
         notes.append("no peer_call_dates in raw_mcp.json, so no peer was checked for a recent "
                      "print; CY consensus cells were used as returned")
 
     rows = []
-    for ident in (P.get("rows") or []):
+    idents = P.get("rows") or []
+    if not idents:
+        pm = plan.get("meta") or {}
+        idents = [{"t": pm.get("ticker"), "name": pm.get("company") or pm.get("ticker"),
+                   "id": pm.get("ticker_id"), "lead": True}]
+        notes.append("peers.rows is empty: no comparable peer, so section 8 shows the lead "
+                     "company's row alone")
+    for ident in idents:
         t = ident.get("t")
         if not t:
             raise Refuse("peers.rows: an entry carries no ticker `t`")
         src = praw.get(t)
         if src is None:
-            raise Refuse("peers: raw_mcp.json carries no `peers.%s`; every row in the plan "
-                         "needs the feed's levels for that ticker" % t)
+            notes.append("peer %s: InSync returned no data for it, so every cell of its column "
+                         "prints as missing" % t)
+            src = {}
+        if not any(v is not None for k, v in src.items()
+                   if k not in ("ccy", "comp", "comp_basis") and not k.endswith(("_note", "_ccy"))):
+            nodata.add(t)
         bad = sorted(set(src) & derived_names)
         if bad:
             raise Refuse(
@@ -396,6 +503,9 @@ def build_peers(plan, raw):
                "lead": bool(ident.get("lead"))}
         for k, v in src.items():
             row[k] = v
+        if not P.get("rows"):
+            for k in referenced:
+                row.setdefault(k, None)
 
         row["rev_growth"] = (r4(pct_change(num(src.get("cy27_rev")), num(src.get("cy26_rev"))))
                              if None not in (num(src.get("cy27_rev")), num(src.get("cy26_rev")))
@@ -403,8 +513,9 @@ def build_peers(plan, raw):
         row["eps_growth"] = (r4(pct_change(num(src.get("cy27_eps")), num(src.get("cy26_eps"))))
                              if None not in (num(src.get("cy27_eps")), num(src.get("cy26_eps")))
                              and num(src.get("cy26_eps")) else None)
-        ltm, y1 = num(src.get(lead_ltm)), num(src.get(lead_1y))
-        row[lead_vs] = r4(pct_change(ltm, y1)) if None not in (ltm, y1) and y1 else None
+        if vm:
+            ltm, y1 = num(src.get(lead_ltm)), num(src.get(lead_1y))
+            row[lead_vs] = r4(pct_change(ltm, y1)) if None not in (ltm, y1) and y1 else None
 
         if any(m.get("key") == "peg" for m in (P.get("growth_metrics") or [])):
             ntm, gr = num(src.get(lead_key)), row["eps_growth"]
@@ -419,8 +530,6 @@ def build_peers(plan, raw):
                 row[k] = ident[k]
         rows.append(row)
 
-    if not rows:
-        raise Refuse("peers.rows is empty: section 8 needs at least the lead company")
     if not any(r["lead"] for r in rows):
         raise Refuse("peers.rows: no row is marked `lead`, so the lead company is undefined")
 
@@ -429,7 +538,7 @@ def build_peers(plan, raw):
     if missing:
         notes.append("peer metrics no row codes, pruned at render: " + ", ".join(missing))
 
-    comps = [r.get("comp") for r in rows]
+    comps = [r.get("comp") for r in rows if r["t"] not in nodata]
     if any(c is not None for c in comps) and any(c is None for c in comps):
         raise Refuse("peers: `comp` is populated on some rows and not others. The "
                      "like-for-like row is all-or-nothing: either every row carries it on a "
@@ -444,6 +553,16 @@ def build_peers(plan, raw):
                                        (plan.get("meta") or {}).get("prepared"))
     out["op_metrics"] = [dict(m) for m in (P.get("op_metrics") or [])]
     out["rows"] = rows
+    for k, rk in (("conversion", "peer_conversion"), ("fetch", "peer_fetch")):
+        v = raw.get(rk, P.get(k))
+        if v:
+            out[k] = v
+    fx = peer_fx_notes(out.get("conversion"), out.get("fetch"))
+    if fx:
+        out["fx_note"] = fx
+    if P.get("rows") and not any(r["t"] not in nodata for r in rows if not r["lead"]):
+        out["no_peer_data"] = True
+        notes.append("no peer returned any data: section 8 prints 'no comparable peer data in InSync'")
     if notes:
         out["_build_notes"] = notes
     return out
@@ -610,7 +729,100 @@ def _apply_forward_consensus(P, R, meta):
     return P, notes, dropped_keys
 
 
+SI_FILE = os.path.join("mcp", "short_interest.json")
+SI_LOOKUP = os.path.join("mcp", "lookup.json")
+_SI_US = {"US", "USA", "U.S.", "UNITED STATES", "UNITED STATES OF AMERICA"}
+
+
+def _ci(d, key):
+    """d[key], the key matched case-insensitively."""
+    if not isinstance(d, dict):
+        return None
+    for k, v in d.items():
+        if str(k).lower() == key:
+            return v
+    return None
+
+
+def _si_walk(obj):
+    st = [obj]
+    while st:
+        x = st.pop()
+        if isinstance(x, dict):
+            yield x
+            st += [v for k, v in x.items()
+                   if str(k).lower() != "request" and isinstance(v, (dict, list))][::-1]
+        elif isinstance(x, list):
+            st += [v for v in x if isinstance(v, (dict, list))][::-1]
+
+
+def _si_read(path):
+    try:
+        with open(path, encoding="utf8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _si_num(v):
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return v
+    try:
+        return float(str(v).replace(",", "").rstrip("% ").strip())
+    except ValueError:
+        return None
+
+
+def _si_region(lookup, ticker):
+    """The company's own region from its lookup reply (the row for the requested ticker)."""
+    hits = []
+    for x in _si_walk(lookup):
+        reg = _ci(x, "region") or _ci(x, "country")
+        if reg not in (None, "") and not isinstance(reg, (dict, list)):
+            hits.append((str(_ci(x, "ticker") or "").upper(), str(reg).strip()))
+    t = str(ticker or "").upper()
+    for tk, reg in hits:
+        if t and (tk == t or tk.startswith(t + " ")):
+            return reg
+    return hits[0][1] if hits else None
+
+
+def short_interest_block(R, meta):
+    """packet_computed.json `short_interest`, or None when the run has no source for it."""
+    if "short_interest" in R:
+        rep, region = R["short_interest"], R.get("company_region")
+        if rep is False:
+            return None
+    else:
+        rep, lk = _si_read(SI_FILE), _si_read(SI_LOOKUP)
+        region = _si_region(lk, meta.get("ticker")) if lk is not None else None
+        if rep is None and region is None:
+            return None
+    rows = [x for x in (_si_walk(rep) if rep is not None else ())
+            if _ci(x, "settlement_date") not in (None, "")]
+    rows.sort(key=lambda x: str(_ci(x, "settlement_date"))[:10])
+    last = rows[-1] if rows else {}
+    region = str(region).strip() if region not in (None, "") else None
+    return {"asof": str(_ci(last, "settlement_date"))[:10] if rows else None,
+            "days_to_cover": _si_num(_ci(last, "days_to_cover")),
+            "pct_float": _si_num(_ci(last, "pct_shares_outstanding")),
+            "change_pct": _si_num(_ci(last, "change_pct")),
+            "region": region,
+            "us": (region.upper() in _SI_US) if region else None,
+            "src": "get_short_interest"}
+
+
 def build(plan, raw):
+    import copy
+    global COMPANY
+    COMPANY = "M"
+    COMPANY = MU.company_unit(_build(copy.deepcopy(plan), copy.deepcopy(raw)))
+    return _build(plan, raw)
+
+
+def _build(plan, raw):
     P, R = plan, raw
     _left = _placeholders_left(P)
     if _left:
@@ -635,10 +847,17 @@ def build(plan, raw):
 
     C["spine"] = [dict(s) for s in P["spine"]]
     _fmt = {r["code"]: r["fmt"] for r in P["model"]}
+    _gaps = []
+    _dropped = list(P.get("dropped_rows", []))
     model = []
     for row in P["model"]:
         code = row["code"]
-        cells = need("model " + code, code, R["cells"])
+        if code not in (R.get("cells") or {}):
+            _gaps.append("model %s (%s): raw_mcp.json carries no cells for it, so the row is "
+                         "left out of the grid" % (code, row.get("name")))
+            _dropped.append(code)
+            continue
+        cells = R["cells"][code]
         cells_by_code[code] = cells
         m = {"code": code, "name": row["name"], "fmt": row["fmt"],
              "cells": cells, "growth": growth_of(cells, GK, row["fmt"])}
@@ -650,8 +869,10 @@ def build(plan, raw):
     for mg in P.get("margins", []):
         n_, d_ = cells_by_code.get(mg["of"]), cells_by_code.get(mg["on"])
         if n_ is None or d_ is None:
-            raise Refuse("margin %s: needs cells for %s over %s"
-                         % (mg["code"], mg["of"], mg["on"]))
+            _gaps.append("margin %s (%s): no cells for %s over %s, so the margin row is pruned"
+                         % (mg["code"], mg.get("name"), mg["of"], mg["on"]))
+            _dropped.append(mg["code"])
+            continue
         keys = sorted(set(list(n_.keys()) + list(d_.keys())))
         fn, fd = (row_fmt(_fmt.get(x), [cells_by_code[x].get(k) for k in GK]) for x in (mg["of"], mg["on"]))
         model.append({"code": mg["code"], "name": mg["name"], "fmt": "%",
@@ -800,7 +1021,7 @@ def build(plan, raw):
         gvc.append(e)
     C["guide_vs_cons"] = gvc
 
-    reaction = build_reaction_rows(P, R)
+    reaction = build_reaction_rows(P, R, _gaps)
     C["reaction"] = reaction
     m0 = [r["m0"] for r in reaction if r["m0"] is not None]
     r0 = [r["r0"] for r in reaction if r["r0"] is not None]
@@ -817,11 +1038,19 @@ def build(plan, raw):
             "down": sum(1 for x in m0 if x < 0),
         }
     else:
-        raise Refuse("move_band: no reaction row carries a print-day move")
+        C["move_band"] = None
+        C["reaction"] = []
+        _gaps.append("move band: no reaction row carries a print-day move, so the section 9 "
+                     "rows and stats line are left out")
 
     val = []
     for row in P.get("valuation", []):
-        v = need("valuation " + row["key"], row["key"], R["valuation"])
+        if row["key"] not in (R.get("valuation") or {}):
+            _gaps.append("valuation %s (%s): raw_mcp.json carries no row for it, so the multiple "
+                         "is left out of section 7" % (row["key"], row["name"]))
+            _dropped.append("valuation:" + str(row["name"]))
+            continue
+        v = R["valuation"][row["key"]]
         ltm = num(v.get("ltm"))
         e = {"name": row["name"], "key": row["key"], "ntm": num(v.get("ntm")), "ltm": ltm}
         for span in ("y1", "y3"):
@@ -843,8 +1072,9 @@ def build(plan, raw):
         spec = t.get("from")
         if not spec:
             if "value" not in t:
-                raise Refuse("tile %r: neither a `from` spec nor a verbatim `value`"
-                             % t.get("label"))
+                _gaps.append("tile %r: no source and no value, so it prints n/a" % t.get("label"))
+                tiles.append({"label": t.get("label") or "n/a", "value": "n/a", "sign": None})
+                continue
             tiles.append({"label": t["label"], "value": t["value"], "sign": t.get("sign")})
             continue
         kind = spec.split(":")
@@ -867,10 +1097,7 @@ def build(plan, raw):
             src = next((x for x in gvc if x["item"] == kind[1]), None)
             v = (src or {}).get(kind[2])
         elif kind[0] == "scalar":
-            if kind[1] not in R.get("scalars", {}):
-                raise Refuse("tile %r: raw_mcp.json carries no scalar %r"
-                             % (t.get("label"), kind[1]))
-            v = R["scalars"][kind[1]]
+            v = (R.get("scalars") or {}).get(kind[1])
         else:
             raise Refuse("tile %r: unknown `from` kind %r" % (t.get("label"), kind[0]))
         if v is None:
@@ -882,8 +1109,10 @@ def build(plan, raw):
                                   "dropped, so it prints n/a." % (t.get("label"), spec))
                 tiles.append({"label": t["label"], "value": "n/a", "sign": None})
                 continue
-            raise Refuse("tile %r: `from` %s resolved to nothing and no fallback `value` "
-                         "was given" % (t.get("label"), spec))
+            _gaps.append("tile %r: its source %s returned nothing and no fallback `value` was "
+                         "given, so it prints n/a" % (t.get("label"), spec))
+            tiles.append({"label": t["label"], "value": "n/a", "sign": None})
+            continue
         f = t.get("fmt", "$M")
         rv = [v]
         if kind[0] == "model" and src:
@@ -901,8 +1130,12 @@ def build(plan, raw):
         if sign == "auto":
             sign = 1 if num(v) is not None and v >= 0 else -1
         tiles.append({"label": t["label"], "value": txt, "sign": sign})
-    if len(tiles) != 12:
+    if len(tiles) > 12:
         raise Refuse("tiles: the strip is locked at 12 entries, plan supplies %d" % len(tiles))
+    if len(tiles) < 12:
+        _gaps.append("tiles: the plan supplies %d of the 12 tiles, so the strip is padded with "
+                     "%d n/a tile(s)" % (len(tiles), 12 - len(tiles)))
+        tiles += [{"label": "n/a", "value": "n/a", "sign": None} for _ in range(12 - len(tiles))]
     C["tiles"] = tiles
 
     for k in ("seg_rev_label", "seg_profit_label", "seg_margin_label"):
@@ -912,6 +1145,9 @@ def build(plan, raw):
     C["warnings"] = list(P.get("warnings", []))
     C["warnings"] += _tol_notes
     C["warnings"] += _fwd_notes
+    C["warnings"] += ["MISSING DATA: " + g for g in _gaps]
+    if _dropped:
+        C["dropped_rows"] = list(dict.fromkeys(_dropped))
     if _restated:
         C["warnings"].append(
             "Restated periods normalised at the builder: " + ", ".join(_restated)
@@ -927,15 +1163,10 @@ def build(plan, raw):
     for k in ("section_labels", "estimate_word"):
         if k in P:
             C[k] = P[k]
+    si = short_interest_block(R, meta)
+    if si is not None:
+        C["short_interest"] = si
     return C
-
-
-DERIVED_KEYS = {
-    "model": {"growth"}, "segments": {"growth"}, "seg_ebit": {"growth", "margin"},
-    "kpis": {"growth"}, "dispersion": {"disp", "yoy"}, "revisions": {"delta", "tag"},
-    "guide_vs_cons": {"pos", "sign"}, "reaction": {"m0"},
-    "valuation": {"vs_1y_mean", "vs_3y_mean"},
-}
 
 
 def explode_peers(PR):
@@ -947,7 +1178,8 @@ def explode_peers(PR):
     drop = set(DERIVED_PEER) | {stem + "_vs_1y", "pe_vs_1y"}
     ident_keys = ("t", "name", "id", "lead", "next", "next_q")
     pplan = {k: PR[k] for k in ("asof_val", "asof_est", "sector_label", "val_label",
-                                "growth_label", "op_label", "growth_metric", "lens")
+                                "growth_label", "op_label", "growth_metric", "lens",
+                                "conversion", "fetch")
              if k in PR}
     for band in ("val_metrics", "growth_metrics", "op_metrics"):
         pplan[band] = [dict(m) for m in (PR.get(band) or [])]
@@ -1057,11 +1289,20 @@ def explode(C):
         raw["valuation"][v["key"]] = {k: v.get(k) for k in ("ntm", "ltm", "y1", "y3")}
     for k in ("val_sector", "val_excluded", "val_sector_key",
               "seg_rev_label", "seg_profit_label", "seg_margin_label",
-              "margin_basis", "warnings",
+              "margin_basis", "warnings", "dropped_rows",
               "section_labels", "estimate_word"):
         if k in C:
             plan[k] = C[k]
     plan["tiles"] = [dict(t) for t in C.get("tiles", [])]
+    si = C.get("short_interest")
+    if isinstance(si, dict):
+        raw["short_interest"] = {"data": [{
+            "settlement_date": si.get("asof"), "days_to_cover": si.get("days_to_cover"),
+            "pct_shares_outstanding": si.get("pct_float"),
+            "change_pct": si.get("change_pct")}] if si.get("asof") else []}
+        raw["company_region"] = si.get("region")
+    else:
+        raw["short_interest"] = False
     assert spine_codes is not None
     return plan, raw
 
@@ -1232,6 +1473,8 @@ def _scaffold_values_out(plan, raw):
             x["date"] = None
     if "warnings" in plan:
         plan["warnings"] = []
+    for k in ("short_interest", "company_region"):
+        raw.pop(k, None)
     pp = plan.get("peers")
     if isinstance(pp, dict):
         for k in ("asof_val", "asof_est"):
@@ -1368,7 +1611,7 @@ def scaffold(sector_key, ticker=None):
     for mg in plan.get("margins", []):
         mg["on"] = _infer_denominator(mg, plan, raw)
 
-    META_STRUCTURAL = ("periodicity", "money_scale", "ccy", "ccy_label", "reaction_basis",
+    META_STRUCTURAL = ("periodicity", "money_scale", "ccy", "ccy_label", "price_ccy", "reaction_basis",
                        "sector_key", "estimate_word")
     meta = plan.get("meta") or {}
     for k in list(meta):
@@ -1451,6 +1694,7 @@ def main():
     if a.verify:
         C = json.load(open(a.verify, encoding="utf8"))
         plan, raw = explode(C)
+        _set_company(MU.company_unit(C))
         for mg in list(plan.get("margins", [])):
             mg["on"] = _infer_denominator(mg, plan, raw)
             if mg["on"] is None:

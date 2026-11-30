@@ -54,8 +54,8 @@ at different issuers - measured, not assumed: `CF_S_520` is "Debt Issuance" at o
 "Other, Net - CFI" at another. So an `_S_` code belongs in the map only as a fallback
 verified for a named issuer (`CF_S_1783` for one refiner's acquisition consideration is the
 pattern), never as a general list. A guessed `_S_` code does not fail loudly; it returns a real
-number for an unrelated quantity, which is why `verify_ltcodes.py` blocks on any code that has
-not been queried against the database (an internal-edition tool).
+number for an unrelated quantity, which is why a code that has not been queried against the
+database must not be used (the internal edition blocks such codes with a tool not shipped here).
 
 ## Value & quirk notes
 - Magnitudes normalize to millions of the native unit ($ or shares).

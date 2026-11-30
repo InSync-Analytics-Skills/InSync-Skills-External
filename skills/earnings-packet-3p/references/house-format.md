@@ -77,12 +77,14 @@ negative, a red positive, or a black negative.
 
 | Type | Rule |
 |---|---|
-| Money | **$M / $B / $T by size, ONE unit per row** (the row's largest value picks it; in the peer table, where a row compares different companies, each cell picks its own), two decimals: `$187.32B`, `$950.10M`. Negatives lead with U+2212 **and** are red: `−$14.20B`. |
-| Per share | `$0.74`, two decimals (a `'$3'` row prints two as well) |
+| Money in a table | **The report's unit: the letter InSync returns most.** One unit per report (`money_unit.company_unit`): the most common magnitude letter (k, M, B, T; tie -> the smaller) among the money values the tables print (the financial-summary spine rows, segments, segment profit, money KPIs, the kept dispersion and revision rows, money guided items). `raw_mcp.json` holds numbers, so a value's letter is InSync's own size rule (>= 1e12 T, >= 1e9 B, >= 1e6 M, >= 1e3 k). The unit sits once on each table header, `Line item (₩T unless stated)` / `($M unless stated)` (a code with no symbol prints `(IDR M unless stated)`); cells are plain numbers, k and M whole, B and T at 2 dp: `187,320`, `1,035.67`. **Row exception:** a row whose values would print as 0 in that unit, or would need more than 9 digits before the decimal point, keeps its own most common letter, marked on the row name: `Smartphone EBIT (₩B)`. Negatives lead with U+2212 **and** are red. |
+| Money in a box | A tile (`build_computed.box_money`) or a peer cell (`fmt.mbox`) carries its symbol and the letter, in the report's unit: `₩1,248.52T`, `$22,970M`, `IDR 32,158M`; a tile takes its row's unit (the row exception included). A peer cell prints in the currency InSync returned the figure in (`<key>_ccy`; USD from the one calendarized peer call, with InSync's conversion note under the table); the peer table counts its own letters and takes one unit across the table, a metric row that would print 0 or need more than 9 digits keeping its own letter, marked on the metric name. |
+| Money in prose | Unchanged: the section notes keep `$187.32B` / `$950.10M` (`fmt.cell`, one unit per row). Every check that compares prose with a table compares by VALUE, so `$22.97B` in a note matches `22,970` in a `$M` table or `22.97` in a `$B` table. |
+| Per share / per unit | two decimals in the row's own most common letter, marked on the row name with the currency: `Adjusted EPS (₩ k)` `11.46`, `EPS ($)` `0.74` (a `'$3'` row prints two as well). A tile keeps `$0.74`. |
 | Percentages | **one decimal**: `25.3%`; a rate row whose largest value is under 5% prints two: `3.42%` (`'%2'` is the same rule) |
 | Change in a percentage | **basis points**: `+18 bps`. A margin's Y/Y is a spread, not a percent of a percent. |
 | Multiples | two decimals, everywhere: `1.28x`, `36.92x` (v7.12.5; one rule in `xfmt()`) |
-| Counts | thousands separators, no decimals; a count in billions (`'#B'`) two decimals |
+| Counts | (`'k'` held in thousands, `'#B'` in billions) two decimals in the row's own letter, marked on the row name: `Total Deliveries (k)` `486.53` |
 | Verbatim guidance text | **quoted as published, never re-rounded.** `3.50%` stays `3.50%`. |
 
 Rounding is half-up (finance convention), not banker's, applied ONCE to the stored full value;
@@ -91,8 +93,8 @@ the document on exact `.x25`/`.x5` ties, the document is right in that disagreem
 
 **Round first, then calculate (house rule R1, v7.12.5).** A printed Y/Y, margin, dispersion
 spread, revision delta, LTM-vs-average and print-day move is worked by `build_computed.py`
-from the two levels AS PRINTED (each at its row's unit and decimals), then rounded once.
-Exceptions: a money base under $1B or a per-share base under 1.00 is worked in full; a change
+from the two levels AS PRINTED (money in its row's unit, per-share and counts at 2 dp in their letter; every other format at its own decimals), then rounded once.
+Exceptions: a money base under $1B (or under one printed unit) or a per-share base under 1.00 (or under one printed letter) is worked in full; a change
 in basis points is worked from the full rates; a growth whose base is not printed (dispersion
 vs prior year, the 1- and 5-day moves, the peer growth rates) is worked in full. The Raised /
 Cut / Unchanged tag reads the printed delta. `compute.py --audit` allows exactly the levels'

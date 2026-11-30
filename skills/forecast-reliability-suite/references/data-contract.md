@@ -18,6 +18,8 @@ See `example_input.json` for a complete, working instance (a made-up company; ev
 | `next_consensus` | obj | current consensus for next_quarter |
 | `guide_next` | obj | EPS guide for next_quarter |
 | `hyperscaler` | obj | REQUIRED. `{"is": true/false/"unsure", "reason": str, "source": "override"/"model"}` (SKILL.md Step 2a). When `is` is true, `metrics[]` must carry `fcf`, `debt`, `cash` |
+| `kpi_universe` | [obj] | The Step 2 `top_kpi` search rows exactly as returned (`[]` for an untagged company). Every tagged line must be in `metrics[]` or `kpi_skipped`, else exit 5 `MISSING_TAGGED_KPI` |
+| `kpi_skipped` | [obj] | OPTIONAL. `{"ltcode", "reason"}` for a tagged line left out because InSync has no consensus history for it |
 | `data_flags` | [str] | OPTIONAL. Your own run notes: fallbacks, resolved store defects, dropped guides, unit notes from `build_revision_trail.py`. Copied into `_metrics.json.data_flags` as "model note: ...", after the computed flags; never printed on the page |
 
 ## Metric
@@ -37,7 +39,8 @@ See `example_input.json` for a complete, working instance (a made-up company; ev
 }
 ```
 Include Adjusted EPS (`IS_P_128`, headline), Total Revenue (`IS_P_101/102`, headline), the
-`top_kpi` line items (up to 5) and the sector metrics the widening search adds (SKILL.md Step 2);
+`top_kpi` line items (up to 5) and the sector metrics the widening search adds, or for an untagged
+company the top of the `kpi_pool.py` ranking (SKILL.md Step 2);
 the verified fixtures carry 4 to 9 KPIs. Omit a quarter key if the MCP returns no value for it (script handles gaps).
 
 ## guidance (quarterly, ANY guided metric)
@@ -81,9 +84,12 @@ Quarters whose actuals came from an `R-` (restated) label. Flagged in the output
 vs original-basis consensus can overstate the surprise.
 
 ## metric.unit (optional, per metric) — v1.10.2
-`"unit":"$B"` / `"GWh"` / `"stores"`. Used to LABEL the Estimate Dispersion range so a bare `173–178` is not
-left for the reader to decode. `eps` and `rev` derive theirs from `currency` / `rev_unit` and need no field.
-Display only — it never rescales a number.
+`"unit":"$B"` / `"GWh"` / `"stores"`: the scale the metric's numbers are WRITTEN in. A money unit (currency +
+K/M/B/T) is read to print the row in the house table format: the report's one money unit, named once in the
+table header (`($M unless stated)`), or the row's own letter on its label when a figure would print 0 or need
+more than 9 digits (SKILL.md "Money in tables"). Other units
+label the Estimate Dispersion range so a bare `173–178` is not left for the reader to decode. `eps` and `rev`
+derive theirs from `currency` / `rev_unit` and need no field. Display only — values are never changed.
 
 ## metric.basis (optional, per metric)
 Set `"basis":"reported"` on a metric row when you fell back from Adjusted (`IS_P_102` empty). The label
@@ -147,7 +153,8 @@ on-or-before value at every snapshot:
 ```
 The card renders one row per metric (EPS, revenue, then each `revision_kpis` line) across the snapshot-date
 columns, with a Net-move column (pp for `pct:true`, % for value metrics; non-currency units like `GWh`
-render as `72,400 GWh`). The ONLY acceptable reason to omit `revision_kpis` is that none of the company's
+render as `72,400 GWh`; money rows print in the report's one money unit named in the table header, a row
+exception carrying its own letter on its label, and the Net move is taken from the full values). The ONLY acceptable reason to omit `revision_kpis` is that none of the company's
 KPIs have any forward consensus history at all (rare — verify with the pull before falling back). This is
 Street **consensus** (analyst estimates), not company guidance.
 
@@ -184,14 +191,15 @@ absence is a migration path for inputs written before v7.7.0, not a licence to s
 holds no reported periods for it, and that refuses as well (see Step 1). This paragraph and the gate
 in `render_consensus_portal.py` are asserted against each other in `self_check.py` (internal edition only).
 
-## currency / rev_unit / report_dates (optional, cross-sector)
+## currency / rev_unit / report_dates
 ```
 "currency": "$",            // headline EPS/revenue currency symbol (default "$")
-"rev_unit": "B",            // headline revenue scale suffix: "B" or "M" (default "B")
+"rev_unit": "B",            // REQUIRED: the letter InSync returns most for revenue ("M", "B" or "T")
 "report_dates": {"3Q26":"2025-11-20", ...}  // earnings dates; guides issued on/after are excluded
 ```
-Set `currency`/`rev_unit` off mega-cap-US names (a mid-cap in millions or a non-USD reporter otherwise
-misprints). `fiscal_quarters` must be canonical `NQYY` labels (`NHYY` or `YYYY` for a half-yearly or annual filer, one form only) in chronological order (validated).
+Set `currency` off US names. `rev_unit` is required whenever a `rev` metric is present: copy the letter
+InSync uses most for the revenue values and write every revenue value in that unit; the render refuses
+(INVALID_INPUT) when it is missing or not M, B or T. `fiscal_quarters` must be canonical `NQYY` labels (`NHYY` or `YYYY` for a half-yearly or annual filer, one form only) in chronological order (validated).
 
 ## consensus_asof (required in practice)
 ```

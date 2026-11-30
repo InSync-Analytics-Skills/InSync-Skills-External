@@ -15,6 +15,9 @@ Read it when a run hits one of those conditions; it is not required for a clean 
 | Adjusted valuation metric returns no rows | Non-adjusted used, asterisked in the row label and the note |
 | `get_valuation` by CATEGORY returns zero rows for a category the issuer plainly has | The inverse of the case above, and measured: `Shareholder Returns` and `Market Valuation` came back empty on an issuer whose market cap, EV, FCF yield and dividend yield all exist, while the same metrics requested by EXPLICIT NAME returned them. Category-first is still the right default; on an empty return, re-request the same metrics by name before concluding there is no coverage, and record which form succeeded in `warnings`. Four of the twelve locked tiles come out of those two categories, so this lands on the headline strip |
 | Line item returns no rows | Dropped at the Step 2 probe, listed in the report |
+| A plan model or valuation row has no entry in `raw_mcp.json` | `build_computed.py` drops the row (and prunes a margin whose numerator or denominator went with it), lists it in `dropped_rows` and names it in `warnings`; `check_contract.py` treats a dropped row as disclosed, not missing |
+| An older print has no close pair, or rates that cannot be derived | That print's cells print a dash, it is left out of the move band, and `warnings` names it (the newest print already dashed what its closes do not allow) |
+| No reaction row carries a print-day move (a new listing) | The section 9 rows are left out and the stats line says no print-day move is available; `move_band` is null; `warnings` says so |
 | Line has actuals but no forward consensus | Row kept; if no column can hold it, drop the row and say so |
 | Segment feed absent | Section prints the drivers alone, never a blank table |
 | Company does not guide at all | Guidance section says so; no empty grid |

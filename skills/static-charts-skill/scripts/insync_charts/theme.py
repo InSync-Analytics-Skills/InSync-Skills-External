@@ -81,7 +81,6 @@ DIVERGING = ["#9E3232", "#C48A8A", "#EDE7E4", "#FFFFFF", "#E4EBE7", "#8FB2A0", "
 SEQUENTIAL = ([("#" + c) for c in _BCH["sequential"]] if _BCH.get("sequential")
               else ["#FFFFFF", "#E4E9EE", "#C3CFDA", "#9BB0C2", "#6E8CA8", "#42648A", "#1F3A5F"])
 
-ESTIMATE_ALPHA = 0.55
 ESTIMATE_HATCH = (_BCH.get("estimate_hatch")
                   if isinstance(_BCH.get("estimate_hatch"), str) and _BCH.get("estimate_hatch")
                   else "///")
@@ -173,7 +172,6 @@ LOGO_FILE = _BRAND.get("masthead", {}).get("logo_file", "insync_logo.png")
 _MH = _BRAND.get("masthead", {})
 BRAND_PT = _MH.get("brand_size_half_points", 33) / 2.0
 COMPANY_PT = (_MH.get("company_size_ladder_half_points", [28])[0]) / 2.0
-MARK_W_PT = _MH.get("mark_px", {}).get("w", 59) * 0.75
 MARK_H_PT = _MH.get("mark_px", {}).get("h", 46) * 0.75
 
 MIN_TITLE_SCALE = 0.70

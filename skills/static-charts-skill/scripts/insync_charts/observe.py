@@ -121,9 +121,6 @@ def for_chart(spec, primitive: str) -> str:
     return ""
 
 
-PERIODS_PER_YEAR = {"quarter": 4, "month": 12, "year": 1, "half": 2}
-
-
 def periodicity(periods: Sequence[str]) -> int:
     if not periods:
         return 0
@@ -288,7 +285,7 @@ def _stack(spec, periods) -> str:
         return ""
     contrib = [(s.name, s.values[idx]) for s in spec.series
                if idx < len(s.values) and s.values[idx] is not None]
-    if not contrib:
+    if not contrib or len(contrib) < len(spec.series):
         return ""
     total = sum(v for _, v in contrib)
     top, tv = max(contrib, key=lambda kv: kv[1])

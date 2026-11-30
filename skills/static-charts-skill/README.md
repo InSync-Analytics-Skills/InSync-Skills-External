@@ -1,6 +1,6 @@
 # Static Charts
 
-*Version 1.9.4*
+*Version 1.9.10*
 
 ## What this skill does
 

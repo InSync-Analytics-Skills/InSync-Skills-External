@@ -1,6 +1,6 @@
 # Company Tear Sheet
 
-*Version 8.1.3*
+*Version 8.1.22*
 `SKILL VERSION` banner in every file under `references/`.
 
 ## What this skill does

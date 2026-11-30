@@ -14,7 +14,7 @@ from typing import Dict, List, Optional, Tuple
 import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
-from matplotlib.patches import Patch, Rectangle
+from matplotlib.patches import Patch
 
 from . import fmt, theme
 from .spec import ChartSpec
@@ -333,7 +333,7 @@ def masthead(fig: Figure, *, product: str, company: str = "", ticker: str = "",
         return y_bot + (height + min(h, height - 2 * pad_y * 0.5)) / 2.0
 
     left_top = block_top(left_h)
-    logo_right = _logo_left_of(fig, L + pad_x, y_bot, height, block_h=left_h)
+    logo_right = _logo_left_of(fig, L + pad_x, y_bot, height)
     _run(fig, logo_right, left_top, [
         ("InSync", theme.ORANGE, "bold", theme.SANS, fs_brand),
         (" Analytics", theme.INK, "normal", theme.SANS, fs_brand)])
@@ -357,8 +357,7 @@ def masthead(fig: Figure, *, product: str, company: str = "", ticker: str = "",
     return rule_y
 
 
-def _logo_left_of(fig: Figure, x_left: float, y_bot: float, band_h: float,
-                  block_h: Optional[float] = None) -> float:
+def _logo_left_of(fig: Figure, x_left: float, y_bot: float, band_h: float) -> float:
     path = _logo_path()
     gap = 0.011
     if path is None:
@@ -383,10 +382,6 @@ def _logo_left_of(fig: Figure, x_left: float, y_bot: float, band_h: float,
                                   box_alignment=(0.0, 0.5), frameon=False,
                                   pad=0.0, annotation_clip=False, zorder=6))
     return x_left + (target_px * (arr.shape[1] / native_px)) / fig_w_px + gap
-
-
-def trust_mark(fig: Figure, y: Optional[float] = None, scale: float = 1.0) -> float:
-    return _wordmark(fig, with_logo=True, y=y, scale=scale)
 
 
 def _wordmark(fig: Figure, with_logo: bool = True,

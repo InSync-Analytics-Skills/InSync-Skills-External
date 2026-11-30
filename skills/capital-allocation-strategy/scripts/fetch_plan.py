@@ -196,7 +196,7 @@ def main():
     _d0 = (datetime.date.today() - datetime.timedelta(days=30)).isoformat()
     e("   Consensus (HISTORY pull, never the plain/latest call): get_estimates ltcode=CF_P_109,CF_P_110,IS_P_128\n")
     e(f"     fiscal_period=<FY+1>,<FY+2> latest={{\"enabled\":false}} updatedate_start={_d0} updatedate_end=today limit=100\n")
-    e("     page until has_more=false; FactSet wrapper takes flat latest_enabled=false (retry the other form if refused);\n")
+    e("     page until has_more=false; some MCP gateways take flat latest_enabled=false (retry the other form if refused);\n")
     e("     a code+period with no rows: re-fetch once with a 120-day window -> raw_data.forward_estimates (keep BROKERCOUNT, UPDATEDATE)\n")
     e("   Management commentary: parse_document_content on the latest transcript -> 2-3 verbatim capital-allocation quotes\n")
     e("-" * 72 + "\n")

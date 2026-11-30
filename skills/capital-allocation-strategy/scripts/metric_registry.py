@@ -26,10 +26,10 @@ visibly different label.  There is no code path that yields one label with two v
 CONTRACT
 --------
   * register()  is called only by the compute layer.
-  * get()/fmt() RAISE on an unregistered key.  A missing metric is a build failure at development
+  * get() RAISES on an unregistered key.  A missing metric is a build failure at development
     time, never an "n/a" in a client PDF.
-  * unavailable() records a metric as explicitly unavailable WITH A REASON.  fmt() then returns
-    the disclosure string rather than a number, and the metric is reported as UNSCORED.
+  * unavailable() records a metric as explicitly unavailable WITH A REASON (reason() returns
+    it), and the metric is reported as UNSCORED.
   * The store is frozen before rendering; the renderer can read but not write, and performs no
     arithmetic of its own.
 
@@ -90,7 +90,6 @@ class MetricStore:
     def __init__(self):
         self._m = {}
         self._frozen = False
-        self._emissions = []
         self._labels = {}
 
 
@@ -126,13 +125,6 @@ class MetricStore:
         self._m[(metric_id, period, basis)] = _Metric(
             metric_id, period, basis, None, unit, "", "", "", "", "", label, False, reason)
 
-    def not_applicable(self, metric_id, framework, *, period="LFY", basis="reported",
-                       unit="$", label=None):
-        self.unavailable(metric_id, "Not applicable for this sector framework.",
-                         period=period, basis=basis, unit=unit, label=label)
-        self._m[(metric_id, period, basis)].reason = (
-            "Not applicable for the %s framework." % framework)
-
     @staticmethod
     def _validate(period, basis):
         if period not in PERIODS:
@@ -144,9 +136,6 @@ class MetricStore:
         self._frozen = True
         return self
 
-
-    def has(self, metric_id, period="LFY", basis="reported"):
-        return (metric_id, period, basis) in self._m
 
     def is_available(self, metric_id, period="LFY", basis="reported"):
         m = self._m.get((metric_id, period, basis))
@@ -181,27 +170,6 @@ class MetricStore:
         if basis in ("adjusted", "vendor"):
             quals.append(BASES[basis])
         return "%s (%s)" % (stem, ", ".join(quals)) if quals else stem
-
-    def fmt(self, metric_id, period="LFY", basis="reported", *, dash="n/a", decimals=None):
-        key = (metric_id, period, basis)
-        m = self._m.get(key)
-        if m is None:
-            raise MetricError("%s @%s:%s was never registered" % (metric_id, period, basis))
-        if not m.available:
-            out = m.reason
-        elif m.value is None:
-            out = dash
-        else:
-            out = _render(m.value, m.unit, decimals)
-        self._emissions.append((key, out))
-        return out
-
-
-    def audit(self):
-        by_label = {}
-        for key, text in self._emissions:
-            by_label.setdefault(self.label(*key), set()).add(text)
-        return {lab: sorted(v) for lab, v in by_label.items() if len(v) > 1}
 
     def coverage(self, required):
         if not required:
@@ -274,24 +242,6 @@ def _fx(v, d, pre="", signed=False):
     if t.startswith("-"):
         return MINUS + pre + t[1:]
     return ("+" if signed and t.strip("0.,") else "") + pre + t
-
-
-def _render(v, unit, decimals=None):
-    d = decimals
-    if unit == "x":
-        return _fx(v, 2 if d is None else d) + "x"
-    if unit == "%":
-        return _fx(v, 1 if d is None else d) + "%"
-    if unit == "pp":
-        return _fx(v, 1 if d is None else d, signed=True) + "pp"
-    if unit == "shares":
-        return _fx(v, 2)
-    if unit == "$":
-        a = abs(v)
-        s, u = (1e12, "T") if a >= 1e12 else (1e9, "B") if a >= 1e9 else (1e6, "M")
-        return _fx(v / s, 2, "$") + u
-    return _fx(v, 2 if d is None else d)
-
 
 
 CANONICAL = [

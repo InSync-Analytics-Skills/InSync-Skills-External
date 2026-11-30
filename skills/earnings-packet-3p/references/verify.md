@@ -39,7 +39,7 @@ outright under `--strict-precision`. Neither ever no-ops behind a green tick.
 A green pass 3 is worth something and is still not a proof. **It does NOT enforce table
 precision, and this is its one remaining hole:** the figure set holds the DISPLAY FORMS of
 computed values, so a note quoting `32.58x` beside a cell reading `32.6x` passes, and so does
-a section 10 item writing `3,277` beside a cell printing `$3.28B`. Only the manual read below
+a section 10 item writing `3,278` beside a cell printing `3,277`. Only the manual read below
 catches that, and it has caught it twice. Pass 3 reads section 10 as of 7.7.1; those figures
 are document-sourced by definition, so declare them in `document_figures` and write naturally,
 `$149 million` normalises to the `149` the scanner reads.
@@ -69,7 +69,7 @@ that opens the document a reader receives.
 7. **Delivered document** (`verify_delivered.py`), the only pass that opens the `.docx` and
    re-derives what the page prints, from the page: Dispersion Low <= Mean <= High; the guidance
    Position following from the printed band and printed estimate; `vs 1-yr` equalling printed
-   LTM over printed 1-year average; no row mixing `$B` with `$M` or a bare number; percentages
+   LTM over printed 1-year average; no column mixing M, B and T money cells; percentages
    at one decimal; the masthead ticker agreeing with the filename **and** with any
    `packet_computed.json` in the directory; ten numbered sections in order. It imports nothing
    from the renderer and reads no file the pipeline wrote, so it cannot inherit a mistake from

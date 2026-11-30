@@ -35,8 +35,10 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import run_math
+import kpi_rank
 
 SPINE = list(dict.fromkeys(lt for m in run_math.FINANCIAL_METRICS for lt in m["ltcodes"]))
+MARGIN_CODES = [lt + "-M" for lt in run_math.FINANCIAL_METRICS[1]["ltcodes"]]
 RATE_LIMIT_TOOLS = 25
 MAX_KPIS = 8
 KPI_FETCH = 12
@@ -48,6 +50,8 @@ KPI_TARGET_ROWS = 4
 TIERS = ("top_kpi", "company_kpi", "industry_kpi", "keyword")
 KEYWORDS = ("segment revenue, orders, bookings, backlog, volume, units, subscribers, members, "
             "stores, comparable sales, occupancy, utilization")
+RANK_KEYWORDS = "segment revenue, segment operating profit, " + KEYWORDS.split(", ", 1)[1]
+RANK_FETCH, RANK_CHUNKS = 20, 2
 _CCY_TOKENS = ("USD", "US$", "EUR", "GBP", "JPY", "KRW", "CNY", "RMB", "INR", "CHF", "CAD", "AUD",
                "HKD", "SEK", "NOK", "DKK", "BRL", "MXN", "ZAR", "TWD", "SGD")
 _COUNTRY_BY_REGION = {"US": "United States of America"}
@@ -261,7 +265,7 @@ def _kpi_candidates(d, st):
                 continue
             fx = _ccy_in_label(c["name"])
             seen.add(lt)
-            out.append({"ltcode": lt, "name": c["name"], "tier": tier,
+            out.append({"ltcode": lt, "name": c["name"], "tier": tier, "tags": c["tags"],
                         "foreign": bool(fx and rep_ccy and fx != rep_ccy)})
     return out, dropped
 
@@ -283,10 +287,6 @@ def _fetched_codes(d):
     return codes
 
 
-def _requested(st):
-    return list(st.get("requested") or [])
-
-
 def _qualifying(d, st, cands):
     per = st["period"]
     act, est = {}, {}
@@ -303,11 +303,107 @@ def _qualifying(d, st, cands):
     return act, est
 
 
+def _untagged(d):
+    """top_kpi came back empty: the shared KPI rule in kpi_rank.py picks the KPIs."""
+    return _resp(d, "kpis_top") is not None and not _lineitems(_one(d, "kpis_top", "search_lineitem"))
+
+
+def _sector(st):
+    res = st.get("resolved") or {}
+    return kpi_rank.detect_sector(res.get("industry"), res.get("insync_subindustry"))
+
+
+def _ranked(d, st):
+    """No KPI tags: every fetched candidate, ranked by kpi_rank.py. Spine lines are already on the scorecard."""
+    per = st.get("period")
+    cands = {c["ltcode"]: dict(c) for c in _kpi_candidates(d, st)[0]}
+    for lt in kpi_rank.sector_codes(_sector(st)):
+        if not _is_derived(lt):
+            cands.setdefault(lt, {"ltcode": lt, "name": lt, "tags": "", "foreign": False})
+    act, est = _qualifying(d, st, None)
+    val, src, seen, got = {}, {}, {}, []
+    for name in _kpi_fetch_names(d):
+        for tool in ("get_estimates", "get_actuals"):
+            for r in _rows(_one(d, name, tool)):
+                if isinstance(r, dict):
+                    got.append(dict(r, _kind="actual" if tool == "get_actuals" else "estimate"))
+                lt, v = r.get("LTCODE"), run_math.parse_mcp_value(r.get("VALUE"))
+                if lt not in cands or v is None:
+                    continue
+                seen.setdefault(lt, set()).add((tool, str(r.get("FISCALPERIOD"))))
+                if cands[lt]["name"] == lt and r.get("LINEITEM"):
+                    cands[lt]["name"] = r["LINEITEM"]
+                if _bare(r.get("FISCALPERIOD")) == _bare(per):
+                    val.setdefault(lt, v)
+                    if tool == "get_actuals" and r.get("SOURCE_DERIVED"):
+                        src[lt] = r["SOURCE_DERIVED"]
+    pool = [dict(c, has_consensus=lt in est, has_data=lt in act, value=val.get(lt), source=src.get(lt, ""),
+                 periods=len(seen.get(lt, ()))) for lt, c in cands.items() if lt not in SPINE]
+    res = st.get("resolved") or {}
+    return kpi_rank.rank_kpis(pool, res.get("industry"), res.get("insync_subindustry"),
+                              (st.get("facts") or {}).get("currency"), rows=got)
+
+
+def _take_prefetch(d):
+    if _resp(d, "kpis_industry") is None and os.path.isfile(_prefetch_path(d)):
+        with open(_prefetch_path(d), encoding="utf-8") as f:
+            pre = json.load(f)
+        with open(os.path.join(d, "responses", "kpis_industry.json"), "w", encoding="utf-8") as f:
+            json.dump(pre, f, ensure_ascii=False)
+        os.remove(_prefetch_path(d))
+
+
+def _rank_next(d, st, tid, per, pp):
+    """No KPI tags: fetch what kpi_rank.py needs - the sector list for a sector company, else the KPI
+    searches and an actual + consensus probe of every line they found. True when a call was printed."""
+    t, pend = st["ticker"], st.setdefault("kpi_fetches", {})
+
+    def fetch(name, codes, what):
+        pend[name] = codes
+        st["requested"] = list(dict.fromkeys(list(st.get("requested") or []) + codes))
+        _save_state(d, st)
+        _print_call(name, "%s %s" % (t, what), [
+            _call("get_actuals", ticker_id=str(tid), ltcode=",".join(codes), fiscal_period="%s,%s" % (per, pp), limit="100"),
+            _call("get_estimates", ticker_id=str(tid), ltcode=",".join(codes), fiscal_period=_bare(per),
+                  latest={"enabled": True, "limit": 1}, limit="100")], "No KPI tags: kpi_rank.py ranks these lines.")
+        return True
+    sector = [lt for lt in kpi_rank.sector_codes(_sector(st)) if lt not in SPINE and not _is_derived(lt)]
+    if sector and _resp(d, "kpi_extra_sector") is None:
+        codes = pend.get("kpi_extra_sector") or [lt for lt in sector if lt not in (st.get("requested") or [])]
+        if codes:
+            return fetch("kpi_extra_sector", codes, "sector KPIs")
+    if any(lt in _qualifying(d, st, None)[0] for lt in sector):
+        return False
+    _take_prefetch(d)
+    if _resp(d, "kpis_company") is None:
+        _print_call("kpis_tiers", "%s company and industry KPIs" % t, [
+            _call("search_lineitem", ticker_id=str(tid), queries="all", filter="company_kpi"),
+            _call("search_lineitem", ticker_id=str(tid), queries="all", filter="industry_kpi")], "No top_kpi tags.")
+        return True
+    if _resp(d, "kpis_keyword") is None:
+        _print_call("kpis_keyword", "%s KPI keyword sweep" % t,
+                    [_call("search_lineitem", ticker_id=str(tid), queries=RANK_KEYWORDS, limit="10")], "No top_kpi tags.")
+        return True
+    req = set(st.get("requested") or [])
+    new = sorted((c for c in _kpi_candidates(d, st)[0] if c["ltcode"] not in req and c["ltcode"] not in SPINE),
+                 key=kpi_rank._kind)
+    for foreign, base in ((False, "kpi_extra_rank"), (True, "fx_kpis_rank")):
+        for i in range(1, RANK_CHUNKS + 1):
+            name = base if i == 1 else "%s_%d" % (base, i)
+            if _resp(d, name) is not None:
+                continue
+            codes = pend.get(name) or [c["ltcode"] for c in new if c["foreign"] == foreign][:RANK_FETCH]
+            if codes:
+                return fetch(name, codes, "KPI candidates" + (" (foreign currency, alone)" if foreign else ""))
+            break
+    return False
+
+
 def kpi_mapping(d, st):
     cands, _ = _kpi_candidates(d, st)
     act, est = _qualifying(d, st, cands)
-    ordered = []
-    for tier in TIERS:
+    ordered = [dict(c, tier="ranked") for c in _ranked(d, st)["kpis"] if c["ltcode"] in act] if _untagged(d) else []
+    for tier in (() if _untagged(d) else TIERS):
         tc = [c for c in cands if c["tier"] == tier and c["ltcode"] in act]
         if tier != "top_kpi":
             tc = sorted(tc, key=lambda c: -est.get(c["ltcode"], -1))
@@ -673,6 +769,7 @@ def cmd_next(d, st):
         codes = SPINE + [c["ltcode"] for c in cands if not c["foreign"] and c["ltcode"] not in SPINE][:KPI_FETCH]
         if REVENUE_EX_ONE_OFF not in codes:
             codes = codes[:len(SPINE)] + [REVENUE_EX_ONE_OFF] + codes[len(SPINE):]
+        codes = codes[:len(SPINE)] + [m for m in MARGIN_CODES if m not in codes] + codes[len(SPINE):]
         st["requested"] = codes
         _save_state(d, st)
         lt = ",".join(codes)
@@ -684,7 +781,10 @@ def cmd_next(d, st):
             _call("get_valuation", ticker_id=str(tid), mode="NTM", metrics=chain, limit="12"),
             _call("get_guidance", ticker_id=str(tid), start_date="1y", limit="100", offset="0"),
             _call("get_market_data", ticker_id=str(tid), start_date=_iso(today - _dt.timedelta(days=14)),
-                  end_date=_iso(today), limit="100")])
+                  end_date=_iso(today), limit="100"),
+            _call("get_short_interest", ticker_id=str(tid), start_date="3m")],
+            "get_short_interest is FINRA data for US listings: an empty or error reply is fine, save it as "
+            "returned (the page then prints 'Short Interest: n/a').")
     i = 2
     while _resp(d, "guidance_page%d" % i) is not None:
         i += 1
@@ -702,17 +802,15 @@ def cmd_next(d, st):
             _call("get_actuals", ticker_id=str(tid), ltcode=",".join(fx), fiscal_period="%s,%s" % (per, pp), limit="100"),
             _call("get_estimates", ticker_id=str(tid), ltcode=",".join(fx), fiscal_period=_bare(per),
                   latest={"enabled": True, "limit": 1}, limit="100")])
+    if _untagged(d) and _rank_next(d, st, tid, per, pp):
+        return
     km, graded = kpi_mapping(d, st)
-    for tier in TIERS[1:]:
+    for tier in (() if _untagged(d) else TIERS[1:]):
         key = "kpis_" + tier.replace("_kpi", "")
         if graded >= KPI_TARGET_ROWS:
             break
-        if _resp(d, key) is None and tier == "industry_kpi" and os.path.isfile(_prefetch_path(d)):
-            with open(_prefetch_path(d), encoding="utf-8") as f:
-                pre = json.load(f)
-            with open(os.path.join(d, "responses", key + ".json"), "w", encoding="utf-8") as f:
-                json.dump(pre, f, ensure_ascii=False)
-            os.remove(_prefetch_path(d))
+        if tier == "industry_kpi":
+            _take_prefetch(d)
         if _resp(d, key) is None:
             if tier == "company_kpi":
                 return _print_call("kpis_tiers", "%s company and industry KPIs" % t, [
@@ -1118,7 +1216,6 @@ def cmd_save(d, st, name, path):
         obj, name = {"search_lineitem": company}, "kpis_company"
     with open(os.path.join(d, "responses", name + ".json"), "w", encoding="utf-8") as f:
         json.dump(obj, f, ensure_ascii=False)
-    parts = _split_tools(obj)
     st.setdefault("calls", []).append({"t": time.time(), "n": ntools, "name": name})
     st = _post_save(d, st, name, obj)
     _save_state(d, st)
@@ -1266,6 +1363,7 @@ def cmd_assemble(d, st):
         "get_estimates": _merge_payloads(*[_one(d, n, "get_estimates") for n in _kpi_fetch_names(d)]),
         "get_valuation": _one(d, "fetch", "get_valuation"),
         "get_market_data": _one(d, "fetch", "get_market_data"),
+        "get_short_interest": _one(d, "fetch", "get_short_interest"),
         "get_call_date": _one(d, "probe", "get_call_date"),
         "get_guidance": _merged_guidance(d),
         "get_document_tree": _one(d, "fetch2", "get_document_tree"),
@@ -1312,8 +1410,13 @@ def cmd_assemble(d, st):
         "document_attempts": [{"path": p["path"], "kind": p["kind"], "result": p["result"]}
                               for p in st.get("parsed") or []],
         "guidance_scope": "assembled by flash.py: every guidance page merged.",
+        "short_interest": {"tool": "get_short_interest", "saved_in": "fetch",
+                           "returned": mcp.get("get_short_interest") is not None},
     }
     prov["ticker_resolution"]["returned_ticker"] = prov["ticker_resolution"].pop("ticker")
+    if _untagged(d):
+        rk = _ranked(d, st)
+        prov.update(kpi_basis=rk["basis"], kpi_sector=rk["sector"], kpi_rank_warnings=rk["warnings"])
     if rel:
         prov["release_file"] = os.path.basename(rel)
     gsrc = facts.get("guidance_source") or "mcp"
@@ -1328,7 +1431,8 @@ def cmd_assemble(d, st):
     inp = {"ticker": st["ticker"], "period": st["period"], "prior_period": st["prior_period"],
            "call_date_iso": st.get("call_date"), "as_of": _iso(_today()),
            "insync_subindustry": res.get("insync_subindustry"), "guidance_source": gsrc,
-           "kpi_mapping": km, "provenance": prov, "mcp_responses": mcp}
+           "kpi_mapping": km, "provenance": prov, "mcp_responses": mcp,
+           "company_region": res.get("region"), "company_country": res.get("country") or facts.get("country")}
     home = _HOME_CCY.get(facts.get("country") or _COUNTRY_BY_REGION.get(res.get("region")) or "")
     if home:
         inp["home_currency"] = home
@@ -1610,7 +1714,8 @@ def cmd_verify(d, st, docx):
     print(text)
     print("-----------------------------------------------")
     print("NEXT: confirm the right company and quarter, that every row closes (actual - estimate = delta), "
-          "that units are intact, and that every number in the prose matches the table. Then deliver the file.")
+          "that units are intact (money cells share the band's unit), and that every number in the prose matches the "
+          "table by value ($22.97B in the prose = 22,970 under $M). Then deliver the file.")
     return 1 if bad else 0
 
 

@@ -68,20 +68,19 @@ def _negok_forms():
         half_up = decimal.Decimal(repr(x)).quantize(q, rounding=decimal.ROUND_HALF_UP)
         return {f'{half_up:,.{d}f}', f'{x:,.{d}f}'}
 
-    _scale = ((C.get('meta') or {}).get('money_scale') or 'B')
-
     def emit(v, fmt):
         if not isinstance(v, (int, float)) or isinstance(v, bool) or v >= 0:
             return
         a = abs(v)
         if fmt == '$M':
+            out.update(_forms(a * 1000.0, 0))
+            out.update(_forms(a, 0))
             out.update(_forms(a / 1000.0, 2))
             out.update(_forms(a / 1e6, 2))
             out.update(_forms(a, 2))
-        elif fmt == '$':
+        elif fmt in ('$', '$3'):
             out.update(_forms(a, 2))
-        elif fmt == '$3':
-            out.update(_forms(a, 2))
+            out.update(_forms(a / 1000.0, 2))
         elif fmt == '%':
             out.update(_forms(a, 1) | _forms(a, 2))
         elif fmt == '%2':
@@ -90,6 +89,8 @@ def _negok_forms():
             out.update(_forms(a, 2))
         elif fmt == 'k':
             out.update(_forms(a * 1000, 0))
+            out.update(_forms(a, 2))
+            out.update(_forms(a / 1000.0, 2))
         elif fmt == '#B':
             out.update(_forms(a, 2))
         else:
@@ -276,10 +277,20 @@ def pass_prose():
 
     MONEY_B = re.compile(r'\$\d[\d,]*(?:\.\d+)?B\b')
 
+    _PRN_VALS = set()
+    for _p in PRN:
+        try: _PRN_VALS.add(float(_bare(_p)))
+        except ValueError: pass
+
+    def _by_value_m(mb):
+        try: v = float(mb.strip('$B').replace(',', '')) * 1000.0
+        except ValueError: return False
+        return any(abs(p * d - v) <= max(5.0, d * 0.005) for p in _PRN_VALS for d in (1e-3, 1.0, 1e3, 1e6))
+
     def _scan_surface(where, txt):
         if _MONEY_SCALE == 'M':
             for mb in MONEY_B.findall(NOISE.sub(' ', str(txt))):
-                if mb.replace(',', '') not in _PRN_FLAT and _norm(mb) not in DOC:
+                if mb.replace(',', '') not in _PRN_FLAT and _norm(mb) not in DOC and not _by_value_m(mb):
                     bad.append((where, mb + ' (the page prints money in $M)'))
         for tok in scan(txt):
             if not known(tok): bad.append((where, tok))

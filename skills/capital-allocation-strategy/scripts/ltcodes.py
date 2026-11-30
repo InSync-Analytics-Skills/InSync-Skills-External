@@ -95,7 +95,11 @@ COMPANY_FALLBACKS = {
 ACQUISITION_LTCODES = ["CF_P_129", "CF_S_1783", "CF_S_151", "CF_S_240"]
 
 
-def acquisition_codes(extra=None):
+def acquisition_codes(extra=None, ignored=None):
+    """The verified acquisition codes plus any declared in meta.acquisition_codes. A declared
+    code that is not a CF_ line (a BS_ or IS_ code would put a balance or a margin into the cash
+    allocation bridge) is left out, not raised: it is added to `ignored` when a list is passed,
+    so the caller can print a warning, and the run continues on the verified set."""
     out = list(ACQUISITION_LTCODES)
     if not extra:
         return out
@@ -106,10 +110,9 @@ def acquisition_codes(extra=None):
         if not code:
             continue
         if not code.startswith("CF_"):
-            raise ValueError(
-                "acquisition code %r is not a cash-flow code. Acquisition consideration is a "
-                "CF_ line; a BS_ or IS_ code here would put a balance or a margin into the cash "
-                "allocation bridge. Re-run search_lineitem and take the CF_S_* row." % code)
+            if ignored is not None and code not in ignored:
+                ignored.append(code)
+            continue
         if code not in out:
             out.append(code)
     return out

@@ -138,7 +138,7 @@ them: a fetch gap (blocking) or a line brokers had not yet published (a coverage
 The sector's multiples: NTM, LTM, 1-yr average, 3-yr average, LTM vs each average.
 
 Averages are the mean of the daily LTM reading over the trailing window, state that in
-the note, not the header. **Do not print the min–max range beside each average**: it
+the note, not the header. **One last row, `Short Interest`**, spans the value columns: days to cover / % of float (as of the settlement date) and the change vs the prior report, from InSync `get_short_interest` (FINRA, US listings). The % is dropped for a non-US company (an ADR); no data prints `n/a`, or `n/a (US listings only)` for a non-US company. **Do not print the min–max range beside each average**: it
 doubles two column widths, forces them off right-alignment, and endpoints set by single
 days are weaker evidence than the mean beside them. Spread belongs in section 4.
 

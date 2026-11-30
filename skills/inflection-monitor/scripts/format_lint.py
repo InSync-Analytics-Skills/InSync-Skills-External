@@ -126,6 +126,20 @@ DRIVER_NEGATION = re.compile(
 TAG = re.compile(r"<[^>]+>")
 
 
+
+_MON = (r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|"
+        r"Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b\.?")
+_DATE_RE = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}\b"
+    r"|\b\d{1,2}/\d{1,2}/\d{2,4}\b"
+    r"|\b" + _MON + r"\s+\d{4}\b"
+    r"|\b\d{1,2}(?:st|nd|rd|th)?\s+" + _MON + r"(?:,?\s+\d{4})?"
+    r"|\b" + _MON + r"\s+\d{1,2}(?!\d)(?:st|nd|rd|th)?(?:,?\s+\d{4})?", re.I)
+
+
+def _strip_dates(s):
+    return _DATE_RE.sub(" ", s or "")
+
 def _hu(v, dp):
     if v != v or abs(v) == float("inf"):
         return ""
@@ -225,11 +239,13 @@ def engine_tokens(p) -> set:
         toks.add(str(int(f)) if float(f).is_integer() else str(f))
         for cut in SCALE_CUTS:
             if abs(f) >= cut / 1e3:
-                for dp in (1, 2):
+                for dp in (0, 1, 2):
                     toks.add(f"{f / cut:.{dp}f}".replace(",", ""))
                     toks.add(f"{abs(f) / cut:.{dp}f}".replace(",", ""))
                     toks.add(_hu(abs(f) / cut, dp))
 
+    for _mv in (p.get("money_values") or {}).values():
+        add(_mv)
     for key in ("accelerating", "decelerating", "deep_dive", "primary_context"):
         for r in p.get(key, []):
             add(r.get("name"))
@@ -765,7 +781,7 @@ def main():
                "document_id", "attributed_to_metric")
         for code, v in comm.items():
             if not isinstance(v, dict):
-                failures.append(f"commentary for {code} is not an attributed object; a "
+                warnings.append(f"commentary for {code} is not an attributed object; a "
                                 f"quotation without speaker, role, document and date is "
                                 f"dropped by the renderer and should not be supplied")
                 continue
@@ -781,7 +797,7 @@ def main():
                                 for m in NUMTOK.findall(blob)}
     for _tok in NUMTOK.findall(str(p.get("ticker") or "")):
         allowed.add(_tok.replace(",", "").rstrip("."))
-    page = numeric_tokens(text)
+    page = numeric_tokens(_strip_dates(text))
     orphans = sorted(t for t in page - allowed if len(t.replace("-", "")) > 0)
     orphans = [t for t in orphans if t not in {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9"}]
     if orphans:
@@ -791,7 +807,7 @@ def main():
     if args.chat and os.path.exists(args.chat):
         with open(args.chat, encoding="utf-8") as fh:
             chat = fh.read()
-        chat_orphans = sorted(t for t in numeric_tokens(chat) - allowed
+        chat_orphans = sorted(t for t in numeric_tokens(_strip_dates(chat)) - allowed
                               if t not in set("0123456789"))
         if chat_orphans:
             failures.append(
@@ -901,6 +917,9 @@ def main():
                    "Management Guidance", "What To Monitor Next",
                    "not investment advice", "InSync MCP"]:
         if needed.lower() not in flat.lower():
+            if needed == "Inflection Map" and (p.get("coverage") or {}).get("series_ranked") == 0:
+                warnings.append("no Inflection Map: nothing cleared the scoring gates")
+                continue
             failures.append(f"missing required section or disclosure: {needed!r}")
     if not any(t in flat.lower() for t in
                ("sources, guidance and methodology", "provenance and method")):
@@ -924,7 +943,7 @@ def main():
 
     cov = p["coverage"]
     if cov["series_ranked"] == 0:
-        failures.append("no series cleared the scoring gates; nothing to report")
+        warnings.append("no series cleared the scoring gates; the short note ships")
     if cov["series_ranked"] + cov["series_excluded"] != cov["series_scanned"]:
         failures.append("coverage counts do not reconcile")
 
@@ -984,7 +1003,8 @@ def main():
     rd = p.get("ranking_disclosure") or {}
     if rd:
         if not rd.get("weights") or not rd.get("rows"):
-            failures.append("ranking_disclosure is present but carries no weights or rows")
+            ((warnings if (p.get("coverage") or {}).get("series_ranked") == 0 else failures)
+             .append("ranking_disclosure is present but carries no weights or rows"))
         seen_pri = {}
         for key in ("headline_moves", "accelerating", "decelerating",
                     "primary_context", "deep_dive"):
@@ -2747,7 +2767,10 @@ def main():
     if "Source: company reports via InSync Analytics" not in _vis:
         failures.append("the source line is missing from the footer")
     if not re.search(r'<div class="brandline"><img class="logo" src="data:image/png;base64,[A-Za-z0-9+/=]{200,}', doc):
-        failures.append("the InSync logo is missing from the masthead")
+        _assets = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
+        (failures if any(os.path.exists(os.path.join(_assets, _n)) for _n in
+                         ("insync_mark_b64.txt", "insync_logo_b64.txt")) else warnings).append(
+            "the InSync logo is missing from the masthead")
     for _lab in ("Company:", "Reported Quarter:", "Data Source:"):
         if _lab in _mt:
             failures.append("the masthead repeats %r, which the title already states" % _lab)
