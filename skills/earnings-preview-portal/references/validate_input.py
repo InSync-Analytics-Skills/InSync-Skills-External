@@ -509,8 +509,8 @@ if True:
     _mk = _g(mcp, "market")
     _has_si = (isinstance(_mk, dict) and "short_interest" in _mk) or (isinstance(mcp, dict) and "short_interest" in mcp)
     if not _has_si:
-        notes.append("SHORT-INTEREST: no get_short_interest reply in mcp.market.short_interest; the valuation " +
-                     "card prints \"Short Interest: n/a\" (data-collection.md §3). Not an error.\n")
+        notes.append("SHORT-INTEREST: no get_short_interest reply in mcp.market.short_interest; the top " +
+                     "line prints no Short Interest part (data-collection.md §3). Not an error.\n")
     _id = _g(meta, "identity")
     _reg = [x for x in (_g(meta, "country"), _g(meta, "region"),
                         _g(_id, "country") if isinstance(_id, dict) else None,

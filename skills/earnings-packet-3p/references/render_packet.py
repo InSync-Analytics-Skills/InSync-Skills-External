@@ -979,8 +979,18 @@ def main():
             + ([mcoPara(MCOL1, MCO), mcoPara(MCOL2, MCO)] if MTWO else [mcoPara(MCOL1, MCO)])),
         TableCell(width=LW[2], verticalAlign=CENTER, margins={'top': 70, 'bottom': 70, 'left': MRL, 'right': MRR},
                   children=right_kids)])])
-    rule = Paragraph(spacing={'before': 40, 'after': 40}, border={'bottom': {'style': SINGLE, 'size': 12, 'color': MOR}},
-                     children=[TextRun(text='', font=MFT, size=4)])
+    top = [p for p in (('Last Close: ', F.closeText(G(C, 'last_close'))),
+                       ('Short Interest: ', F.siText(G(C, 'short_interest')))) if p[1]]
+    si_runs = []
+    for i, (k, v) in enumerate(top):
+        if i:
+            si_runs.append(TextRun(text=' · ', font=FT, size=18, color=MVAL))
+        si_runs += [TextRun(text=k, font=FT, size=18, bold=True, color=MVAL),
+                    TextRun(text=v, font=FT, size=18, color=MVAL)]
+    rb = {'bottom': {'style': SINGLE, 'size': 12, 'color': MOR}}
+    rule = (Paragraph(alignment=RIGHT, spacing={'before': 40, 'after': 40}, border=rb, children=si_runs)
+            if si_runs else Paragraph(spacing={'before': 40, 'after': 40}, border=rb,
+                                      children=[TextRun(text='', font=MFT, size=4)]))
     lr = G(M, 'last_reported')
     fields = [['Quarter ends', dmy(G(M, 'target_qend'))], ['Reports', dmy(G(M, 'call_date'))],
               ['Last reported', jstr(lr) + ' (' + re.sub(' [0-9]{4}\\Z', '', dmy(G(M, 'last_print_date')), count=1) + ')']]
@@ -1307,8 +1317,6 @@ def main():
                     {'w': vw[6], 'al': RIGHT, 'c': GY if (not hist3 or gzero(G(v, 'vs_3y_mean'), False)) else (GN if js_ge(G(v, 'vs_3y_mean'), 0) else RD)})
             vr.append(R([c1, c2, c3, c4, c5, c6, c7]))
         vw, vr = prune(vw, vr, {'minFill': 0, 'key': 'valuation'})
-        vr = list(vr) + [R([TC('Short Interest', {'w': vw[0], 'b': True}),
-                            TC(F.siText(G(C, 'short_interest')), {'w': sum(vw[1:]), 'span': len(vw) - 1})])]
         o.append(T(vw, vr, {'prune': False}))
         dn = dropNote('valuation')
         notes = G(N, 'notes')

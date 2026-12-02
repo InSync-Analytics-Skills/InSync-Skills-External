@@ -837,7 +837,22 @@ def buildTitleBar():
              borders={'top': {'style': SINGLE, 'size': 20, 'color': C.GOLD},
                       'bottom': none, 'left': none, 'right': none},
              margins={'top': 0, 'bottom': 0, 'left': 0, 'right': 0})])])
-    return [mastheadRow, spacer(60), orangeRule]
+    tl = jor(G(data, 'top_line'), {})
+    tlRuns = []
+    if jt(G(tl, 'last_close')):
+        tlRuns += [TextRun('Last Close: ', font=FONTS.BODY, size=18, color=C.GRAY_L, bold=True),
+                   TextRun(sanitize(jstr(G(tl, 'last_close'))), font=FONTS.BODY,
+                           size=18, color=C.GRAY_D)]
+    if jt(G(tl, 'short_interest')):
+        if tlRuns:
+            tlRuns.append(TextRun(' · ', font=FONTS.BODY, size=18, color=C.GRAY_D))
+        tlRuns += [TextRun('Short Interest: ', font=FONTS.BODY, size=18, color=C.GRAY_L, bold=True),
+                   TextRun(sanitize(jstr(G(tl, 'short_interest'))), font=FONTS.BODY, size=18,
+                           color=C.GRAY_D)]
+    topLine = (Paragraph(tlRuns, alignment=RIGHT,
+                         spacing={'before': 30, 'after': 0, 'line': 220, 'lineRule': 'exact'})
+               if tlRuns else spacer(60))
+    return [mastheadRow, topLine, orangeRule]
 
 
 

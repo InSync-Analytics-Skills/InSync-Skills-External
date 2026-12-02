@@ -1,13 +1,13 @@
 ---
 name: earnings-flash-skill
-version: 11.3.17
+version: 11.3.18
 description: "A one-page earnings flash written minutes after a company reports: the quick first read, or TL;DR, on the print. It shows what beat or missed, what matters, how guidance changed and what to watch next, in Word and PDF. Use it for any short or quick request about a reported quarter. For the full story of a quarter use Earnings Wrap; before results use Earnings Preview."
 ---
 
 # Earnings Flash
 
-**SKILL VERSION: v11.3.17 (InSync Analytics library)**. If asked "what version is this skill",
-reply exactly: `earnings-flash version v11.3.17`.
+**SKILL VERSION: v11.3.18 (InSync Analytics library)**. If asked "what version is this skill",
+reply exactly: `earnings-flash version v11.3.18`.
 
 A one-page first read on a company's quarter: what printed, what beat or missed, what matters
 next. Output is `{TICKER}_DOC_EARNINGS_FLASH_{YYMMDD_HHMMSS}.docx` plus a `.pdf` when LibreOffice
@@ -137,7 +137,8 @@ If you did not read the page text, say so. If a check printed `UNVERIFIED`, or y
 | Section | Built from |
 |---|---|
 | Masthead | company name, ticker, period, prepared and reported dates |
-| Last Close / Valuation | market data and NTM multiples (Python); the price in its own currency, multiples as InSync returns them, and when the price and financials differ in currency the line names both ("Price in USD; financials in CNY."); nothing is converted; then `Short Interest: 3.0 days / 3.79% of float (as of Oct 30, 2026)` (days only if non-US; `n/a` if none) |
+| Last Close · Short Interest | Python; one right-aligned line directly under the masthead, sitting on the orange rule: `Last Close: $351.18 · Short Interest: 2.8 days / 0.98% of float (as of Nov 13, 2026)`; price in its own currency, never converted; days only if non-US; no data = no Short Interest part |
+| Valuation | NTM multiples (Python), right-aligned below the orange rule, as InSync returns them; when price and financials differ in currency the line names both ("Price in USD; financials in CNY.") |
 | Flash Verdict, Investment Read, What Matters | your narrative |
 | Scorecard | Python: 4 financial rows + up to 5 KPIs, prior (A), current (A), current (E), Delta, Delta %, YoY, Beat/Miss. Money in the most common InSync unit (band); per-share, count, outlier rows: own unit on name |
 | Variant View, Guidance Snapshot or Forward View, Next Key Watch Items | your narrative |

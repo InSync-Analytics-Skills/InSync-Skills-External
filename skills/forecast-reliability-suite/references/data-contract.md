@@ -20,6 +20,7 @@ See `example_input.json` for a complete, working instance (a made-up company; ev
 | `hyperscaler` | obj | REQUIRED. `{"is": true/false/"unsure", "reason": str, "source": "override"/"model"}` (SKILL.md Step 2a). When `is` is true, `metrics[]` must carry `fcf`, `debt`, `cash` |
 | `kpi_universe` | [obj] | The Step 2 `top_kpi` search rows exactly as returned (`[]` for an untagged company). Every tagged line must be in `metrics[]` or `kpi_skipped`, else exit 5 `MISSING_TAGGED_KPI` |
 | `kpi_skipped` | [obj] | OPTIONAL. `{"ltcode", "reason"}` for a tagged line left out because InSync has no consensus history for it |
+| `saved_replies` | obj | OPTIONAL. File names (next to `input.json`) of the replies saved exactly as returned in Step 1 for the top line: `{"lookup": "search_tickerid.json", "short_interest": "short_interest.json", "latest_close": "latest_close.json"}`; those are also the defaults. A missing, unreadable or empty file never stops the render: that part of the line is left out |
 | `data_flags` | [str] | OPTIONAL. Your own run notes: fallbacks, resolved store defects, dropped guides, unit notes from `build_revision_trail.py`. Copied into `_metrics.json.data_flags` as "model note: ...", after the computed flags; never printed on the page |
 
 ## Metric
@@ -219,6 +220,18 @@ the matching `report_dates` entry.
 Echoed verbatim into `_metrics.json.consensus_asof` as the run's audit trail. This is the only field in the
 contract that can be checked against the outside world, which is why it exists: a consensus pulled from the
 wrong snapshot is internally consistent and passes every reconciliation check.
+
+## Top line (Last Close · Short Interest), read from saved replies
+The renderer reads the three `saved_replies` files; the model never types these figures.
+- Last Close: newest `date` row of `latest_close.json`, `adjusted_close` else `close`, 2 dp, in the row's
+  `currency` (USD `$`, HKD `HK$`, other ISO code plus a space), never converted.
+- Short Interest: newest `settlement_date` row of `short_interest.json`: `days_to_cover` 1 dp + " days",
+  then " / " + `pct_shares_outstanding` 2 dp + "% of float", then " (as of Mon D, YYYY)". Field names are
+  read case-insensitively. A non-US company (country/region in `search_tickerid.json`, matched on
+  `resolution.ticker_id`) drops the "% of float" part.
+- No usable short-interest row (or no days to cover / no date): no Short Interest part. No close: no
+  Last Close part. Neither: no line.
+- Echoed in `_metrics.json.top_line` (`last_close`, `short_interest`, `short_interest_status`, `is_us`).
 
 ## Reserved keys & CONFIG
 Metric keys `eps` (adjusted EPS) and `rev` (total revenue) are reserved — the headline fact and chart

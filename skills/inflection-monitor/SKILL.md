@@ -1,6 +1,6 @@
 ---
 name: inflection-monitor
-version: 4.59.19
+version: 4.59.21
 argument-hint: <TICKER> [QUARTER]
 description: "An inflection monitor that scans everything a company reports and flags only what changed: the lines where growth is accelerating or slowing. It shows whether each shift looks lasting or one-off and what to watch next quarter, in a two to four page PDF. No metric needs to be named first."
 ---
@@ -89,9 +89,14 @@ by whether each line is turning.
 ready to paste as one `tool_calls` list (at most five calls). Send each request exactly as
 printed, then `file <saved-path>` for its saved result, then run `plan` again. Repeat until
 `requests_remaining` is 0. `plan` schedules the resolver, the keyword sweep, the
-consensus probe (untagged company only), guidance, the earnings calendar and every
+consensus probe (untagged company only), guidance, the earnings calendar, the masthead's
+short interest (`get_short_interest`, `start_date="3m"`) and latest close (`get_market_data`,
+the last 14 days, `limit="20"`), both riding in a request already planned, and every
 `get_actuals` batch (explicit `limit`, never
-`fiscal_period="latest"`); you never work out what is left.
+`fiscal_period="latest"`); you never work out what is left. `file` stores those two replies
+under `short_interest/` and `last_close/`; an empty reply counts as fetched, and a failed one
+is planned once more and then dropped. A failed or empty call never stops the run: the line
+under the masthead just leaves that part out.
 - Send one request at a time and never two runs in parallel: the InSync account allows
   about 50 calls a minute in total. On "Rate limit exceeded" / `rate_limited`, or a server error (5xx, timeout after a split): wait 60 seconds and resend once. If it still fails, skip that call's optional section with a note and continue; stop and tell the user only if a core call (the company lookup or the company's main financial data) cannot be fetched.
 - A time limit applies to each call, not to the request. A call that timed out fails the
@@ -103,7 +108,7 @@ consensus probe (untagged company only), guidance, the earnings calendar and eve
   with `has_more`), re-run that call; never repair a file by hand. The same for a reply you
   saved with a copy error: delete nothing by hand, re-send the call and file the new result.
 - Every request `plan` prints is already sized so the app saves its reply to a file (filler
-  calls ride along, price pages when there is no data batch yet; `file` lists the price pages as skipped, which is expected). Send it exactly as printed.
+  calls ride along, price pages when there is no data batch yet; `file` lists the long price pages as skipped, which is expected). Send it exactly as printed.
 - A blocked file write never ends the run: retry it once with your file-writing tool; if it is
   still blocked, tell the user which write was blocked and ask them to allow it.
 - If both guidance arrays come back empty, call it again without `latest`:

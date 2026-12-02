@@ -1,6 +1,6 @@
 # Capital Allocation Analysis
 
-*Version 2.73.19*
+*Version 2.73.20*
 
 ## What this skill does
 

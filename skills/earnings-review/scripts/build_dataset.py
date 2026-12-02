@@ -13,13 +13,14 @@ Raw files (save each MCP response verbatim; one tool per file; names are read by
   raw/insync_estimates_post*.json   get_estimates history   raw/insync_guidance*.json       get_guidance
   raw/insync_probe_wide.json / insync_probe_latest.json      {"request": {...}, "response": {...}} for codes with no pre-print row
   raw/insync_search_lineitem_topkpi.json                     raw/insync_valuation*.json (NTM; _ltm, _ltm_1y, _ltm_3y)
-  raw/insync_short_interest.json     get_short_interest (optional; none, empty or failed -> n/a, never a stop)
+  raw/insync_short_interest.json     get_short_interest (optional; none, empty or failed -> no Short Interest part, never a stop)
   raw/insync_prices.json             get_market_data, adjusted closes for the ticker and IDX0001
+  raw/insync_last_close.json         get_market_data, company only, today - 14d to today (only when insync_prices has no close within 10 days)
 Usage: python build_dataset.py <workdir> --ticker SMH --ticker-id 99900 --period 3Q26 --next 4Q26 --fy FY26 --fy-period 2026
        --periods 3Q25,4Q25,1Q26,2Q26,3Q26 --base 3Q24,4Q24,1Q25,2Q25 --frozen 2026-09-16 --post 2026-09-21 [--prior-source 2Q26]"""
 import json, sys, os, glob, re, argparse, datetime as _dt
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from erlib import parse_value, parse_guide, fix_suffix, classify, currency_of, payload_rows, load_json, envelope, guarded, short_interest
+from erlib import parse_value, parse_guide, fix_suffix, classify, currency_of, payload_rows, load_json, envelope, guarded, short_interest, last_close_of
 from insync_layer import build as insync_build, reported_check, codes_of, load_actuals, load as load_rows, payload_errors
 import periods as PER, polarity as POL
 from version import VERSION
@@ -204,9 +205,9 @@ def main():
 
     sif = sorted(glob.glob(os.path.join(RAW, "insync_short_interest*.json")))
     try: si_obj = load_json(sif[0]) if sif else None
-    except Exception as e_: si_obj = {"status": "error"}; warn(f"short interest: raw/{os.path.basename(sif[0])} unreadable ({e_}); prints n/a")
+    except Exception as e_: si_obj = {"status": "error"}; warn(f"short interest: raw/{os.path.basename(sif[0])} unreadable ({e_}); Short Interest not printed")
     si = short_interest(si_obj, ident.get("region") or "", tid, a.ticker)
-    if si["status"] != "ok": warn(f"short interest: {'no raw/insync_short_interest.json' if si['status'] == 'not_fetched' else si['status'] + ' in raw/insync_short_interest.json'}; prints n/a")
+    if si["status"] != "ok": warn(f"short interest: {'no raw/insync_short_interest.json' if si['status'] == 'not_fetched' else si['status'] + ' in raw/insync_short_interest.json'}; Short Interest not printed")
 
     ipf = sorted(glob.glob(os.path.join(RAW, "insync_prices*.json")))
     price_source = "InSync adjusted close" if ipf else None
@@ -241,6 +242,22 @@ def main():
                 "closes": {s: [closes[s].get(dt) for dt in dates] for s in closes}, "volumes": {a.ticker: [vols.get(a.ticker, {}).get(dt) for dt in dates]} if a.ticker in vols else {},
                 "pre_date": None, "post_date": None, "day2_date": None, "asof_date": next((dt for dt in reversed(dates) if closes.get(a.ticker, {}).get(dt) is not None), None),
                 "buyback_avg_price": None, "price_currency": pccy_iso, "price_source": price_source}
+    last_close = None
+    _ad = reaction["asof_date"]
+    _fresh = lambda dt: bool(dt) and (_dt.date.fromisoformat(today[:10]) - _dt.date.fromisoformat(dt[:10])).days <= 10
+    if _ad and _fresh(_ad): last_close = {"date": _ad, "price": closes[a.ticker][_ad], "currency": pccy_iso, "source": "raw/insync_prices.json"}
+    else:
+        lcf = sorted(glob.glob(os.path.join(RAW, "insync_last_close*.json")))
+        try: _lc = last_close_of(payload_rows(load_json(lcf[0])), tid) if lcf else None
+        except Exception as e_: _lc = None; warn(f"last close: raw/{os.path.basename(lcf[0])} unreadable ({e_})")
+        if _lc:
+            _lccy = _lc[2] or pccy; _ls = 0.01 if _lccy in ("GBPence", "GBp", "GBX") else 1.0
+            last_close = {"date": _lc[0], "price": round(_lc[1] * _ls, 6), "currency": "GBP" if _ls == 0.01 else _lccy, "source": f"raw/{os.path.basename(lcf[0])}"}
+            if not _fresh(_lc[0]): warn(f"last close: newest close in raw/{os.path.basename(lcf[0])} is {_lc[0]}, more than 10 days before {today}; printed as is")
+        else:
+            warn(f"last close: no close within 10 days of {today} in raw/insync_prices.json (newest {_ad or 'none'}) and no raw/insync_last_close.json; "
+                 "send get_market_data {ticker_id, start_date:<today-14d>, end_date:<today>, limit:'20'} (company only) and save it as raw/insync_last_close.json, "
+                 "else the masthead line prints Short Interest alone (no line if it has no data either)")
     if pccy_iso != reporting_ccy: warn(f"prices in {pccy_iso}, financials in {reporting_ccy}: market cap and EV are taken from InSync, not from price x shares")
     FILL.append("reaction.pre_date/post_date/day2_date: set from the release timestamp (after-close -> pre = release day, post = next session)")
 
@@ -253,7 +270,7 @@ def main():
            "release": {"date": "", "display": "", "timing": ""}, "call": {"date": "", "display": ""}, "prepared": "",
            "consensus": {"frozen_source": "InSync", "frozen_date": a.frozen, "post_print_date": a.post, "cross_check": None},
            "consensus_probe": L["probe"], "kpi_universe": L["kpi_universe"],
-           "periods": periods, "base_periods": base, "metrics": metrics, "reaction": reaction, "valuation": val, "short_interest": si, "forward": L["forward"], "post_print_thin": L.get("post_print_thin", False),
+           "periods": periods, "base_periods": base, "metrics": metrics, "reaction": reaction, "valuation": val, "short_interest": si, "last_close": last_close, "forward": L["forward"], "post_print_thin": L.get("post_print_thin", False),
            "guidance_extra_rows": [], "facts": {}, "quotes": {}, "guide_verified": {}, "build_warnings": WARN, "fill_by_hand": FILL,
            "fy_guide": [{"label": f"{m['label']} ({FY_LAB})", "fmt": m["fmt"], "metric": k, "prior": m.get("guide_fy_prior"), "new": m.get("guide_fy_new"), "prior_raw": m.get("guide_fy_prior_raw"), "new_raw": m.get("guide_fy_new_raw"),
                          "prior_tag": a.prior_source, "new_tag": period, "ytd_text": "—"}

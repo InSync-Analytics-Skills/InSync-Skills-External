@@ -21,6 +21,8 @@ run.json, the commentary and the narrative.
         annual/           the plan's annual batches
         guidance/         get_guidance pages
         calls.json        get_call_date response
+        short_interest/   get_short_interest reply, as returned (masthead line)
+        last_close/       latest-close get_market_data reply, as returned (masthead line)
         commentary.json   step 4b (optional; required for a client note)
         narrative.json    the prose (publish only)
 
@@ -99,6 +101,14 @@ _YEAR = _re.compile(r"^(R\d*-)?(19|20)\d{2}$")
 def _kind(key, env):
     k = (key or "").lower()
     data = env.get("data") if isinstance(env, dict) else None
+    if k.startswith("get_short_interest") or (isinstance(data, list) and any(
+            isinstance(r, dict) and any(str(f).lower() == "settlement_date" for f in r)
+            for r in data)):
+        return "short_interest"
+    if k.startswith("get_market_data") or (isinstance(data, list) and data and all(
+            isinstance(r, dict) and {"date", "close"} <= {str(f).lower() for f in r}
+            and not ({"ltcode"} & {str(f).lower() for f in r}) for r in data)):
+        return "last_close" if _recent_close(env) else None
     if isinstance(env, dict) and isinstance(env.get("notes"), list) and any(
             _re.search(r"no kpi-tagged line items", str(n), _re.I) for n in env["notes"]) and (
             not data or (isinstance(data, dict) and set(data) <= {"all"})):
@@ -126,6 +136,82 @@ def _kind(key, env):
                 return "annual"
             return "responses"
     return None
+
+
+CLOSE_WINDOW_DAYS = 14
+TOPLINE_KINDS = ("short_interest", "last_close")
+
+
+def _recent_close(env):
+    """A get_market_data reply is kept as the latest close when it holds a row inside the
+    close window (or is empty or an error, which counts as the call answered); a long price
+    page with no recent row stays unfiled, as before."""
+    import datetime as _dt
+    data = env.get("data") if isinstance(env, dict) else None
+    if not isinstance(data, list) or not data:
+        return True
+    cut = (_dt.date.today() - _dt.timedelta(days=CLOSE_WINDOW_DAYS + 6)).isoformat()
+    for r in data:
+        if isinstance(r, dict):
+            d = next((str(v)[:10] for f, v in r.items() if str(f).lower() == "date"), "")
+            if d >= cut:
+                return True
+    return False
+
+
+def _topline_done(run, kind):
+    """True once the call has a stored success reply (empty data counts), or two stored
+    error replies, so a failed or empty call is never rescheduled forever."""
+    tried = 0
+    for f in _files(run, kind + "/*.json"):
+        tried += 1
+        try:
+            with open(f, encoding="utf-8") as fh:
+                st = (json.load(fh) or {}).get("status")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if st in (None, "success"):
+            return True
+    return tried >= 2
+
+
+def _topline_calls(run, tid):
+    import datetime as _dt
+    out = []
+    if not _topline_done(run, "short_interest"):
+        out.append({"tool_name": "get_short_interest",
+                    "tool_arguments": {"ticker_id": tid, "start_date": "3m"}})
+    if not _topline_done(run, "last_close"):
+        today = _dt.date.today()
+        out.append({"tool_name": "get_market_data",
+                    "tool_arguments": {"ticker_id": tid,
+                                       "start_date": (today - _dt.timedelta(
+                                           days=CLOSE_WINDOW_DAYS)).isoformat(),
+                                       "end_date": today.isoformat(), "limit": "20"}})
+    return out
+
+
+def _attach(reqs, extra, plan, tid):
+    """Add the masthead calls to a request already planned: a free slot, else a filler slot;
+    only when every planned call is filed does one request carry them alone, padded."""
+    for c in extra:
+        spots = [r for r in reqs if len(r["tool_calls"]) - r.get("repeats", 0) < 5]
+        if not spots:
+            pool = [{"tool_name": "get_actuals",
+                     "tool_arguments": {"ticker_id": tid, "ltcode": b,
+                                        "fiscal_period": plan["periods_csv"], "limit": "100"}}
+                    for b in (plan.get("batches") or [])[:8]] or _market_pad(tid)
+            pads = [{"tool_name": x["tool_name"], "tool_arguments": x["tool_arguments"]}
+                    for x in (pool * 4)[:4]]
+            reqs.append({"tool_calls": [c] + pads, "repeats": len(pads)})
+            continue
+        r = max(spots, key=lambda x: sum(_est_chars(y) for y in x["tool_calls"]))
+        real = len(r["tool_calls"]) - r.get("repeats", 0)
+        if len(r["tool_calls"]) >= 5:
+            r["tool_calls"].pop()
+            r["repeats"] = r.get("repeats", 0) - 1
+        r["tool_calls"].insert(real, c)
+    return reqs
 
 
 def _free(path):
@@ -229,7 +315,8 @@ def stage_file(run, paths):
         stem = os.path.splitext(os.path.basename(src))[0][-24:]
         for key, env in members:
             kind = _kind(key, env)
-            if kind is None or (isinstance(env, dict) and env.get("status") not in (None, "success")):
+            if kind is None or (isinstance(env, dict) and env.get("status") not in (None, "success")
+                                and kind not in TOPLINE_KINDS):
                 skipped.append({"file": src, "member": key or "(whole file)",
                                 "why": "unrecognised member" if kind is None
                                 else "status %s" % env.get("status")})
@@ -444,7 +531,8 @@ def _schedule(run, m, plan):
                          "tool_arguments": {"ticker_id": tid, "ltcode": b,
                                             "fiscal_period": plan["annual_periods_csv"],
                                             "limit": "100"}})
-    return _pack(sweeps + side, dense, plan, tid, defer=bool(sweeps))
+    return _attach(_pack(sweeps + side, dense, plan, tid, defer=bool(sweeps)),
+                   _topline_calls(run, tid), plan, tid)
 
 
 SPILL_TARGET = 75000
@@ -546,7 +634,8 @@ def _pack(side, dense, plan, tid, defer=False):
 
 
 FILED = ("responses/*.json", "annual/*.json", "guidance/*.json", "sweep/*.json",
-         "calls*.json", "resolve*.json", "discovered*.json", "kpi_probe/*.json")
+         "calls*.json", "resolve*.json", "discovered*.json", "kpi_probe/*.json",
+         "short_interest/*.json", "last_close/*.json")
 
 
 def _respill(reqs, plan, tid, level, run=None):
@@ -727,6 +816,15 @@ def _ingest_cmd(run, m):
     rv = _files(run, "resolve*.json")
     if rv:
         cmd += ["--resolve"] + rv
+    si = _files(run, "short_interest/*.json")
+    if si:
+        cmd += ["--short-interest"] + si
+    lc = _files(run, "last_close/*.json")
+    if lc:
+        cmd += ["--last-close"] + lc
+    for _k in ("region", "country"):
+        if m.get(_k):
+            cmd += ["--" + _k, str(m[_k])]
     _pr = _probe_state(run)
     if _pr.get("codes") and (_pr.get("answered") or _pr.get("answered_codes")):
         cmd += ["--annual-probed", ",".join(_pr["codes"] if _pr.get("answered")

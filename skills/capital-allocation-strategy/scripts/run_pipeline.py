@@ -32,7 +32,7 @@ from fetch_plan import match_sector
 
 _hr = CC._xr
 
-SKILL_VERSION = "v2.73.19"
+SKILL_VERSION = "v2.73.20"
 
 BANNED = {"strong", "disappointing", "impressive", "significantly", "robust", "notable",
           "unmatched", "beloved", "award-winning", "premium", "compelling", "best-in-class",

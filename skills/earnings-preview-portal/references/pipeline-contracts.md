@@ -26,8 +26,8 @@ populated example of any file, run the pipeline once and read what it writes.
   // getting an empty result, and say in the footer which codes were confirmed absent.
   "absent_confirmed": ["SD_P_1035", "IS_P_101|3Q25"],
   "region": "US",                     // OPTIONAL: the company `region` (or "country") off the
-                                      // accepted ticker-lookup row. Not US -> the short-interest
-                                      // row drops the % of float (an ADR); absent -> US form.
+                                      // accepted ticker-lookup row. Not US -> the top line's short
+                                      // interest drops the % of float (an ADR); absent -> US form.
   "currency_price": "HKD",            // ISO code the PRICE series is quoted in. Declare it when
                                       // the series carries no token and the issuer is non-USD:
                                       // it only sets the symbol the price prints with. Nothing
@@ -59,7 +59,7 @@ populated example of any file, run the pipeline once and read what it writes.
   "actuals": [rows], "guidance": [rows],
   "market": { "current":[], "yr_summary":[], "daily_30d":[], "reactions":[],
               "short_interest": {reply} },   // OPTIONAL: the get_short_interest reply saved whole
-                                              // (§3); absent/empty/error -> card prints n/a
+                                              // (§3); absent/empty/error -> no Short Interest part
   "valuation": { "current":[], "pe_summary":[], "pe_monthly":[] },
   "balance_sheet": [rows]
   // "peers" group RETIRED (Peer Comps card removed) - do not fetch it;
@@ -254,8 +254,7 @@ attribute it as a quote naming the call ("on the 2Q26 call management guided $2.
 spans are exempt from the number scan and listed for review.
 
 What it covers: the valuation card (with `dividend_yield` scaled to the percent the card
-shows, and the short-interest row: days to cover, % of float at 2 dp, change vs prior report and
-3-month trend at 1 dp), `earnings_setup`, every Summary Financials cell and sub-row cell, the dedicated
+shows, and the top line's short interest: days to cover, % of float at 2 dp), `earnings_setup`, every Summary Financials cell and sub-row cell, the dedicated
 revenue and EPS growth rows, every guide bound, every revisions bucket and delta, every
 evolution cell and reaction, every beat cell and average, the whisper, and the figures
 inside the text of the guides the document prints. Prose keeps its own format and is matched

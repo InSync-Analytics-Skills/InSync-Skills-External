@@ -78,7 +78,6 @@ def table(head, rows, widths, aligns=None, sub_heads=None, keep=False):
     ths = "".join(th(j, h) for j, h in enumerate(head)); body = ""; z = 0
     for r in rows:
         if isinstance(r, tuple) and r[0] == "band": body += f'<tr class="band"><td colspan="{len(head)}">{esc(r[1])}</td></tr>'; z = 0; continue
-        if isinstance(r, tuple) and r[0] == "span": body += f'<tr class="span"><td class="l">{r[1]}</td><td class="l" colspan="{len(head) - 1}">{r[2]}</td></tr>'; continue
         if isinstance(r, tuple) and r[0] == "sub": body += '<tr class="subrow">' + "".join(f'<td class="{aligns[j]}">{cell}</td>' for j, cell in enumerate(r[1])) + "</tr>"; continue
         cls = ' class="z"' if z % 2 == 1 else ""; z += 1
         body += f"<tr{cls}>" + "".join(f'<td class="{aligns[j]}">{cell}</td>' for j, cell in enumerate(r)) + "</tr>"
@@ -168,7 +167,11 @@ parts.append(f'''<table class="mast"><tr>
 <td class="rt"><div class="ew">{esc(cfg.get("product", "Earnings Review"))}</div>
 <div class="pr"><b>Prepared: </b>{esc(d["prepared"])}</div>
 <div class="pr"><b>Reported: </b>{esc(rel_disp())}</div></td>
-</tr></table><div class="orule"></div>''')
+</tr></table>''')
+_tc = T.get("top.close", DASH)
+_ts = T.get("si.text", DASH)
+_tl = " &middot; ".join(x for x in ((f'<b>Last Close:</b> {esc(_tc)}' if _tc not in (DASH, "", None) else ""), (f'<b>Short Interest:</b> {esc(_ts)}' if _ts not in (DASH, "", None) else "")) if x)
+parts.append((f'<div class="tline">{_tl}</div>' if _tl else "") + '<div class="orule"></div>')
 
 parts.append('<div class="sub dark">Share Price Reaction and Valuation</div>')
 R = d["reaction"]; RST = T.get("reaction.status", "ok")
@@ -188,8 +191,7 @@ for _lab, _key in (("Market cap", "market_cap_m"), ("EV", "ev_m")):
         _out = _x != 0 and (_ax / UFULL[U] >= 1e9 or mtx(abs(_x), U).strip("0.,") == "")
         _u = ("T" if _ax >= 1e12 else "B" if _ax >= 1e9 else "M" if _ax >= 1e6 else "K") if _out else U
         _rr[_j] = mtx(_x, _u); _rs[_j] = f"({SYM}{_sl(_u)})"
-_si = T.get("si.text", "n/a") + (f"; {T['si.chg']} vs prior report" if T.get("si.chg", DASH) != DASH else "")
-parts.append(table(_rh, [_rr, ("span", mn("Short Interest"), esc(_si))], _rw, aligns=["l"] + ["r"] * (len(_rh) - 1), sub_heads=_rs if any(_rs) else None, keep=True))
+parts.append(table(_rh, [_rr], _rw, aligns=["l"] + ["r"] * (len(_rh) - 1), sub_heads=_rs if any(_rs) else None, keep=True))
 VH = c.get("valuation_history") or {}
 VLAB = {"pe": ("P/E (adj.)", "val.pe_ntm"), "ev_ebitda": ("EV/EBITDA (adj.)", "val.ev_ebitda_ntm"), "pb": ("P/B", "val.pb"), "pe_gaap": ("P/E (reported)*", None),
         "ev_ebitda_gaap": ("EV/EBITDA (reported)*", None), "ev_sales": ("EV/Sales", None)}
@@ -382,7 +384,7 @@ if T.get("reaction.status") == "missing": ovs += " Share-price reaction not show
 if T.get("reaction.timing_assumed") and T.get("reaction.status") != "missing": ovs += " Release timing not confirmed: the reaction assumes an after-close release (pre = release-day close, post = next session)."
 if (d.get("reaction") or {}).get("price_source"): ovs += " Share prices are InSync adjusted closes (dividend and split adjusted); no volume."
 _SI = d.get("short_interest") or {}
-ovs += " Short interest from InSync get_short_interest (FINRA settlement data, US listings only; shares held short)" + ("; % of float not shown for a non-US company (InSync computes it on ordinary shares)" if (_SI.get("status") == "ok" and _SI.get("us") is False) else "") + "."
+if T.get("si.text", DASH) not in (DASH, "", None): ovs += " Short interest from InSync get_short_interest (FINRA settlement data, US listings only; shares held short)" + ("; % of float not shown for a non-US company (InSync computes it on ordinary shares)" if (_SI.get("status") == "ok" and _SI.get("us") is False) else "") + "."
 if (d.get("provenance") or {}).get("confirm_stale"): ovs += f" Reviewed although a later period has reported: {esc(d['provenance']['confirm_stale'])}."
 if NGD: ovs += " Not graded although InSync carries a consensus: " + "; ".join(f"{esc(_lab(k))} ({esc(v)})" for k, v in NGD.items() if k in M) + "."
 if gv: ovs += " Document figures in place of InSync: " + "; ".join(f"{esc(k)} {esc(', '.join(sorted(v, key=lambda p_: (p_[-2:], p_))))}" for k, v in gv.items()) + "."
@@ -412,6 +414,7 @@ p{margin:0 0 4px}
 .co{font-family:Georgia,"Liberation Serif",serif;font-weight:bold;font-size:14pt;color:__DARK__;margin:0;white-space:nowrap} .co .tk{color:__ORANGE__}
 .ew{font-family:Georgia,"Liberation Serif",serif;font-weight:bold;font-size:18pt;color:__DARK__;line-height:1.05}
 .pr{font-family:Georgia,"Liberation Serif",serif;font-size:9pt;color:__GREY__} .pr b{color:__ORANGE__}
+.tline{text-align:right;font-size:9pt;color:__LABEL__;margin:3px 0 0;line-height:1.2;white-space:nowrap} .tline b{color:__LABEL__}
 .orule{border-bottom:1.75pt solid __ORANGE__;margin:3px 0 7px;height:0}
 .ex{background:__EXBG__;border-left:2.5pt solid __ORANGE__;padding:7px 11px 8px 12px;margin:10px 0 8px;break-inside:avoid}
 .ex h3{font-size:9pt;color:__DARK__;margin:0 0 4px;font-weight:bold;letter-spacing:.3px}
@@ -436,7 +439,7 @@ table.data th.l,table.data td.l{text-align:left} table.data th.r,table.data td.r
 table.data td .mname{color:__DARK__;font-weight:600}
 table.data tr.subrow td{font-size:7.8pt;color:__LABEL__;padding-top:1.6px;padding-bottom:1.6px} .ind{padding-left:9px}
 tr.band td{background:__BAND__;font-weight:bold;font-size:7.4pt;color:__DARK__}
-table.data tr.z td{background:__ZEBRA__} table.data tr.span td{border-top:.25pt solid __RRULE__}
+table.data tr.z td{background:__ZEBRA__}
 .up{color:__GREEN__;font-weight:bold} .dn{color:__RED__;font-weight:bold} .tag{font-size:6.3pt;color:__GREY__;font-weight:normal}
 .src{margin-top:6px;border-top:.5pt solid __GRID__;padding-top:4px;font-size:6.2pt;color:__GREY__;line-height:1.3}
 """

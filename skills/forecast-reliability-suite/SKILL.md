@@ -1,13 +1,13 @@
 ---
 name: forecast-reliability-suite
-version: 7.12.16
+version: 7.12.17
 argument-hint: "[TICKER]"
 description: "A Forecast Reliability Suite, also called the Consensus Suite, that checks how far you can trust consensus for a company: how accurate analyst estimates and management guidance have been over the last eight quarters. It shows which numbers the Street usually gets too high or too low, whether management guides cautiously, and how much analysts disagree. Delivered as an interactive page and a PDF; it looks back and does not predict results."
 ---
 
 # Forecast Reliability Suite (Consensus Suite)
 
-**Version: 7.12.16**  ·  Requires `python3`, plus `reportlab` for the PDF (`--nopdf` skips it).
+**Version: 7.12.17**  ·  Requires `python3`, plus `reportlab` for the PDF (`--nopdf` skips it).
 
 > **Installed copies ship without the test bench** (self_check.py, check_gates.py, the frozen
 > fixtures; internal edition only). Producing a suite needs none of it. Never edit an installed copy.
@@ -95,6 +95,12 @@ One render call writes three files, named by ticker:
   report) above six cards. LEFT: Surprise by Quarter (8 quarters + Avg), Estimate Dispersion,
   Revision Momentum, Methodology (collapsed). RIGHT: Surprise History (chart/table), Guidance Track
   Record. Only CRITICAL data gaps raise a banner; routine notes ride in `_metrics.json.data_flags`.
+  One right-aligned line sits between the masthead and the orange rule (page and PDF):
+  `Last Close: $351.18 · Short Interest: 2.8 days / 0.98% of float (as of Nov 13, 2026)`, built by
+  the renderer from three saved replies (Step 1). Close: newest close, 2 dp, trading currency, never
+  converted. Short interest: newest `settlement_date` row, days to cover 1 dp, `pct_shares_outstanding`
+  2 dp; a non-US company (an ADR) shows days only. No usable short-interest row: the Short Interest
+  part is left out (no `n/a`); no close: the Last Close part is left out; neither: no line.
 - `TICKER_Forecast_Reliability_Suite.pdf`: the print twin from the same computed values (needs
   `reportlab`).
 - `TICKER_Forecast_Reliability_Suite_metrics.json`: a screening row, not a deliverable.
@@ -173,6 +179,16 @@ for the fiscal-year offset (a March year-end's `3Q24` ends 2023-12-31).
 **PULL THE REPORT DATES NOW, not at Step 5.** Step 3 windows every consensus pull on
 `report_date - 1 day`, so call `get_call_date(ticker_id, fiscal_period=<the 8 quarters +
 next_quarter>)` here. Step 5 still decides what to do with the dates.
+
+**Same request, 3 calls (top line):** send with that `get_call_date` call
+`{"tool_name":"get_short_interest","tool_arguments":{"ticker_id":"<id>","start_date":"3m"}}` and
+`{"tool_name":"get_market_data","tool_arguments":{"ticker_id":"<id>","start_date":"<today-14d>","end_date":"<today>","limit":"20"}}`
+(company only; the Step 5 price windows sit around old prints, so they never give a recent close).
+Save three replies exactly as returned, next to `input.json`: the Step 1 `search_tickerid` reply as
+`search_tickerid.json` (region for the line; also the `--resolve` file in Step 2),
+`short_interest.json` and `latest_close.json`. Never type a close or a short-interest figure: the
+renderer reads these files. A failed or empty call is saved as returned (or not saved) and the run
+goes on; that part of the line is simply left out.
 
 ### Step 2 — Discover the company's top KPIs
 `search_lineitem(ticker_id, queries="all", filter="top_kpi")`. `limit` on `search_lineitem` is
@@ -253,12 +269,13 @@ context, so ~20 sequential calls instead of ~8 batched ones roughly doubles the 
 output. The MCP caps a batch at **5 tool calls**.
 
 - **SAFE to batch:** `get_actuals`, `get_estimates`, `get_guidance`, `get_market_data`,
-  `get_call_date`, `get_valuation`, `get_document_tree`, `get_stock_split`.
+  `get_call_date`, `get_short_interest`, `get_valuation`, `get_document_tree`, `get_stock_split`.
 - **NEVER batch** (their output feeds the next call): `search_tickerid`, `search_lineitem`,
   `search_by_lineitem`, `parse_document_content`. Steps 1-2 stay sequential.
 
 | Batch | Calls |
 |---|---|
+| 0 (Step 1) | `get_call_date` + `get_short_interest` + latest-close `get_market_data` (3 calls) |
 | 1 | `get_actuals` (all metric codes, 8 quarters) + `get_guidance` p1 + `get_market_data` + windowed `get_estimates` x2 |
 | 2 | windowed `get_estimates` x5 (one per quarter, each with its own updatedate window) |
 | 3 | remaining windowed `get_estimates` + the plain cross-check + `get_estimates` for `next_quarter` + the Step 6 forward trail + `get_guidance` p2 |
@@ -525,7 +542,7 @@ Two controls are discipline, not code; nothing in the renderer can check them:
 
 | File | Open it when |
 |---|---|
-| `references/data-contract.md` | Step 7: every `input.json` field |
+| `references/data-contract.md` | Step 7: every `input.json` field, and the saved replies for the top line |
 | `references/example_input.json` | Step 7: a complete worked input (a made-up company) |
 | `references/metric-basis.md` | Step 2: basis rules, the per-sector LTCODE ladder, unit traps |
 | `references/data-defects.md` | Step 3: the two query modes disagree, or the consensus looks crossed |

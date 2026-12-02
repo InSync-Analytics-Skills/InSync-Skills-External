@@ -784,7 +784,7 @@ def cmd_next(d, st):
                   end_date=_iso(today), limit="100"),
             _call("get_short_interest", ticker_id=str(tid), start_date="3m")],
             "get_short_interest is FINRA data for US listings: an empty or error reply is fine, save it as "
-            "returned (the page then prints 'Short Interest: n/a').")
+            "returned (the page then leaves Short Interest off).")
     i = 2
     while _resp(d, "guidance_page%d" % i) is not None:
         i += 1

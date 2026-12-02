@@ -160,8 +160,8 @@ warns (§7.3).
 ### 8R. Document sections - per-section content and sources
 | Section | Content | Source |
 |---------|---------|--------|
-| Masthead | **FORMAT LOCKED** — gray outline box (#C9C9C9) on white; logo 59×46px left; "InSync Analytics" at 16.5pt + "Company (TKR) - Period" in Georgia; product name large Georgia bold right with orange "Prepared:" and "Expected Earnings Date:" labels; full-width 2.5pt orange rule below. Do NOT alter geometry, fonts, sizes or colors without explicit approval. Payload slots: `product_name`, `period` | payload + assets |
-| Market Snapshot | Price (as-of, plus short interest on the PRICE context line: `SI 3.0d / 3.79%`; non-US company `SI 4.6d`; none `SI n/a`, non-US `SI n/a (US listings only)`), Mkt Cap, 52W Position, Next Earnings, FY1+FY2 EPS Gr. Multiples live ONLY in the Valuation bar | **computed.json** |
+| Masthead | **FORMAT LOCKED** — gray outline box (#C9C9C9) on white; logo 59×46px left; "InSync Analytics" at 16.5pt + "Company (TKR) - Period" in Georgia; product name large Georgia bold right with orange "Prepared:" and "Expected Earnings Date:" labels; full-width 2.5pt orange rule below, with the `top_line` (`Last Close: … · Short Interest: …`, 9pt body font, right-aligned; the Short Interest part only when there is data) directly above the rule in place of the old gap. Do NOT alter geometry, fonts, sizes or colors without explicit approval. Payload slots: `product_name`, `period` | payload + assets |
+| Market Snapshot | Price (as-of), Mkt Cap, 52W Position, Next Earnings, FY1+FY2 EPS Gr. Multiples live ONLY in the Valuation bar | **computed.json** |
 | Business Overview | 3-4 sentences | AI prose |
 | Key Financials | Up to 7 rows incl. Gross Margin | **computed.json** |
 | Operational KPIs | Up to 6 rows with Tier (T1 or S), vs Est, Y/Y, Trend | **computed.json** + model trend labels |

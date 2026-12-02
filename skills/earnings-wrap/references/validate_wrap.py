@@ -102,6 +102,35 @@ def consensus_dates(html):
             hits.append(t[:160])
     return hits
 
+_SI_CLOSE = r"Last Close: [^\s\d]*\s?[\d,]+\.\d{2}"
+_SI_PART = (r"Short Interest: [\d,]+\.\d days(?: / [\d,]+\.\d{2}% of float)?"
+            r" \(as of [A-Z][a-z]{2} \d{1,2}, \d{4}\)")
+_SILINE = re.compile(r"^(?:%s · %s|%s|%s)$" % (_SI_CLOSE, _SI_PART, _SI_CLOSE, _SI_PART))
+
+def siline_check(html):
+    iss = []
+    for tb in re.findall(r'<table class="data[^"]*">.*?</table>', html, flags=re.S):
+        for td in re.findall(r"<td[^>]*>(.*?)</td>", tb, flags=re.S):
+            if re.sub(r"<[^>]+>", "", td).strip().lower() == "short interest":
+                iss.append("TOP LINE: a 'Short interest' table row is back; short interest prints "
+                           "only on the line under the masthead")
+                break
+    lines = re.findall(r'<div class="siline">(.*?)</div>', html, flags=re.S)
+    if len(lines) > 1:
+        return iss + ["TOP LINE: more than one Last Close / Short Interest line (%d)" % len(lines)]
+    if not lines:
+        if re.search(r"Short Interest:|Last Close:", re.sub(r"<[^>]+>", " ", html)):
+            iss.append("TOP LINE: Last Close / Short Interest text printed outside its line")
+        return iss
+    if not re.search(r'</table>\s*<div class="siline">.*?</div>\s*<div class="orule">', html,
+                     flags=re.S):
+        iss.append("TOP LINE: the Last Close / Short Interest line must sit between the masthead "
+                   "and the orange rule")
+    t = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", lines[0])).strip()
+    if not _SILINE.match(t):
+        iss.append("TOP LINE: malformed Last Close / Short Interest line: %r" % t)
+    return iss
+
 def wrap_eval(html):
     iss = []
     x = re.sub(r'<style[^>]*>.*?</style>', ' ', html, flags=re.S | re.I)
@@ -116,6 +145,7 @@ def wrap_eval(html):
         if not hit: iss.append("MISSING section: " + s)
         else: pos.append(hit[0])
     if pos != sorted(pos): iss.append("SECTIONS OUT OF ORDER")
+    iss.extend(siline_check(x))
     for cls in re.findall(r'<table class="([^"]*)"', x):
         if cls not in ("kv", "data", "data rev", "data react", "mast"):
             iss.append("NON-WHITELIST table: " + cls)
@@ -890,8 +920,10 @@ LAYERS = [("house_asserts", house_asserts), ("format_lint", format_lint),
 def validate(html, css_src=None):
     out = {}
     html = html.replace("\u2212", "-")
+    bare = re.sub(r'<div class="siline">.*?</div>', " ", html, flags=re.S)
     for name, fn in LAYERS:
-        out[name] = fn(html, css_src) if name == "palette_lint" else fn(html)
+        out[name] = (fn(html, css_src) if name == "palette_lint" else
+                     fn(html) if name in ("house_asserts", "wrap_eval") else fn(bare))
     return out
 
 if __name__ == "__main__":

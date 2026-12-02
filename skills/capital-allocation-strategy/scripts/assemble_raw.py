@@ -4,7 +4,7 @@
     python scripts/assemble_raw.py raw_data.json SLOT=FILE[#MEMBER] [SLOT=FILE[#MEMBER] ...]
 
 SLOT is a raw_data key (actuals_annual, actuals_quarter, actuals_quarterly, peer_call,
-forward_estimates, ...). FILE is a reply saved exactly as returned: one result ({"status", "data",
+forward_estimates, resolver, market_close, short_interest, ...). FILE is a reply saved exactly as returned: one result ({"status", "data",
 "meta"}), a multi-call reply ({"get_actuals": {...}, "get_actuals_2": {...}}), or the app's
 saved tool-result text holding that JSON. #MEMBER picks one result of a multi-call reply; without
 it every result in the file joins the slot. Each slot becomes a list of result pages, which the

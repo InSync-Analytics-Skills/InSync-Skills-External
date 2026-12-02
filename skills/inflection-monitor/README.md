@@ -1,6 +1,6 @@
 # Inflection Monitor
 
-*Version 4.59.19*
+*Version 4.59.21*
 
 ## What this skill does
 
@@ -8,7 +8,7 @@ It shows what changed in a company's reported momentum this quarter. It reads ev
 
 The output is one file: a branded PDF note of two to four pages (the page budget scales with how much inflected). The note separates what moved from what it means. It keeps the company's formal guidance apart from management commentary and from InSync's continuation levels, and it ends with what to watch next quarter.
 
-Every figure comes from the InSync MCP and is computed by the bundled Python engine, so two runs of the same data produce the same note. The note does not compare results with consensus, valuation or share prices.
+Every figure comes from the InSync MCP and is computed by the bundled Python engine, so two runs of the same data produce the same note. The note does not compare results with consensus, valuation or share prices; the only market figures are the last close and short interest (days to cover and percent of float, US listings), printed for reference in one line under the header.
 
 ## How to use it
 

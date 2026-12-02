@@ -1,6 +1,6 @@
 ---
 name: earnings-review
-version: 2.0.25
+version: 2.0.27
 description: "A post-earnings review that grades a reported quarter line by line against pre-results consensus and the company's guidance. It picks out the three to five changes that matter, KPI trends, new guidance against expectations, valuation and shifts in management tone, in a four to five page PDF. For the story of the quarter use Earnings Wrap; for a quick read use Earnings Flash."
 argument-hint: TICKER [nQyy]
 ---
@@ -15,9 +15,11 @@ list of `{tool_name, tool_arguments}`, ≤5 per request); prices from InSync `ge
 non-advisory analyst material: a human analyst reviews it before it circulates. Quarterly and half-year filers; any reporting currency.
 
 ## Document (locked order; the renderer draws it, the validator enforces it)
-Masthead · **Share Price Reaction and Valuation** (release date + pre/post-market, call date, pre/post price, change vs the market index,
-market cap, EV, P/E and EV/EBITDA NTM; no clock times, no dates on prices; one Short Interest row: latest days to cover / % of float
-(as of settlement date) and change vs prior report, % dropped for a non-US company, `n/a` when none) · **Valuation versus Own History** (NTM, LTM,
+Masthead, then one right-aligned line above its orange rule: `Last Close: $351.18 · Short Interest: 2.8 days / 0.98% of float (as of Nov 13, 2026)`
+(newest InSync close in the trading currency, never converted; latest settlement row as returned; % dropped for a non-US company; no usable
+short-interest row → no Short Interest part (no `n/a`); no close → Short Interest alone; neither → no line; script-built, never typed) · **Share Price Reaction and Valuation** (release
+date + pre/post-market, call date, pre/post price, change vs the market index, market cap, EV, P/E and EV/EBITDA NTM; no clock times, no dates
+on prices) · **Valuation versus Own History** (NTM, LTM,
 1Y/3Y LTM averages, 3Y range) · **THE PRINT** (3-5 one-liners) · **Analytical Summary** (box "INITIAL THOUGHTS ON RESULTS":
 3-5 bullets, factual bold lead-in + two sentences: what changed, why it matters) · **KPI Scorecard** (actual, consensus,
 beat/(miss), guide, vs guide midpoint, comment; Primary KPI tagged; graded basis tagged) · **What Changed** (the same 3-5 changes,

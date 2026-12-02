@@ -157,6 +157,7 @@ REFERENCE_LABELS = {
     "sources,guidanceandmethodology",
 }
 
+SI_LINE = re.compile(r'(?is)<div class="siline">.*?</div>')
 SRC_CELL = re.compile(r'(?is)<td class="src">.*?</td>')
 SRC_SPAN = re.compile(r'(?is)<span class="src-text">.*?</span>')
 
@@ -461,6 +462,7 @@ def engine_tokens(p) -> set:
         add(e.get("name"))
         add(e.get("reason"))
     add(p.get("company"))
+    add((p.get("top_line") or {}).get("text"))
     for v in p.get("coverage", {}).values():
         add(v)
     for v in p.get("constants", {}).values():
@@ -1601,7 +1603,7 @@ def main():
                 "- say the panel returned nothing in the note instead"
                 % " / ".join(x for x in hdr[:4] if x))
 
-    _precision_text = visible_text(doc)
+    _precision_text = visible_text(SI_LINE.sub(" ", doc))
     for _x in (p.get("excluded") or []):
         if _x.get("unparsed") and _x.get("reason"):
             _precision_text = _precision_text.replace(str(_x["reason"]), " ")

@@ -37,7 +37,13 @@ ETR `IS_P_121`, R&D `IS_P_135`, D&A `IS_P_111`, SBC `IS_P_151`.
 ## Files
 - `scripts/ltcodes.py` - the single source of truth for the fetch list + code names.
 - `scripts/fetch_plan.py` - offline planner (ltcodes + sector profile + periods).
-- `scripts/compute_capalloc.py` - deterministic math + ratings + QC. `compute(raw)->dict`.
+- `scripts/compute_capalloc.py` - deterministic math + ratings + QC. `compute(raw)->dict`. Also
+  `top_line(raw)` -> `meta.top_line`: the masthead's `Last Close · Short Interest` line, read from
+  the saved replies in `raw_data.market_close` (get_market_data), `raw_data.short_interest`
+  (get_short_interest, start_date "3m") and `raw_data.resolver` (search_tickerid: US / non-US).
+  No usable short-interest row drops that part; no close either drops the line.
+  `fill_market(raw)` (run first by `compute`) sets `market.price` / `price_date` / `price_currency`
+  from the newest row of `raw_data.market_close` (get_market_data, start_date "14d", limit "20").
 - `scripts/forward_consensus.py` - picks one FY+1/FY+2 consensus row per line item and period
   from `raw_data.forward_estimates` (estimates HISTORY pull, never the plain/latest call): the
   newest row with at least half the deepest panel's brokers; rows without `BROKERCOUNT` or

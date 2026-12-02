@@ -8,7 +8,7 @@ file from it (a built-in copy is used only when the file is missing, with a warn
 |---|---|
 | Page | US Letter, 0.5in side and top margins, 0.62in bottom (footer stamped by `render_pdf.py`) |
 | Body | Calibri (Carlito/Arial fallback) 9.7pt, line-height 1.28, ink `1A1A1A` |
-| Masthead | three cells in a `C9C9C9` box: logo 59×46px · "InSync Analytics" 16.5pt Georgia with orange `InSync` · "Company (TICKER) - nQyy" Georgia bold on brand.json's size ladder (14pt down to 10pt, measured; below the floor the line wraps and the brand line takes the two-line size; never truncated), ticker orange · right: product 18pt Georgia bold, "Prepared:" / "Reported:" 9pt with orange labels; 1.75pt orange rule under the block |
+| Masthead | three cells in a `C9C9C9` box: logo 59×46px · "InSync Analytics" 16.5pt Georgia with orange `InSync` · "Company (TICKER) - nQyy" Georgia bold on brand.json's size ladder (14pt down to 10pt, measured; below the floor the line wraps and the brand line takes the two-line size; never truncated), ticker orange · right: product 18pt Georgia bold, "Prepared:" / "Reported:" 9pt with orange labels; then one right-aligned 9pt Calibri dark-grey line "**Last Close:** … · **Short Interest:** …" directly under the box (each part only when it has data; no line when neither); 1.75pt orange rule under that line |
 | Section heading | 12.5pt bold Calibri, 1.5pt orange rule beneath, 20px above, 7px below, never orphaned from the block that follows |
 | Sub-label | "Share Price Reaction and Valuation": 9.5pt bold black |
 | Callout boxes | THE PRINT and INITIAL THOUGHTS ON RESULTS: fill `F6F3EE`, 2.5pt orange left border, 9pt uppercase title, 9.3pt bullets with orange markers |

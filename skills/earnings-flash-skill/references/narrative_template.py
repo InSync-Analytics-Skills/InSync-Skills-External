@@ -427,7 +427,7 @@ def fact_sheet(computed, inp, company_name=None):
         "prior_period": computed.get("priorPeriod"), "reported": computed.get("earningsDate"),
         "last_close": (computed.get("marketPrices") or {}).get("lastClosePrice"),
         "valuation": computed.get("valuationLine"),
-        "short_interest": (computed.get("shortInterest") or {}).get("text") or "Short Interest: n/a",
+        "short_interest": (computed.get("shortInterest") or {}).get("text") or "",
         "guidance_source": gsrc,
         "rows": rows, "bench": computed.get("benchMetrics") or [], "guidance": guides, "forward": fwd,
         "guidance_dropped": dropped,
@@ -555,7 +555,7 @@ def render_sheet(s):
         out += ["  %s %s: %s" % (f["period"], f["ltcode"], f["value"]) for f in s["forward"]]
     out += ["", "Last close %s | Valuation: %s" % (s["last_close"], s["valuation"] or "none"),
             "%s  (printed in the header by Python; shares are 'held short', never 'sold short' or "
-            "'shorted'; no buy/sell reading)" % s.get("short_interest", "Short Interest: n/a")]
+            "'shorted'; no buy/sell reading)" % (s.get("short_interest") or "Short Interest: none (not shown)")]
     for w in s["warnings"]:
         out.append("WARNING: " + w[:220])
     return "\n".join(out)

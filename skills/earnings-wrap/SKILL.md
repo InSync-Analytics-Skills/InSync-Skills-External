@@ -1,12 +1,12 @@
 ---
 name: earnings-wrap
-version: "7.13.24"
+version: "7.13.25"
 description: "An earnings wrap that tells the story of a quarter already reported: how the company did, what surprised, what drove it, how guidance and expectations moved, what management said and what matters now. Delivered as a three-page PDF. For a line-by-line grade use Earnings Review; for a quick first read use Earnings Flash."
 ---
 
 # Earnings Wrap
 
-**Version: 7.13.24**  ·  Requires `python3` + `weasyprint` (`pip install weasyprint`).
+**Version: 7.13.25**  ·  Requires `python3` + `weasyprint` (`pip install weasyprint`).
 
 This file is the complete operating manual for a normal build. Open a `references/` file only when a gate
 tells you to, or when a line here sends you there. `references/BUILD.md` holds the detail behind every rule
@@ -150,11 +150,15 @@ company's main financial data) cannot be fetched.
    ON the call.
 7. `get_valuation` (NTM) and `get_market_data` → post-print price, the reaction-session move, the 52-week range.
    All CURRENT market and valuation figures sit on ONE as-of date (the hero price date); print-window prices are
-   historical and carry their own dates. In the same batch, `get_short_interest` (`ticker_id`,
-   `start_date: "3m"`): paste the reply WHOLE into `shortInterest` (leave it out if the call fails after
-   one retry). The renderer prints it as ONE `Short interest` row in Section 10 (days to cover / % of
-   float, as-of date, change versus prior report; days only for a non-US region; `n/a` with no data).
-   Never type it, it never blocks, and `sources` names `get_short_interest` (BUILD.md "Short interest").
+   historical and carry their own dates. In the same batch (5 calls at most; move a call to the next
+   batch if it would pass 5), `get_short_interest` (`ticker_id`, `start_date: "3m"`) and a second
+   `get_market_data` (`ticker_id`, `start_date` = today minus 14 days, `end_date` = today, `limit: "20"`):
+   paste the replies WHOLE into `shortInterest` and `lastClose` (leave a key out if its call fails after
+   one retry). The renderer prints them as ONE right-aligned line between the masthead and the orange
+   rule: `Last Close: $351.18 · Short Interest: 2.8 days / 0.98% of float (as of Nov 13, 2026)`
+   (days only for a non-US company; no usable short-interest data, no Short Interest part; no close,
+   no Last Close part; neither, no line). Never type it,
+   it never blocks, and `sources` names `get_short_interest` (BUILD.md "Last Close · Short Interest line").
 8. Section 8 and the tone shift come from `get_guidance`'s `outlook` array, the earnings release and the
    transcript: `get_document_tree(ticker_id, latest=true)` returns InSync-hosted file paths and
    `parse_document_content(file_paths=[...], user_prompt="...")` reads them.

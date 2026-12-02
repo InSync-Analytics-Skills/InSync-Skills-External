@@ -922,7 +922,16 @@ def title_band(doc, meta):
         r = p.add_run(val); r.font.name = FONT
         r.font.size = Pt(8.5); r.font.color.rgb = MUTED
 
-    _orange_rule(doc, color="E8850C", sz=16)
+    rule = _orange_rule(doc, color="E8850C", sz=16)
+    parts = [x for x in ((meta.get("top_line") or {}).get("parts") or []) if x and x[1]]
+    if parts:
+        rule.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    runs = []
+    for i, (lab, val) in enumerate(parts):
+        runs += ([(" · ", False)] if i else []) + [(lab, True), (str(val), False)]
+    for txt, bold in runs:
+        rr = rule.add_run(txt); rr.bold = bold; rr.font.name = SANS
+        rr.font.size = Pt(9); rr.font.color.rgb = SLATE
 
 
 def _methodology_dims(C=None):

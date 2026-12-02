@@ -619,27 +619,31 @@ _SI_MON = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct',
 
 
 def siText(si):
-    """The section 7 short-interest cell from packet_computed.json `short_interest`
-    (SHORT_INTEREST_SPEC.md); an older input has none and prints n/a. Values as InSync returns
-    them: days to cover at 1 dp, per cent of float at 2 dp, the change vs the prior report
-    signed at 1 dp. The per cent is dropped for a non-US company (an ADR: InSync computes it on
-    the ordinary shares) and where InSync returns none."""
+    """The Short Interest value on the top line, from packet_computed.json `short_interest`
+    (SI_TOP_LINE_SPEC.md); an older input has none. Values as InSync returns
+    them: days to cover at 1 dp, per cent of float at 2 dp. The per cent is dropped for a
+    non-US company (an ADR: InSync computes it on the ordinary shares) and where InSync
+    returns none. None when there is no usable row: the line then carries no Short Interest
+    part."""
     if not isinstance(si, dict):
-        return 'n/a'
+        return None
     us = si.get('us')
     dtc, pct = si.get('days_to_cover'), si.get('pct_float')
     pct = pct if is_num(pct) and us is not False else None
-    if not si.get('asof') or not (is_num(dtc) or pct is not None):
-        return 'n/a (US listings only)' if us is False else 'n/a'
-    m = re.match('^([0-9]{4})-([0-9]{2})-([0-9]{2})', jstr(si.get('asof')))
-    d = ('%d %s %s' % (int(m.group(3)), _SI_MON[int(m.group(2)) - 1], m.group(1))
-         if m and 1 <= int(m.group(2)) <= 12 else jstr(si.get('asof')))
-    parts = ([num(dtc, 1) + ' days'] if is_num(dtc) else []) \
-        + ([num(pct, 2) + '% of float'] if pct is not None else [])
-    t = ' / '.join(parts) + ' (as of ' + d + ')'
-    if is_num(si.get('change_pct')):
-        t += ' · ' + gcell(si.get('change_pct'), False) + ' vs prior report'
-    return t
+    m = re.match('^([0-9]{4})-([0-9]{2})-([0-9]{2})', jstr(si.get('asof') or ''))
+    if not m or not 1 <= int(m.group(2)) <= 12 or not is_num(dtc):
+        return None
+    d = '%s %d, %s' % (_SI_MON[int(m.group(2)) - 1], int(m.group(3)), m.group(1))
+    pf = ' / ' + num(pct, 2) + '% of float' if pct is not None else ''
+    return num(dtc, 1) + ' days' + pf + ' (as of ' + d + ')'
+
+
+def closeText(v):
+    """The Last Close value on the top line, from packet_computed.json `last_close`, in the
+    price currency; None when the run has no close."""
+    if not is_num(v):
+        return None
+    return priceCcy() + num(v, 2)
 
 
 def gcell(v, isPct):

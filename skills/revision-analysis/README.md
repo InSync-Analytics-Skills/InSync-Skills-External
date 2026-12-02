@@ -1,6 +1,6 @@
 # Consensus Revision Analysis
 
-*Version 2.5.11*
+*Version 2.5.12*
 
 ## What this skill does
 
@@ -14,6 +14,8 @@ into.
     passed and the numbers differ), and today.
   - Each row has the move since the print in amount and %, YoY and sequential growth, the
     Low/High range and the broker count.
+- **Top, under the masthead.** One right-aligned line with the last close and short interest
+  (days to cover, plus % of float for US companies), read by the scripts from InSync data.
 - **Right, the buy-side panel.** Five sections, each a curated read of what the revision means:
   - Executive Summary
   - Estimate Revisions

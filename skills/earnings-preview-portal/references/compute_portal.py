@@ -636,10 +636,10 @@ def _si_rows(node, out):
 
 
 def short_interest_block(mcp, meta):
-    """FINRA short interest for the valuation card, from the saved get_short_interest reply
-    (mcp.market.short_interest, or mcp.short_interest). Never refuses: no reply, an error reply or
-    no rows -> status 'none' and the card prints n/a. Values as InSync returns them, never recomputed;
-    only the 3-month trend (latest SHORT_INTEREST vs the oldest row in the window) is worked out."""
+    """FINRA short interest for the top line, from the saved get_short_interest reply
+    (mcp.market.short_interest, or mcp.short_interest), newest settlement_date row only. Never
+    refuses: no reply, an error reply, no rows, or no days to cover / date -> status 'none' and the
+    line prints no Short Interest part. Values as InSync returns them, never recomputed."""
     is_us = company_is_us(meta)
     raw = U
     mk = _g(mcp, 'market') if isinstance(mcp, dict) else U
@@ -652,14 +652,16 @@ def short_interest_block(mcp, meta):
     rows.sort(key=lambda r: r['settlement_date'][:10], reverse=True)
     out = {'status': 'none', 'source': 'get_short_interest', 'region_us': is_us,
            'fetched': raw is not U, 'settlement_date': None, 'days_to_cover': None,
-           'pct_float': None, 'pct_dropped': None, 'change_pct': None,
-           'trend_pct': None, 'trend_from': None, 'trend_skipped': None}
+           'pct_float': None, 'pct_dropped': None}
     if not rows:
         return out
     lt = rows[0]
+    days = _si_num(lt.get('days_to_cover'))
+    if days is None or not re.match(r'^\d{4}-\d{2}-\d{2}', lt['settlement_date'].strip()):
+        return out
     out['status'] = 'ok'
-    out['settlement_date'] = lt['settlement_date'][:10]
-    out['days_to_cover'] = _si_num(lt.get('days_to_cover'))
+    out['settlement_date'] = lt['settlement_date'].strip()[:10]
+    out['days_to_cover'] = days
     pct = _si_num(lt.get('pct_shares_outstanding'))
     if is_us is False:
         out['pct_dropped'] = 'adr'
@@ -667,16 +669,21 @@ def short_interest_block(mcp, meta):
         out['pct_dropped'] = 'null'
     else:
         out['pct_float'] = pct
-    out['change_pct'] = _si_num(lt.get('change_pct'))
-    if len(rows) >= 2 and rows[-1]['settlement_date'][:10] != out['settlement_date']:
-        if any(re.search('split', str(r.get('notes') or ''), re.I) for r in rows):
-            out['trend_skipped'] = 'split'
-        else:
-            a, b = _si_num(lt.get('short_interest')), _si_num(rows[-1].get('short_interest'))
-            if a is not None and b:
-                out['trend_pct'] = _round((a / b - 1.0) * 100.0, 10)
-                out['trend_from'] = rows[-1]['settlement_date'][:10]
     return out
+
+
+def last_close_of(price, price_date, prepared):
+    """The card price as the top line's Last Close, only when it is the latest close: dated within
+    10 days of the run (meta.prepared, else today). None otherwise; never typed by the model."""
+    if price is None or price is U or not isinstance(price_date, str) or not price_date.strip():
+        return None
+    try:
+        d = datetime.date.fromisoformat(price_date.strip()[:10])
+        ref_s = prepared.strip()[:10] if isinstance(prepared, str) and prepared.strip() else None
+        ref = datetime.date.fromisoformat(ref_s) if ref_s else datetime.datetime.now(datetime.timezone.utc).date()
+    except ValueError:
+        return None
+    return price if abs((ref - d).days) <= 10 else None
 
 
 def _round(x, d):
@@ -1671,17 +1678,19 @@ def main(forced_units=None):
     }
     SI = short_interest_block(mcp, meta)
     valuation['short_interest'] = SI
+    valuation['last_close'] = last_close_of(valuation['price'], valuation['price_date'], _g(meta, 'prepared'))
+    if valuation['price'] is not None and valuation['last_close'] is None:
+        warn('[short-interest] the card price is dated ' + _S(valuation['price_date']) + ', more than 10 days ' +
+             'before the run, so the top line prints no Last Close -> fetch §3 ' +
+             'get_market_data start_date 7d.')
     if SI['status'] != 'ok':
-        warn('[short-interest] no short-interest rows' +
+        warn('[short-interest] no usable short-interest row' +
              ('' if SI['fetched'] else ' (get_short_interest reply not saved in mcp.market.short_interest)') +
-             '; the card prints "Short Interest: n/a' + (' (US listings only)' if SI['region_us'] is False else '') +
-             '". Informational only: FINRA covers US listings, and nothing blocks the build.')
+             '; the top line prints no Short Interest part (Last Close alone, or an empty rule line with no ' +
+             'close). Informational only: FINRA covers US listings, and nothing blocks the build.')
     elif SI['pct_dropped'] == 'adr':
         warn('[short-interest] company region is not US (a US listing of a non-US company), so the % of ' +
-             'float is dropped: InSync computes it on ordinary shares. Days to cover prints alone.')
-    if SI['trend_skipped'] == 'split':
-        warn('[short-interest] a row in the 3-month window notes a stock split; share counts are not ' +
-             'split-adjusted, so the 3-month trend is not printed.')
+             'float is dropped: InSync computes it on ordinary shares. Days to cover prints alone on the top line.')
     LENS_PCT = {'Dividend_Yield', 'FCF_Yield', 'Earnings_Yield'}
     lens_sib = {'P/E_Adj_Ratio': 'P/E_Ratio', 'P/E_Ratio': 'P/E_Adj_Ratio',
                 'EV/EBITDA_Adj': 'EV/EBITDA', 'EV/EBITDA': 'EV/EBITDA_Adj'}
@@ -3510,8 +3519,6 @@ def main(forced_units=None):
                 add(SIc['days_to_cover'])
                 add(_round(SIc['days_to_cover'], 1))
             add(SIc.get('pct_float'), 'pct', 2)
-            add(SIc.get('change_pct'), 'pct', 1)
-            add(SIc.get('trend_pct'), 'pct', 1)
         for L in _or(Vc.get('lenses', U), []):
             if not _isnum(L['value']):
                 continue

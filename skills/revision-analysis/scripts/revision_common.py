@@ -2,6 +2,7 @@
 revision_common.py - shared by prepare_revisions.py, build_revision_xlsx.py and
 references/sanity_check.py, so the three can never disagree on these settings or formats.
 """
+import datetime
 import math
 import os
 import re
@@ -9,7 +10,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from jscompat import js_to_fixed
 
-VERSION = "2.5.11"
+VERSION = "2.5.12"
 
 STRICT_DEFAULT = True
 _env = os.environ.get("REV_STRICT")
@@ -72,3 +73,137 @@ class MoneyFmt:
 
 def money_fmt(sym=None):
     return MoneyFmt(sym)
+
+
+_US_PLACES = {"US", "USA", "U.S.", "U.S.A.", "UNITED STATES", "UNITED STATES OF AMERICA"}
+_MONS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_PX_SYM = {"USD": "$", "US$": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "INR": "₹", "KRW": "₩", "HKD": "HK$"}
+
+
+def _low(o, key):
+    for k, v in o.items():
+        if str(k).lower() == key:
+            return v
+    return None
+
+
+def _dicts(o):
+    stack = [o]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, dict):
+            yield x
+            stack.extend(x.values())
+        elif isinstance(x, list):
+            stack.extend(x)
+
+
+def _iso(v):
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", str(v if v is not None else "").strip())
+    return m.group(0) if m and 1 <= int(m.group(2)) <= 12 and 1 <= int(m.group(3)) <= 31 else None
+
+
+def _num(v, pct=False):
+    if v is None or isinstance(v, bool) or str(v).strip() == "":
+        return None
+    s = str(v).replace(",", "").strip()
+    if pct:
+        s = s.replace("%", "").strip()
+    try:
+        x = float(s)
+    except ValueError:
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _tid_is(o, tid):
+    t = _low(o, "ticker_id")
+    return t is not None and str(t).strip() == str(tid)
+
+
+def company_is_us(docs, tid):
+    """True/False from the saved company lookup's country (else its region); None when unknown."""
+    for o in _dicts(docs):
+        if not _tid_is(o, tid) or (_low(o, "region") is None and _low(o, "country") is None):
+            continue
+        for v in (_low(o, "country"), _low(o, "region")):
+            s = str(v if v is not None else "").strip().upper()
+            if not s:
+                continue
+            if s in _US_PLACES:
+                return True
+            if s in ("NORTH AMERICA", "AMERICAS"):
+                continue
+            return False
+    return None
+
+
+def top_close(docs, tid, prepared, max_age=10):
+    """Newest company close from the saved price replies, in its trading currency; None when none is within max_age days of prepared."""
+    best = None
+    for o in _dicts(docs):
+        if _low(o, "adjusted_close") is None and _low(o, "close") is None:
+            continue
+        d = _iso(_low(o, "date"))
+        if not d or not _tid_is(o, tid):
+            continue
+        v = _num(_low(o, "adjusted_close"))
+        if v is None:
+            v = _num(_low(o, "close"))
+        if v is None or v <= 0:
+            continue
+        if best is None or d > best[0]:
+            best = (d, v, str(_low(o, "currency") or "").strip().upper())
+    if best is None:
+        return None
+    pd = _iso(prepared)
+    if pd:
+        age = (datetime.date.fromisoformat(pd) - datetime.date.fromisoformat(best[0])).days
+        if age > max_age:
+            return None
+    sym = _PX_SYM.get(best[2], best[2] + " ") if best[2] else "$"
+    ip, fp = hu_fixed(best[1], 2).split(".")
+    return {"date": best[0], "currency": best[2] or None, "text": "%s%s.%s" % (sym, format(int(ip), ","), fp)}
+
+
+def top_short_interest(docs, tid, is_us):
+    """Days to cover (and % of float for a US company) from the newest settlement_date row; None when unusable."""
+    rows = [o for o in _dicts(docs) if _iso(_low(o, "settlement_date"))
+            and (_low(o, "ticker_id") is None or _tid_is(o, tid))]
+    if not rows:
+        return None
+    r = max(rows, key=lambda o: _iso(_low(o, "settlement_date")))
+    d = _iso(_low(r, "settlement_date"))
+    days = _num(_low(r, "days_to_cover"), True)
+    if days is None:
+        return None
+    pct = _num(_low(r, "pct_shares_outstanding"), True)
+    body = hu_fixed(days, 1) + " days"
+    if pct is not None and is_us is not False:
+        body += " / " + hu_fixed(pct, 2) + "% of float"
+    y, m, dd = d.split("-")
+    return {"settlementDate": d, "text": "%s (as of %s %d, %s)" % (body, _MONS[int(m) - 1], int(dd), y)}
+
+
+def top_line(docs, tid, prepared):
+    """{close, si} for the Last Close / Short Interest line, or None when neither part is usable."""
+    us = company_is_us(docs, tid)
+    c = top_close(docs, tid, prepared)
+    s = top_short_interest(docs, tid, us)
+    if not c and not s:
+        return None
+    return {"close": c["text"] if c else None, "closeDate": c["date"] if c else None,
+            "si": s["text"] if s else None, "siDate": s["settlementDate"] if s else None,
+            "us": us}
+
+
+def top_line_text(tl):
+    """The line as printed: "Last Close: $351.18 · Short Interest: 2.8 days / 0.98% of float (as of Nov 13, 2026)"."""
+    if not isinstance(tl, dict):
+        return ""
+    parts = []
+    if tl.get("close"):
+        parts.append("Last Close: " + tl["close"])
+    if tl.get("si"):
+        parts.append("Short Interest: " + tl["si"])
+    return " · ".join(parts)

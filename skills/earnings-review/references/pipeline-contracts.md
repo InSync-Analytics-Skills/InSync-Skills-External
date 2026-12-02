@@ -20,7 +20,7 @@ lines; revenue and EPS are forward unless `forward: false`) · `fy_guide: false`
 `guide_verified {"<id>.<field>": {source, checked}}` (every guide shown) · `basis_override {id: reason}` · `polarity_override {id: reason}` ·
 `guidance_extra_rows [{label, prior, consensus, actual, vs_guide, vs_cons, new, consensus_next}]` ·
 per metric when needed: `actual_text`, `vs_guide_text`, `guide_*_text`. Script-written (do not edit): metrics values,
-resolved_code, basis, better, consensus*, forward, consensus_probe, kpi_universe, valuation (+history), short_interest, company.region, fy_guide, overrides_log,
+resolved_code, basis, better, consensus*, forward, consensus_probe, kpi_universe, valuation (+history), short_interest, last_close, company.region, fy_guide, overrides_log,
 provenance, build_warnings.
 
 ## overrides.json (verbatim text + `source`; parsed in code; disclosed in Source)
@@ -46,7 +46,7 @@ col_prior, col_prior_sub, col_new, col_new_sub, frozen_tag, post_tag}` · `guide
 `<id>.` actual prior yago yoy seq (=qoq; Q/Q or H/H, label in {period.seq_label}) surprise verdict guide_pos consensus consensus_n consensus_low consensus_high guide_prior
 guide_new guide_new_mid vs_guide consensus_next new_mid_vs_cons_next v.<period> yoy.<period> alt_* · `reaction.` pre_price
 post_price chg index_chg day2 since peer.<SYM> · `val.` mcap ev pe_ntm ev_ebitda_ntm hist.<pe|ev_ebitda|pb>.<ltm|avg1y|avg3y|vs3y>
-· `si.` text days pct date chg (short interest, InSync as returned; `n/a` / `—` when none) · `fwd.<key>.` pre post chg pre_n post_n label · `guide.` mid_vs_frozen high_vs_frozen mid_vs_post frozen (growth mode:
+· `si.` text days pct date (short interest, InSync as returned; `—` when none, and the line leaves it out) · `top.` close line (masthead Last Close · Short Interest line; script-only) · `fwd.<key>.` pre post chg pre_n post_n label · `guide.` mid_vs_frozen high_vs_frozen mid_vs_post frozen (growth mode:
 implied_growth implied_growth_post guide_range pos pos_post) · `fy.`/`fy2.` prior new change direction consensus
 new_mid_vs_cons ytd · `d.<id>` · `i.<id>` · `f.<key>` · `co.name` `period` `period.next` `period.fy` `consensus.frozen_date`.
 `q.<key>` (a stored quote, printed in quotation marks) · `period.seq_label`.

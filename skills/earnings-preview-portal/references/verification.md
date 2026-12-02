@@ -21,7 +21,7 @@ Python's `zipfile` or any text extraction):
   | every other `[scope]` (some target-quarter actuals already in; expected date before prepared date), `[currency]` (non-USD reporting currency, converted-back or dropped figures, minor unit), `[units]` (bps converted, band unit changed) and `[ingest]` (foreign rows already dropped) | disclosure: these report a fix compute already made or a fact the reader needs; re-fetch where the warning names a fetch, then say it in the read-out or footer |
   | `[cadence]` `[frequency]` | confirm `meta.quarters`/`growth_bases` are the cadence you intend, then disclose which cadence the document is built on |
   | `[metricset]` `[market]` `[setup]` `[irr]` | disclosure, or re-fetch where the warning names one |
-  | `[short-interest]` (no rows, ADR % dropped, split skips the trend) | informational only; never blocks. The card prints `Short Interest: n/a` (or days only); nothing to close |
+  | `[short-interest]` (no usable row, ADR % dropped, card price too old for Last Close) | informational only; never blocks. The top line drops the Short Interest part (or prints days only, or no Last Close); nothing to close |
   **`[ingest]`** reports foreign-ticker rows compute has ALREADY dropped (another issuer's
   figure would have shadowed the subject's own); disclose it and re-fetch one ticker per call if a
   dropped code leaves a gap. **`[cadence]` is among the most serious the pipeline raises:** it is the half-yearly/quarterly label collision that lifts a six-month figure
@@ -52,6 +52,9 @@ Python's `zipfile` or any text extraction):
   document,
   no "Peer Comps" / "Market Expectations" headings, and no template remnants of
   other tickers (grep the docx text for stray ticker symbols).
-- The Valuation card ends with one `Short Interest` row: the main form, `n/a`, or
-  `n/a (US listings only)`; its figures match `computed.json` `valuation.short_interest`.
+- The top line sits right-aligned directly above the orange rule under the masthead:
+  `Last Close: … · Short Interest: …`, either part alone when the other has no data, or an empty
+  rule paragraph with neither (never `n/a`); its figures
+  match `computed.json` `valuation.last_close` and `valuation.short_interest`. The Valuation card
+  carries no short-interest row.
 - File size > 50KB and it unzips cleanly (valid OOXML).

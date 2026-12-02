@@ -156,6 +156,8 @@ def learn(payload):
                 "match_type": d.get("match_type"),
                 "latest_fiscal_quarter": d.get("latest_fiscal_quarter"),
                 "primary_currency": d.get("primary_currency"),
+                "country": d.get("country"),
+                "region": d.get("region"),
             }
     s["subindustries"] = sorted(subs)
     s["countries"] = sorted(ctys)

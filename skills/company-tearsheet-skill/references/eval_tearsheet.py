@@ -164,19 +164,35 @@ check_rows("comparable_companies",
 check_rows("catalysts", ("date", "event"), 4, 4)
 
 warns = list(_sparse) + _short
-_SI_FORM = re.compile(r"· SI (?:n/a(?: \(US listings only\))?|\d+\.\dd(?: / \d+\.\d{2}%)?)$")
+_SI_FORM = re.compile(r"^\d+\.\d days(?: / \d+\.\d{2}% of float)? "
+                      r"\(as of (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2}, \d{4}\)$")
 _px_box = next((r for r in (d.get("market_snapshot") or [])
                 if isinstance(r, dict) and str(r.get("label", "")).upper() == "PRICE"), None)
-if _px_box is not None:
-    _pctx = str(_px_box.get("context", ""))
-    if " SI " not in _pctx:
-        warns.append("market_snapshot PRICE: no short interest on its context line. The "
-                     "computed.json predates it; re-run Step 1 (it prints 'SI n/a' when "
-                     "InSync has none).")
-    elif not _SI_FORM.search(_pctx):
-        fails.append("market_snapshot PRICE context %r: short interest is not in a computed "
-                     "form ('SI 3.0d / 3.79%%', 'SI 4.6d', 'SI n/a'). Re-run Step 1; never "
-                     "type it." % _pctx)
+if _px_box is not None and re.search(r"\bSI\b|short interest", str(_px_box.get("context", "")), re.I):
+    fails.append("market_snapshot PRICE context %r still carries short interest; it moved to "
+                 "the top line. Re-run Step 1." % _px_box.get("context"))
+_tl = d.get("top_line")
+if not isinstance(_tl, dict):
+    fails.append("top_line missing: the Last Close / Short Interest line under the masthead "
+                 "comes from compute_tearsheet.py. The computed.json predates it; re-run Step 1.")
+else:
+    _tl_close, _tl_si = _tl.get("last_close"), str(_tl.get("short_interest") or "")
+    _tl_want = " · ".join(([f"Last Close: {_tl_close}"] if _tl_close else [])
+                          + ([f"Short Interest: {_tl_si}"] if _tl_si else [])) or None
+    if _tl_si and not _SI_FORM.search(_tl_si):
+        fails.append("top_line short_interest %r is not in a computed form ('2.8 days / 0.98%% "
+                      "of float (as of Nov 13, 2026)', '4.6 days (as of ...)'); with no data "
+                      "the part is left out. Re-run Step 1; never type it." % _tl_si)
+    if re.search(r"n/a|US listings only", str(_tl.get("text") or ""), re.I):
+        fails.append("top_line text %r prints n/a; with no short-interest data the part is "
+                     "left out. Re-run Step 1." % _tl.get("text"))
+    if _tl.get("text") != _tl_want:
+        fails.append("top_line text %r does not match its parts (%r). Re-run Step 1; never "
+                     "edit it." % (_tl.get("text"), _tl_want))
+    if _px_box is not None and _tl_close != _px_box.get("value"):
+        fails.append("top_line last_close %r differs from the PRICE box value %r; both are the "
+                     "same close. Re-run Step 1; never type it."
+                     % (_tl_close, _px_box.get("value")))
 _fin = d.get("key_financials") or []
 _fin_floor = d.get("min_fin_rows") or 5
 if len(_fin) < _fin_floor:

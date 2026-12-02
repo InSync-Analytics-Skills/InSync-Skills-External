@@ -363,7 +363,8 @@
   ]
  },
  "_valCap_retired": "The Section 10 caption is retired - not read, not rendered, not required. The methodology (how the average was built: the InSync NTM mean over the same multiple via get_valuation mode=NTM with summarize=true over 3y, which returns mean/median/min/max and a data_points count; any n/a and why; the price date) is provenance for `valProvenance`; any n/a and why goes into `valNote` above the table.",
- "_shortInterest_optional": "The get_short_interest reply ({\"ticker_id\": <id>, \"start_date\": \"3m\"}, fetched with get_market_data), pasted WHOLE as returned under the key `shortInterest`. Leave the key out if the call failed or was not made. The renderer appends ONE `Short interest` row to the Section 10 table from it (n/a when absent or empty); never type that row into valTable. Never blocks.",
+ "_shortInterest_optional": "The get_short_interest reply ({\"ticker_id\": <id>, \"start_date\": \"3m\"}, fetched in the price batch), pasted WHOLE as returned under the key `shortInterest`. Leave the key out if the call failed or was not made. The renderer prints the Short Interest part of the line between the masthead and the orange rule from it (no Short Interest part at all when absent, empty, or without days to cover or a date). Never type it. Never blocks.",
+ "_lastClose_optional": "The get_market_data reply ({\"ticker_id\": <id>, \"start_date\": <today-14d>, \"end_date\": <today>, \"limit\": \"20\"}, fetched in the price batch), pasted WHOLE as returned under the key `lastClose`. Leave the key out if the call failed or was not made. The renderer prints its newest close as the Last Close part of the same line (left out when absent). Never type it. Never blocks.",
  "kpiUniverse": [
   "<every KPI name the MCP returned, verbatim>"
  ],
@@ -433,7 +434,7 @@
   "company": "REQUIRED. The company_name search_tickerid returned, verbatim. Must equal `company`.",
   "tickerId": "REQUIRED. The numeric ticker_id every later call was made with.",
   "matchType": "REQUIRED. The resolver's match_type: exact_ticker | exact_company | exact_isin | exact_cusip. Anything else BLOCKS - a similarity score is not a discriminator, and an ambiguous match is a question for the user, not a guess.",
-  "region": "OPTIONAL. The company region search_tickerid returned, verbatim (e.g. US). Not US = the short-interest row drops the % of float (an ADR) and its n/a reads 'n/a (US listings only)'.",
+  "region": "OPTIONAL. The company region search_tickerid returned, verbatim (e.g. US). Not US = the Short Interest line drops the % of float (an ADR).",
   "latestFiscalQuarter": "REQUIRED, and CHECKED since v7.7.0. latest_fiscal_quarter exactly as search_tickerid returned it. The `staleness` gate compares it with `quarter` and blocks a wrap of an older period. Before v7.7.0 nothing read this key: a 1Q26 note rendered clean against a 2Q26 latest, masthead and KPI grid disagreeing on the same page."
  },
  "_unitVocabulary": {

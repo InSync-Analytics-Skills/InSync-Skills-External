@@ -17,7 +17,7 @@ import sys, os, json, base64, subprocess, re
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-VERSION = "7.13.24"
+VERSION = "7.13.25"
 
 BROKER_FLOOR = 1
 
@@ -1569,7 +1569,10 @@ body{margin:0;font-family:Calibri,Carlito,Arial,sans-serif;color:__INK__;font-si
 .co .tk{color:__ORANGE__} .cosm{font-size:12pt}
 .ew{font-family:Georgia,Gelasio,"Liberation Serif",serif;font-weight:bold;font-size:18pt;color:__DARK__;line-height:1.05}
 .pr{font-family:Georgia,Gelasio,"Liberation Serif",serif;font-size:9pt;color:__GRY__} .pr b{color:__ORANGE__}
+.siline{font-family:Calibri,Carlito,Arial,sans-serif;font-size:9pt;color:__INK__;text-align:right;line-height:1.2;margin:3px 0 0;white-space:nowrap}
+.siline b{color:__GRY__}
 .orule{border-bottom:1.75pt solid __ORANGE__;margin:3px 0 7px;height:0}
+.siline+.orule{margin-top:1px}
 .ex{background:__EXBG__;border-left:2.5pt solid __ORANGE__;padding:6px 10px 7px 11px;margin:0 0 3px}
 .ex h3{font-size:9pt;color:__DARK__;margin:0 0 4px;font-weight:bold}
 .ex .res{font-size:8pt;margin:0 0 4px}
@@ -1638,6 +1641,7 @@ def _adv_sentences(text):
 
 def _prose_only(html):
     x = re.sub(r"<style[^>]*>.*?</style>", " ", html, flags=re.S | re.I)
+    x = re.sub(r'<div class="siline">.*?</div>', " ", x, flags=re.S)
     x = re.sub(r"<script[^>]*>.*?</script>", " ", x, flags=re.S | re.I)
     x = re.sub(r"<table[^>]*>.*?</table>", " ", x, flags=re.S)
     return re.sub(r"<[^>]+>", " ", x)
@@ -3003,6 +3007,9 @@ def render(cfg, out_pdf):
       f'<div class="pr"><b>Prepared: </b>{esc(cfg["prepared"])}</div>'
       f'<div class="pr"><b>Reported: </b>{esc(cfg["reported"])}</div>'
       '</td></tr></table>')
+    _si_line = si_line_html(cfg)
+    if _si_line:
+        parts.append(_si_line)
     parts.append('<div class="orule"></div>')
     ex=['<div class="ex"><h3>EXECUTIVE SUMMARY</h3>',
         f'<div class="res"><b>Result: </b><b style="color:{_result_color(cfg)}">{esc(cfg["result"])}</b></div>']
@@ -3089,7 +3096,7 @@ def render(cfg, out_pdf):
     parts.append(monitorBullets(cfg["monitor"]))
     parts.append(secH("10","Valuation Context"))
     parts.append(bullets(cfg["valNote"]))
-    parts.append(_money_table(lambda: tbl(cfg["valTable"]["head"],_val_rows_with_si(cfg),cfg["valTable"]["w"])))
+    parts.append(_money_table(lambda: tbl(cfg["valTable"]["head"],cfg["valTable"]["rows"],cfg["valTable"]["w"])))
     parts.append(f'<div class="src">{esc(cfg["sources"])}{"" if "investment advice" in str(cfg["sources"]).lower() else " For informational purposes only. Not investment advice."}</div>')
 
     css=CSS.replace("__FIRM__",esc(FIRM_NAME)).replace("__FOOT__",esc(cfg["ticker"]+" "+cfg["quarter"]
@@ -3134,30 +3141,32 @@ def render(cfg, out_pdf):
                          "must equal the computed delta in the table.\n" % (_p, _t))
     return html_path
 
-_SI_LABEL = "Short interest"
-_SI_US = {"US", "USA", "U.S.", "UNITED STATES", "UNITED STATES OF AMERICA"}
+_SI_US = {"US", "USA", "U.S.", "U.S.A.", "UNITED STATES", "UNITED STATES OF AMERICA"}
+_SI_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_CLOSE_SYM = {"USD": "$", "EUR": "\u20ac", "GBP": "\u00a3", "JPY": "\u00a5", "INR": "\u20b9",
+              "KRW": "\u20a9", "BRL": "R$", "AUD": "A$", "CAD": "C$", "HKD": "HK$", "TWD": "NT$"}
 
-def _si_rows(reply, ticker=None):
+def _reply_rows(reply, key, ticker=None):
     if isinstance(reply, str):
         try:
             reply = json.loads(reply)
         except ValueError:
             return []
     found = []
-    def _has_date(d):
-        return any(str(k).lower() == "settlement_date" for k in d)
+    def _has(d):
+        return any(str(k).lower() == key for k in d)
     def _walk(o, depth):
         if depth > 8 or found:
             return
         if isinstance(o, list):
-            rows = [r for r in o if isinstance(r, dict) and _has_date(r)]
+            rows = [r for r in o if isinstance(r, dict) and _has(r)]
             if rows:
                 found.extend(rows)
                 return
             for x in o:
                 _walk(x, depth + 1)
         elif isinstance(o, dict):
-            if _has_date(o):
+            if _has(o):
                 found.append(o)
                 return
             for v in o.values():
@@ -3191,66 +3200,83 @@ def _si_date(v):
         return None
 
 def _si_region_us(cfg):
-    """True / False from the region the company lookup returned (identityProbe.region, or
-    .country); None when the config predates the field."""
+    """True / False from the company lookup's country, else its region (identityProbe);
+    None when unknown or only a continent."""
     ip = cfg.get("identityProbe") or {}
-    reg = ip.get("region") or ip.get("country") if isinstance(ip, dict) else None
-    if not isinstance(reg, str) or not reg.strip():
+    if not isinstance(ip, dict):
         return None
-    return reg.strip().upper() in _SI_US
+    for v in (ip.get("country"), ip.get("region")):
+        s = str(v or "").strip().upper()
+        if not s:
+            continue
+        if s in _SI_US:
+            return True
+        if s in ("NORTH AMERICA", "AMERICAS"):
+            continue
+        return False
+    return None
 
-def short_interest_cells(cfg):
-    """(current, basis) for the Section 10 row. Values as InSync returns them, never recomputed."""
+def short_interest_text(cfg):
+    """The Short Interest part of the top line, from the newest settlement_date row as returned;
+    None when there is no usable row."""
     us = _si_region_us(cfg)
-    na = ("n/a (US listings only)" if us is False else "n/a", "")
+    na = None
     try:
-        rows = [r for r in _si_rows(cfg.get("shortInterest"), cfg.get("ticker"))
+        rows = [r for r in _reply_rows(cfg.get("shortInterest"), "settlement_date", cfg.get("ticker"))
                 if _si_date(r.get("settlement_date"))]
         if not rows:
             return na
         r = sorted(rows, key=lambda x: _si_date(x.get("settlement_date")), reverse=True)[0]
         dtc = _si_num(r.get("days_to_cover"))
-        pof = _si_num(r.get("pct_shares_outstanding"))
-        parts = []
-        if dtc is not None:
-            parts.append("%s days" % house_fmt(dtc, 1))
-        if pof is not None and us is not False:
-            parts.append("%s%% of float" % house_fmt(pof, 2))
-        if not parts:
+        if dtc is None:
             return na
+        pof = _si_num(r.get("pct_shares_outstanding"))
+        body = "%s days" % house_fmt(dtc, 1)
+        if pof is not None and us is not False:
+            body += " / %s%% of float" % house_fmt(pof, 2)
         d = _si_date(r.get("settlement_date"))
-        basis = "as of %s %d, %d" % (d.strftime("%b"), d.day, d.year)
-        chg = _si_num(r.get("change_pct"))
-        if chg is not None:
-            s = house_fmt(chg, 1)
-            if not s.startswith("\u2212") and float(s.replace(",", "")) != 0:
-                s = "+" + s
-            basis += ", %s%% versus prior report" % s
-        return " / ".join(parts), basis
+        return "%s (as of %s %d, %d)" % (body, _SI_MONTHS[d.month - 1], d.day, d.year)
     except Exception:
         return na
 
-def short_interest_row(cfg, head):
-    """The row in the shape of the valTable head: Current gets the main form, an empty
-    comparison column means the comparison is meaningless (as for Price), Basis gets the date
-    and the change versus the prior report (folded into Current when there is no Basis column)."""
-    cur, basis = short_interest_cells(cfg)
-    n = max(2, len(head or ()))
-    row = [_SI_LABEL, cur] + [""] * (n - 2)
-    bi = next((i for i, h in enumerate(head or ()) if i > 1 and str(h).strip().lower() == "basis"), None)
-    if basis:
-        if bi is not None:
-            row[bi] = basis
-        else:
-            row[1] = "%s (%s)" % (cur, basis)
-    return row
+def last_close_text(cfg):
+    """The newest close in the `lastClose` get_market_data reply (adjusted close, else close),
+    2 dp, in the currency that row carries; None when there is none."""
+    try:
+        rows = [r for r in _reply_rows(cfg.get("lastClose"), "date", cfg.get("ticker"))
+                if _si_date(r.get("date"))]
+        best = None
+        for r in rows:
+            v = _si_num(r.get("adjusted_close"))
+            if v is None:
+                v = _si_num(r.get("close"))
+            if v is None:
+                continue
+            d = _si_date(r.get("date"))
+            if best is None or d > best[0]:
+                best = (d, v, str(r.get("currency") or "").strip())
+        if best is None:
+            return None
+        ccy = best[2]
+        sym = _CLOSE_SYM.get(ccy.upper(), (ccy + " ") if ccy else "")
+        if ccy == "GBp":
+            sym = "GBp "
+        return sym + house_fmt(best[1], 2, sep=True)
+    except Exception:
+        return None
 
-def _val_rows_with_si(cfg):
-    vt = cfg["valTable"]
-    rows = [r for r in (vt.get("rows") or [])
-            if not (isinstance(r, (list, tuple)) and r and str(_cell_text(r[0])).strip().lower()
-                    == _SI_LABEL.lower())]
-    return rows + [short_interest_row(cfg, vt.get("head"))]
+def si_line_html(cfg):
+    """The right-aligned line between the masthead and the orange rule."""
+    close = last_close_text(cfg)
+    parts = []
+    if close:
+        parts.append("<b>Last Close:</b> %s" % esc(close))
+    si = short_interest_text(cfg)
+    if si:
+        parts.append("<b>Short Interest:</b> %s" % esc(si))
+    if not parts:
+        return ""
+    return '<div class="siline">%s</div>' % " \u00b7 ".join(parts)
 
 
 def _pdf_pages(path):

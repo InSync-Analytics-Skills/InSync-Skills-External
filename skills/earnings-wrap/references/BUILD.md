@@ -1,4 +1,4 @@
-# Build guide — earnings wrap v7.13.24
+# Build guide — earnings wrap v7.13.25
 
 This file describes the shipped pipeline. The renderer carries its CSS inline; there is no
 separate HTML template or header spec to follow.
@@ -233,17 +233,25 @@ company per call. A validation error comes back at once, not as a timeout. On a 
 once after a short wait, then fetch the peers one company per call; never wait indefinitely. Never stop
 the note and never blank the peer column because of this. A peer that comes back with NO rows from the one call (InSync can return none for a company that restated) is fetched again on its own, in its own currency, before its cells may show n/a.
 
-**Short interest (`shortInterest`, optional).** Fetch `get_short_interest` (`{"ticker_id": "<id>", "start_date": "3m"}`) in the same step as the price and
-valuation calls and paste the reply WHOLE, as returned, into `shortInterest` (a failed or skipped call:
-leave the key out). Record the company `region` `search_tickerid` returned in `identityProbe.region`.
-The renderer appends ONE row, `Short interest`, to the Section 10 table: Current `3.0 days / 3.79% of
-float` from the newest `settlement_date` row (days to cover 1 dp, % of float 2 dp, both as returned,
-never recomputed), the comparison columns empty, and Basis `as of Oct 31, 2026, -9.0% versus prior
-report` (`change_pct`, signed, 1 dp). Field names are read in any case. A non-US region (an ADR) or a
-null % prints days only; no rows, an error or no key prints `n/a`, or `n/a (US listings only)` for a
-non-US region. Never type this row into `valTable` (a typed one is replaced), and nothing blocks over
-short interest: FINRA data covers US listings only. Prose may cite only the row's figures. Name
-`get_short_interest` in `sources`.
+**Last Close · Short Interest line (`lastClose`, `shortInterest`, both optional).** In the same batch
+as the price and valuation calls (5 calls at most; move one to the next batch if it would pass 5),
+fetch `get_short_interest` (`{"ticker_id": "<id>", "start_date": "3m"}`) and a second
+`get_market_data` (`{"ticker_id": "<id>", "start_date": "<today-14d>", "end_date": "<today>",
+"limit": "20"}`), and paste each reply WHOLE, as returned, into `shortInterest` and `lastClose` (a
+failed or skipped call: leave its key out). The Section 10 price is typed, so it is never the source
+of this close. Record the company `region` `search_tickerid` returned in `identityProbe.region`.
+The renderer prints ONE right-aligned line between the masthead and the orange rule, labels bold:
+`Last Close: $351.18 · Short Interest: 2.8 days / 0.98% of float (as of Nov 13, 2026)`. Last Close is
+the newest `lastClose` row (adjusted close, else close), 2 dp, in that row's `CURRENCY` (`$`, `HK$`,
+`€`, else the code), never converted; no usable row drops the Last Close part. Short Interest comes
+from the newest `settlement_date` row: days to cover 1 dp, then `pct_shares_outstanding` 2 dp as
+`% of float`, then the as-of date, all as returned, never recomputed, no change versus the prior
+report. Field names are read in any case. A non-US company (an ADR) prints days only. No rows, no
+days to cover, no date, an error or no key prints NO Short Interest part (no `n/a`, no separator), so
+the line is `Last Close: $X` alone; with no close either there is no line at all (the Word edition
+keeps the orange-rule paragraph empty). Nothing blocks over either. Never type the line or its figures anywhere. The `wrap_eval` layer checks
+the line is there at most once, in place, and well formed, and that no `Short interest` table row
+comes back. Name `get_short_interest` in `sources`.
 
 **A non-guiding issuer.** Where `get_guidance` returns ZERO rows, delete `guidanceTable` and
 `guidanceTableCap` and add `forwardTable` with the head exactly
@@ -371,7 +379,8 @@ SKILL.md names the gates and states the contract; this is what each one blocks o
 
 - **house_asserts** — punctuation, brand, base64 logo, print-color-adjust portability guard.
 - **format_lint** — sentence/bullet length caps, one-comma rule, bullet dominance.
-- **wrap_eval** — fixed 10-section skeleton and order; table whitelist; Event Snapshot
+- **wrap_eval** — fixed 10-section skeleton and order; the Last Close · Short Interest line at most once,
+  between the masthead and the orange rule, well formed, no `Short interest` table row; table whitelist; Event Snapshot
   `Metric | Actual | Change` grid with the (Primary KPI) and (Key KPI) tags (no (Key KPI) row with a
   one-member KPI universe); KPI history
   `KPI ... Y/Y` value+growth grid (every value row also shows a Y/Y); mandatory Guidance table;

@@ -1,11 +1,11 @@
 ---
 name: company-tearsheet-skill
-version: "8.1.22"
+version: "8.1.23"
 description: "A one-page tear sheet or company profile: a quick deep dive on any company in any sector. It covers price, key financials, operating KPIs, valuation against its own history, the bull and bear case, key debates, peers and upcoming catalysts, in Word and PDF. For a single quarter's results use Earnings Flash or Earnings Wrap."
 ---
 # Tear Sheet
 
-**Version: 8.1.22**  ·  Requires `python3` only (standard library; no Node, no npm); see §5.
+**Version: 8.1.23**  ·  Requires `python3` only (standard library; no Node, no npm); see §5.
 
 This file is the specification. `references/rules.md` holds the detail of what the scripts decide
 for you; open it where a line below points there.
@@ -185,10 +185,14 @@ market cap price x FDS. Multiples are InSync's own and print as returned.
 **Short interest** (FINRA, US listings only): add `get_short_interest`
 `{"ticker_id": "<id>", "start_date": "3m"}` to the same batch and save the reply as returned as
 `raw_data.json` `short_interest` (an empty `data: []` or an error too; timeout or 5xx: retry once).
-Compute puts the latest row on the PRICE box's context line, `as of <date> · SI 3.0d / 3.79%`
-(days to cover 1 dp, % of float 2 dp, as returned); a non-US company (`meta.region`/`country`
-from §6.1) drops the % (`SI 4.6d`, an ADR's % is on ordinary shares); no data prints `SI n/a`
-(`SI n/a (US listings only)` for a non-US company). It never stops the sheet. Prose may quote
+Compute writes `computed.json` `top_line`, printed right-aligned between the masthead and its
+orange rule: `Last Close: $351.18 · Short Interest: 2.8 days / 0.98% of float (as of Nov 13, 2026)`.
+Last Close is the PRICE box value (same string, trading currency); short interest is the newest
+`settlement_date` row (days to cover 1 dp, % of float 2 dp, as returned). A non-US company
+(`meta.region`/`country` from §6.1) drops the % part (an ADR's % is on ordinary shares); no
+usable row (no reply, empty, no days to cover or no date) leaves the Short Interest part out, so
+the line is `Last Close: $351.18` alone; with no close either, no line prints (the old gap). The
+PRICE box keeps only the price and its as-of date. It never stops the sheet; the model never types it. Prose may quote
 only `computed.json` `short_interest`; shares are "held short", never "sold short" or "shorted".
 
 ### 6.8 Valuation
@@ -488,7 +492,7 @@ effect, and they are the bulk of a run's cost.
 | `actuals` | `LTCODE`, `FISCALPERIOD`, `VALUE`, `QUARTERENDDATE`, `YOY_GROWTH` |
 | `estimates_*` | `LTCODE`, `FISCALPERIOD`, `VALUE`, `BROKERCOUNT`, `UPDATEDATE`, `YOY_GROWTH` |
 | `valuation` rows | `metric`, `value`, `DATE` |
-| `short_interest` | the reply as returned; rows' `SETTLEMENT_DATE`, `DAYS_TO_COVER`, `PCT_SHARES_OUTSTANDING`, `CHANGE_PCT` (any case) |
+| `short_interest` | the reply as returned; rows' `SETTLEMENT_DATE`, `DAYS_TO_COVER`, `PCT_SHARES_OUTSTANDING` (any case) |
 
 **Type each field name once.** Typing is most of a run's time and output cost, so:
 
@@ -548,6 +552,8 @@ You never author this file. The row shapes (values illustrative; compute produce
 ```json
 {
   "market_snapshot":      [ { "label": "PRICE", "value": "$100.00", "context": "52W: $80-$120" } ],
+  "top_line":             { "last_close": "$100.00", "short_interest": "2.8 days / 0.98% of float (as of Nov 13, 2026)",
+                            "text": "Last Close: $100.00 · Short Interest: 2.8 days / 0.98% of float (as of Nov 13, 2026)" },
   "money_unit":           { "mark": "$", "letter": "M", "label": "$M" },
   "key_financials":       [ { "metric": "Revenue (1Q26)", "value": "10,000", "yoy": "+5.0%",
                               "prose": "$10.00B", "in_unit": true, "plain": true },

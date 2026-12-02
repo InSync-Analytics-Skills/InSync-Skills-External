@@ -241,7 +241,7 @@ def main():
         m = G(C, 'meta')
         return G(m, k) if jt(m) else m
 
-    OPTIONAL_TOP = {'C': {'estimate_word', 'section_labels', 'corp', 'short_interest'}, 'N': set(), 'PR': {'fx_note', 'no_peer_data'}}
+    OPTIONAL_TOP = {'C': {'estimate_word', 'section_labels', 'corp', 'short_interest', 'last_close'}, 'N': set(), 'PR': {'fx_note', 'no_peer_data'}}
 
     for label, obj, prefix in (('packet_computed.json', C, 'C'), ('packet_narrative.json', N, 'N'),
                                ('peers.json', PR, 'PR')):

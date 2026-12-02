@@ -149,7 +149,15 @@ End with the fiscal quarter ("30 Jun 2026 (fiscal 2Q26)", from the source's
 QUARTERENDDATE), Earnings Date (raw.json's report date, else the date on the guidance
 issued with the quarter - never the fetch date; "not in source" otherwise), Comparison
 and Prepared. Company, ticker and quarter are in the title and the data source is the
-footer's source line, so none is repeated. Then the purpose statement: "Identifies changes in
+footer's source line, so none is repeated. Between the header box and the orange rule, one
+small right-aligned line: "Last Close: $351.18 · Short Interest: 2.8 days / 0.98% of float
+(as of Nov 13, 2026)". The close is the newest close in the saved latest-close reply
+(adjusted close, else close, 2 dp, trading currency, never converted); short interest is the
+newest `settlement_date` row of `get_short_interest` (days to cover 1 dp, percent of float
+2 dp, as returned). A non-US company (region from the resolver row) drops the percent of
+float. No usable short-interest row drops that part; no close drops that part; neither means
+no line. The engine builds the text (computed.json `top_line`); its figures are registered
+for the traced-figure gate and kept out of the one-precision-per-unit gate. Then the purpose statement: "Identifies changes in
 reported financial and operating momentum relative to each metric's own historical
 pattern. Uses reported company data and does not compare results with consensus
 estimates, valuation, or share-price performance." Gate 92 holds all of it. Then the

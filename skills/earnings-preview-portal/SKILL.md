@@ -1,12 +1,12 @@
 ---
 name: earnings-preview-portal
-version: 9.0.25
+version: 9.0.26
 description: "A detailed earnings preview to read ahead of the print, setting up the coming quarter. It covers valuation, the key items the result turns on, summary financials, estimate revisions, guidance history, recent call commentary, management tone and the beat history, in one Word document. For a three-page version use Earnings Packet; after results use Earnings Wrap."
 ---
 
 # Earnings Preview Portal, Path B pipeline
 
-**Version: 9.0.25**  ·  Requires `python3` (standard library only) plus a live InSync MCP connection.
+**Version: 9.0.26**  ·  Requires `python3` (standard library only) plus a live InSync MCP connection.
 **Invocation with arguments:** $ARGUMENTS
 
 > Every script and validator the steps below run ships with this skill; nothing else is needed to produce a preview.
@@ -97,10 +97,12 @@ InSync returns it in. Never supply an exchange rate. The one exception is done b
 you: a figure InSync returned in USD with a `meta.conversion` stamp, on an otherwise local-currency
 issuer, goes back to local at InSync's own stamped rate and the footer says so. 52-wk High/Low = InSync's 52-week summary
 MAX/MIN exactly as returned. Card amounts print in the report's money unit with symbol and letter (`₩1,248.52T`, `$155,606M`).
-**Short interest** = one full-width row under the card, from the saved `get_short_interest` reply:
-`3.0 days / 3.79% of float (as of Oct 30, 2026) · −9.0% vs prior report · +12.3% over 3 months`
-(days only for a non-US company per `meta.region`, i.e. an ADR, or a null %; `n/a` / `n/a (US
-listings only)` with no rows). Values as InSync returns them; it never stops the run
+**Top line** = one right-aligned line between the masthead and its orange rule:
+`Last Close: $351.18 · Short Interest: 2.8 days / 0.98% of float (as of Nov 13, 2026)`. Last Close
+is the card price when it is the latest close (within 10 days of the run), in its trading currency;
+Short Interest is the newest row of the saved `get_short_interest` reply (days only for a non-US
+company per `meta.region`, i.e. an ADR, or a null %; no Short Interest part at all with no usable
+row; with no close either the line is empty). compute and the renderer print both; you never type them, and it never stops the run
 (`references/valuation-card.md`).
 
 ## Reporting frequency (read before Step 1)

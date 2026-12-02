@@ -108,8 +108,13 @@ no paraphrase." Quote only text you can see; store each quote in `data.json → 
   `raw/insync_prices.json` (ADJUSTED_CLOSE, no volume; IDX0001 is the market index); disclosed in Source and footer.
 - `get_valuation {ticker_id, metrics:"Market_Cap,EV,P/E_Adj_Ratio,EV/EBITDA_Adj,P/B_Ratio", mode:"NTM"}` → `raw/insync_valuation.json`.
 - `get_short_interest {ticker_id, start_date:"3m"}` → `raw/insync_short_interest.json`, in the same request as prices and valuation
-  (counts toward the 50 calls a minute). FINRA, US listings only; UPPERCASE fields. Optional: no rows, an error or no call → the row
-  prints `n/a` (`n/a (US listings only)` for a non-US company); a timeout or 5xx is retried once, then left out. Never a stop.
+  (counts toward the 50 calls a minute). FINRA, US listings only; field names read case-insensitively. Optional: no rows, no days to
+  cover, no date, an error or no call → the masthead line has no Short Interest part at all (no `n/a`, no separator); a timeout
+  or 5xx is retried once, then left out. Never a stop.
+- Last Close (masthead line): `build_dataset.py` takes the newest company close in `raw/insync_prices.json`. Only when that close is
+  more than 10 days before today (it warns) send, grouped into a request you already send,
+  `get_market_data {ticker_id:"<id>", start_date:"<today − 14d>", end_date:"<today>", limit:"20"}` (company only) →
+  `raw/insync_last_close.json`, then rerun `build_dataset.py`. No close → the line prints Short Interest alone; neither → no line. Never typed by the model.
 - Own history → `raw/insync_valuation_ltm.json` (`mode:"LTM"`, as-of − 5d to as-of), `_ltm_1y.json` / `_ltm_3y.json`
   (`start_date:"1y"`/`"3y"`, `summarize:true`, real `end_date`). Banks: `P/E_Adj_Ratio,P/B_Ratio`.
 

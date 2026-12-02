@@ -23,6 +23,9 @@ raw_data.json (all MCP rows pasted verbatim; envelope {"data":[...]} or bare lis
   "actuals_annual":  <get_actuals for 5 fiscal years, all LTCODEs>,
   "actuals_quarter": <get_actuals for latest quarter (current balance sheet)>,
   "tsr": {"price_start","price_end","years","div_per_share_cumulative"}  (optional),
+  "resolver": <saved search_tickerid reply> (region for the masthead line),
+  "market_close": <saved get_market_data latest-price reply>  (optional, Last Close),
+  "short_interest": <saved get_short_interest reply>          (optional),
   "peers": [ {"ticker","name","market_cap","actuals_annual":[...]} ]        (optional)
 }
 """
@@ -770,6 +773,147 @@ def _cur_sym(c):
     return t
 
 
+_US_PLACES = {"US", "USA", "U.S.", "U.S.A.", "UNITED STATES", "UNITED STATES OF AMERICA"}
+_SI_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _ci(row, key):
+    for k, v in row.items():
+        if str(k).lower() == key:
+            return v
+    return None
+
+
+def _reply_dicts(o):
+    if isinstance(o, str):
+        try:
+            o = json.loads(o)
+        except ValueError:
+            return
+    if isinstance(o, dict):
+        if str(o.get("status") or "").lower() == "error":
+            return
+        yield o
+        for v in o.values():
+            for d in _reply_dicts(v):
+                yield d
+    elif isinstance(o, list):
+        for v in o:
+            for d in _reply_dicts(v):
+                yield d
+
+
+def _si_num(v):
+    if v is None or isinstance(v, bool) or str(v).strip() == "":
+        return None
+    try:
+        return float(str(v).replace(",", "").replace("%", "").strip())
+    except ValueError:
+        return None
+
+
+def _si_date(v):
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", str(v or "").strip())
+    if not m or not 1 <= int(m.group(2)) <= 12:
+        return None
+    return "%s %d, %s" % (_SI_MONTHS[int(m.group(2)) - 1], int(m.group(3)), m.group(1))
+
+
+def company_is_us(raw):
+    """True/False from the saved company lookup reply (country, else region); None when unknown."""
+    m = raw.get("meta") or {}
+    tk = str(m.get("ticker") or "").strip().upper()
+    tid = str(m.get("ticker_id") or "").strip()
+    found = []
+    for key in ("resolver", "search_tickerid", "lookup_companies"):
+        src = raw.get(key) if raw.get(key) is not None else m.get(key)
+        for d in _reply_dicts(src):
+            if ((tk and str(_ci(d, "ticker") or "").strip().upper() == tk)
+                    or (tid and str(_ci(d, "ticker_id") or "").strip() == tid)):
+                found.append((_ci(d, "country"), _ci(d, "region")))
+    try:
+        st = os.environ.get("MCP_GUARD_STATE") or os.path.join(HERE, ".mcp_guard_state.json")
+        with open(st, encoding="utf-8") as fh:
+            row = (json.load(fh).get("tickers") or {}).get(tk) or {}
+        if row and (not tid or str(row.get("ticker_id")) == tid):
+            found.append((row.get("country"), row.get("region")))
+    except Exception:
+        pass
+    for country, region in found:
+        for v in (country, region):
+            s = str(v or "").strip().upper()
+            if not s or s in ("NORTH AMERICA", "AMERICAS"):
+                continue
+            return s in _US_PLACES
+    return None
+
+
+def short_interest_text(block, is_us):
+    rows = [d for d in _reply_dicts(block) if _ci(d, "settlement_date")]
+    if not rows:
+        return None, ("not_fetched" if not block else "no_data")
+    rows.sort(key=lambda r: str(_ci(r, "settlement_date"))[:10], reverse=True)
+    r = rows[0]
+    days, date = _si_num(_ci(r, "days_to_cover")), _si_date(_ci(r, "settlement_date"))
+    if days is None or not date:
+        return None, "unparsed"
+    pct = _si_num(_ci(r, "pct_shares_outstanding"))
+    body = "%s days" % _xr(days, 1)
+    if pct is not None and is_us is not False:
+        body += " / %s%% of float" % _xr(pct, 2)
+    return "%s (as of %s)" % (body, date), "ok"
+
+
+def newest_close(block):
+    """(date, close, currency) of the newest dated row in a saved get_market_data reply, else None."""
+    best = None
+    for d in _reply_dicts(block):
+        dt = _ci(d, "date")
+        v = _ci(d, "adjusted_close")
+        if pnum(v) is None:
+            v = _ci(d, "close")
+        v = pnum(v)
+        if not dt or v is None:
+            continue
+        if best is None or str(dt)[:10] > best[0]:
+            best = (str(dt)[:10], v, str(_ci(d, "currency") or "").strip())
+    return best
+
+
+def fill_market(raw):
+    """market.price / price_date / price_currency from the newest row of raw.market_close, when it holds one."""
+    best = newest_close(raw.get("market_close"))
+    if best is None:
+        return raw
+    mk = dict(raw.get("market") or {})
+    mk["price"], mk["price_date"] = best[1], best[0]
+    if best[2]:
+        mk["price_currency"] = best[2]
+    raw["market"] = mk
+    return raw
+
+
+def last_close_text(block, fallback_cur=None):
+    best = newest_close(block)
+    if best is None:
+        return None, None
+    sym = _cur_sym(best[2] or fallback_cur) or "$"
+    return sym + _sep(_xr(best[1], 2)), best[0]
+
+
+def top_line(raw):
+    """The masthead line: 'Last Close: ... · Short Interest: ...', read from the saved replies only."""
+    m = raw.get("meta") or {}
+    is_us = company_is_us(raw)
+    si, si_status = short_interest_text(raw.get("short_interest"), is_us)
+    fb = (raw.get("market") or {}).get("price_currency") or m.get("currency")
+    close, close_date = last_close_text(raw.get("market_close"), fb)
+    parts = ([("Last Close: ", close)] if close else []) + ([("Short Interest: ", si)] if si else [])
+    return {"close": close, "close_date": close_date, "short_interest": si,
+            "si_status": si_status, "is_us": is_us, "parts": parts,
+            "text": " · ".join(a + b for a, b in parts)}
+
+
 def fmt_usd(mn, cur="$", ref=None):
     if mn is None:
         return "n/a"
@@ -987,6 +1131,14 @@ def _own_rows(rows, p, notes):
 
 
 def compute(raw):
+    fill_market(raw)
+    out = _compute_codes(raw)
+    if isinstance(out, dict) and isinstance(out.get("meta"), dict):
+        out["meta"]["top_line"] = top_line(raw)
+    return out
+
+
+def _compute_codes(raw):
     meta = raw.get("meta", {}) or {}
     extra = meta.get("acquisition_codes") or meta.get("acquisition_code")
     if not extra:

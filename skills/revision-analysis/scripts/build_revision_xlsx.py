@@ -31,7 +31,7 @@ from jscompat import (js_str, js_to_fixed, js_parse_float, js_number, js_keys,
                       js_cmp_sort, js_stdio, _js_read_json, _truthy, UNDEFINED)
 from revision_common import hu_fixed, money_fmt, STRICT_CHECKS
 
-VERSION = '2.5.11'
+VERSION = '2.5.12'
 U = UNDEFINED
 
 
@@ -768,6 +768,19 @@ def main(argv):
             return 'undefined NaN, NaN'
         return f'{_MON[dt[1]]} {dt[2]}, {dt[0]}'
 
+    def topRich(tl):
+        parts = []
+        if not isinstance(tl, dict):
+            return ''
+        for lab, key in (('Last Close:', 'close'), ('Short Interest:', 'si')):
+            if T(tl.get(key)):
+                parts.append(f'<r><rPr><b/><sz val="9"/><color rgb="FF555555"/><rFont val="Calibri"/></rPr><t xml:space="preserve">{lab} </t></r>'
+                             f'<r><rPr><sz val="9"/><color rgb="FF333333"/><rFont val="Calibri"/></rPr><t xml:space="preserve">{esc(S(tl[key]))}</t></r>')
+        sep = '<r><rPr><sz val="9"/><color rgb="FF333333"/><rFont val="Calibri"/></rPr><t xml:space="preserve"> · </t></r>'
+        return sep.join(parts)
+    TOPLINE = topRich(G(M, 'topLine'))
+    TOPROWS = 1 if TOPLINE else 0
+
     def nmB(b):
         return xf({'f': 1, 'fill': 6 if b else 0, 'h': 'left', 'bd': 1, 'w': 1})
 
@@ -1021,11 +1034,16 @@ def main(argv):
             avail += colW(c)
         avail = avail * PXCH - 135
         prod = 'Revision Analysis' if (len(compTxt) * 8.7 + 125 + 12 <= avail) else ''
+        mbd = 0 if TOPLINE else 3
         s1.setHt(r, 26)
-        s1.put(r, 1, {'rich': idRich(compTxt, prod), 's': xf({'h': 'left', 'bd': 3})})
+        s1.put(r, 1, {'rich': idRich(compTxt, prod), 's': xf({'h': 'left', 'bd': mbd})})
         s1.put(r, DATEC, {'rich': mastRich('Prepared:', fmtDateUS(G(M, 'prepared')))
                           + (dtSep + mastRich('Expected Earnings Date:', fmtDateUS(G(M, 'nextPrintDate'))) if T(G(M, 'nextPrintDate')) else ''),
-                          's': xf({'f': 0, 'h': 'left', 'bd': 3})})
+                          's': xf({'f': 0, 'h': 'left', 'bd': mbd})})
+        if TOPLINE:
+            r += 1
+            s1.setHt(r, 13)
+            s1.put(r, RULE_END, {'rich': TOPLINE, 's': xf({'f': 0, 'h': 'right', 'bd': 3})})
         for c in range(1, RULE_END + 1):
             if not (s1.rows.get(r) and s1.rows[r].get(c)):
                 s1.T(r, c, '', RULE)
@@ -1318,7 +1336,7 @@ def main(argv):
     P5 = P0 + 5
     fp0 = G(G(C, 'periods'), 0)
     fp0 = G(fp0, 1)
-    rp = 2
+    rp = 2 + TOPROWS
 
     def fPct(v):
         if not nn(v):
@@ -1460,7 +1478,7 @@ def main(argv):
 
     KQ = None
     MARKS = []
-    EXEC_START = 5
+    EXEC_START = 5 + TOPROWS
 
     def mark(name, role):
         MARKS.append({'row': rp, 'name': name, 'role': role})
@@ -2308,7 +2326,7 @@ def main(argv):
              f'<col min="{DC}" max="{PCT}" width="12" customWidth="1"/><col min="{YC}" max="{QC}" width="7" customWidth="1"/><col min="{LOWC}" max="{HIC}" width="{S(LH_W)}" customWidth="1"/>'
              f'<col min="{CNTC}" max="{CNTC}" width="8" customWidth="1"/><col min="{NCOL + 1}" max="{NCOL + 1}" width="2.5" customWidth="1"/><col min="{P0}" max="{P0}" width="30" customWidth="1"/>'
              f'<col min="{P0 + 1}" max="{P5}" width="19" customWidth="1"/></cols>')
-    xml1 = s1.xml({'cols': cols1, 'pane': '<pane xSplit="1" ySplit="4" topLeftCell="B5" state="frozen"/>', 'drawing': 'rIdD' if LOGO else None})
+    xml1 = s1.xml({'cols': cols1, 'pane': f'<pane xSplit="1" ySplit="{4 + TOPROWS}" topLeftCell="B{5 + TOPROWS}" state="frozen"/>', 'drawing': 'rIdD' if LOGO else None})
     n1 = 'Revision Summary'
     ct = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>'
           + ('<Default Extension="png" ContentType="image/png"/>' if LOGO else '')

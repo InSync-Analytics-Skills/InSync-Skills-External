@@ -106,6 +106,10 @@ body{margin:0;background:#e9e9e9;font-family:var(--sans);color:var(--body);}
 .takeaways .tsub + ul li{margin-bottom:3px;}
 .purpose{font-size:8.4px;color:#666;margin:4px 0 6px;}
 .mastrule{height:2px;background:var(--orange);margin:0;}
+.siline{display:block;clear:both;float:none;width:auto;text-align:right;white-space:nowrap;
+        overflow:hidden;font-family:var(--sans);font-size:9px;line-height:1.25;color:#333333;
+        margin:3px 0 0;padding:0 0 1px;}
+.siline b{font-weight:bold;color:#555555;}
 
 .scope{font-family:var(--serif);font-size:10px;color:#2E2E2E;
        margin:10px 0 0;line-height:1.45;}
@@ -238,6 +242,7 @@ table.keysrc td.name, table.keysrc th:nth-child(3){text-align:left;}
           overflow:hidden;line-height:1.35;}
 .dive .dh .nm{float:left;max-width:74%;}
 .dive .dh .rt{float:right;text-align:right;white-space:nowrap;padding-left:8px;}
+.dive .dh::after{content:"";display:block;clear:both;}
 .vd{font-family:var(--sans);font-size:8.4px;font-weight:bold;letter-spacing:.05em;
     text-transform:uppercase;padding:1px 4px;border:0.7px solid;margin-left:5px;}
 .vd.pos{color:var(--pos);border-color:var(--pos);}
@@ -730,6 +735,17 @@ def _sector_shown(p):
             else (r0.get("insync_subindustry") or p.get("sector") or ""))
 
 
+def top_line(p):
+    """Last Close and Short Interest, right-aligned between the masthead box and the orange
+    rule; the engine builds the text from the saved replies, and no usable data prints nothing."""
+    parts = [x for x in ((p.get("top_line") or {}).get("parts") or [])
+             if isinstance(x, (list, tuple)) and len(x) == 2 and str(x[1]).strip()]
+    if not parts:
+        return ""
+    return ('<div class="siline">' + " &middot; ".join(
+        '<b>' + esc(k) + ':</b> ' + esc(v) for k, v in parts) + '</div>')
+
+
 def masthead(p):
     co = esc(p.get("company") or p["ticker"])
     cb = p.get("comparison_basis") or {}
@@ -753,7 +769,7 @@ def masthead(p):
             '<div class="prod">Inflection Monitor</div>'
             '<div class="prodsub">' + esc(PRODUCT_DESCRIPTOR) + ' | ' + lq + '</div>'
             '</div><div class="right mgrid">' + grid + '</div>'
-            '</div><div class="mastrule"></div>'
+            '</div>' + top_line(p) + '<div class="mastrule"></div>'
             '<p class="purpose">' + esc(PURPOSE_STATEMENT) + '</p>')
 
 

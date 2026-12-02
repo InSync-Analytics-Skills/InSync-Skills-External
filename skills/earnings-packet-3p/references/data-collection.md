@@ -18,7 +18,7 @@ its own. A request whose arguments come from a reply waits for that reply.
 | 3 | `get_call_date` + `get_document_tree` | ticker id |
 | 4 | the probe: `get_actuals` + `get_estimates` over the real grid (section 2) | codes, grid |
 | 5 | the index search (section 7) and each peer's `search_tickerid`, alone, one per turn | - |
-| Group A | valuation (section 8) · market-data windows + index (section 7) · guidance page 1 + the revision series (sections 5, 6) | sector lens, print dates |
+| Group A | valuation (section 8) · market-data windows + index (section 7) · guidance page 1 + the revision series + short interest + latest close (sections 5, 6, 7b) | sector lens, print dates |
 | Group B | remaining actuals (section 3) · `fy0`/`fy1` forward estimates from the HISTORY call, all pages (section 4) · peers (section 9) | probe codes, peer ids |
 | then | document extracts (section 10, at most 2 per request), further guidance pages, any split or retried call | the reply each needs |
 
@@ -261,20 +261,27 @@ Coverage varies: the US market index resolves; some home indexes return `No matc
 under every name tried. An absent local index is an InSync coverage gap, not a reason to leave the benchmark
 undisclosed.
 
-## 7b. Short interest, in the market-data request
+## 7b. Short interest and the latest close, in the guidance request
 
 ```json
 {"tool_name":"get_short_interest","tool_arguments":{"ticker_id":"<id>","start_date":"3m"}}
+{"tool_name":"get_market_data","tool_arguments":{"ticker_id":"<id>","start_date":"<today-14d>","end_date":"<today>","limit":"20"}}
 ```
 
-Send it in the SAME request as the market-data windows (it counts toward the 50 calls a
-minute) and save the reply exactly as returned as `mcp/short_interest.json`. FINRA data, US
-listings only, twice a month, published 7-8 business days after the settlement date.
-`build_computed.py --build` reads it (field names case-insensitively, newest settlement date)
-with the company `region` from `mcp/lookup.json`, and writes `short_interest` into
-`packet_computed.json`; the renderer prints ONE row under the section 7 multiples. No data
-returns `data: []` and a note: that is `n/a`, never a stop. On a timeout or 5xx retry once,
-then leave it: the row prints `n/a`.
+Send both in the SAME request as guidance page 1 and the revision series, never with the
+market-data windows, which already fill the five-call cap. They count toward the 50 calls a
+minute. Save the short-interest reply exactly as returned as `mcp/short_interest.json` and
+the latest-close reply (company only, last 14 days) exactly as returned as
+`mcp/last_close.json`: the print-date windows stop at old prints, so they carry no current
+close. Short interest is FINRA data, US listings only, twice a month, published 7-8 business
+days after the settlement date. `build_computed.py --build` reads both (field names
+case-insensitively): the newest settlement date with the company `region` from
+`mcp/lookup.json` into `short_interest`, and the newest close (adjusted close, else close)
+into `last_close`, in `packet_computed.json`. The renderer prints them on ONE right-aligned
+line under the masthead, above the orange rule. No data returns `data: []` and a note: that
+is never a stop. On a timeout or 5xx retry once, then leave it: no short-interest data drops
+the Short Interest part from the line (no `n/a`), and a missing close drops the Last Close
+part; with neither, the orange-rule paragraph stays empty.
 
 ## 8. Valuation
 
@@ -416,6 +423,7 @@ with a pydantic validation error.
 | `get_guidance` | 100 | paginate on `has_more`; a 60-row page is safer than a 100-row one |
 | `get_market_data` | **100** | one window per print date |
 | `get_short_interest` | - | `start_date: "3m"`, one call, saved as `mcp/short_interest.json` |
+| `get_market_data` (latest close) | 20 | last 14 days, company only, one call, saved as `mcp/last_close.json` |
 | `get_valuation` | 500 | request by CATEGORY to survive a dead metric |
 | `get_call_date` | 20 | returns the upcoming print too |
 

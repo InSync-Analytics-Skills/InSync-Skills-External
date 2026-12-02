@@ -16,7 +16,7 @@ Input JSON schema (LLM writes this from raw MCP responses):
       "get_estimates": { ... raw MCP response ... },
       "get_valuation": { ... },
       "get_market_data": { ... },
-      "get_short_interest": { ... },   # optional; absent = "Short Interest: n/a"
+      "get_short_interest": { ... },   # optional; absent or unusable = no Short Interest part
       "get_call_date": { ... },
       "get_guidance":  { ... }
     }
@@ -1229,8 +1229,7 @@ def _si_date(v: Any) -> Optional[str]:
 
 
 def build_short_interest(mcp_si: Any, is_us: Optional[bool] = None) -> Dict[str, Any]:
-    na = "Short Interest: n/a" + (" (US listings only)" if is_us is False else "")
-    out: Dict[str, Any] = {"text": na, "status": "not_fetched" if not mcp_si else "no_data",
+    out: Dict[str, Any] = {"text": "", "status": "not_fetched" if not mcp_si else "no_data",
                            "source": "get_short_interest"}
     rows = [r for r in _rows(mcp_si) if isinstance(r, dict) and _si_field(r, "settlement_date")]
     if not rows:

@@ -281,26 +281,38 @@ def short_interest(obj, region="", ticker_id="", ticker=""):
     if not rows: si["status"] = "none"; return si
     rows.sort(key=lambda r: str(r["settlement_date"])[:10]); r = rows[-1]
     si.update(status="ok", settlement_date=str(r["settlement_date"])[:10], short_interest=_si_num(r.get("short_interest")),
-              days_to_cover=_si_num(r.get("days_to_cover")), pct_shares_outstanding=_si_num(r.get("pct_shares_outstanding")),
-              change_pct=_si_num(r.get("change_pct")), rows=len(rows))
-    if si["days_to_cover"] is None and si["pct_shares_outstanding"] is None: si["status"] = "none"
+              days_to_cover=_si_num(r.get("days_to_cover")), pct_shares_outstanding=_si_num(r.get("pct_shares_outstanding")), rows=len(rows))
+    if si["days_to_cover"] is None: si["status"] = "none"
     return si
 def _si_q(x, dp):
     from decimal import Decimal, ROUND_HALF_UP
     return Decimal(repr(float(x))).quantize(Decimal(1).scaleb(-dp), rounding=ROUND_HALF_UP)
 def si_date(iso):
     import datetime as _d
-    try: t = _d.date.fromisoformat(str(iso)[:10]); return f"{t.day} {'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[t.month - 1]} {t.year}"
+    try: t = _d.date.fromisoformat(str(iso)[:10]); return f"{'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[t.month - 1]} {t.day}, {t.year}"
     except ValueError: return str(iso)
 def short_interest_parts(si):
-    """{text, days, pct, date, chg}: text is the printed main form ('3.0 days / 3.79% of float (as of 30 Oct 2026)' or 'n/a');
+    """{text, days, pct, date}: text is the printed form ('2.8 days / 0.98% of float (as of Nov 13, 2026)'; '' when there is no usable row);
     the % is dropped for a non-US company (an ADR: InSync's % is on ordinary shares) or when InSync has none."""
     si = si or {}; D = "—"
-    if si.get("status") != "ok":
-        return {"text": "n/a" + ("" if si.get("us", True) else " (US listings only)"), "days": D, "pct": D, "date": D, "chg": D}
-    days = None if si.get("days_to_cover") is None else f"{_si_q(si['days_to_cover'], 1)}"
+    if si.get("status") != "ok" or si.get("days_to_cover") is None or not si.get("settlement_date"):
+        return {"text": "", "days": D, "pct": D, "date": D}
+    days = f"{_si_q(si['days_to_cover'], 1)}"
     pct = None if (si.get("pct_shares_outstanding") is None or not si.get("us", True)) else f"{_si_q(si['pct_shares_outstanding'], 2)}%"
-    c = si.get("change_pct")
-    chg = D if c is None else (lambda s: s if not any(ch in "123456789" for ch in s) else ("\u2212" if c < 0 else "+") + s)(f"{_si_q(abs(c), 1)}%")
-    main = " / ".join(x for x in ((days + " days") if days else None, (pct + " of float") if pct else None) if x)
-    return {"text": f"{main} (as of {si_date(si['settlement_date'])})", "days": days or D, "pct": pct or D, "date": si_date(si["settlement_date"]), "chg": chg}
+    main = days + " days" + (f" / {pct} of float" if pct else "")
+    return {"text": f"{main} (as of {si_date(si['settlement_date'])})", "days": days, "pct": pct or D, "date": si_date(si["settlement_date"])}
+def top_line(close_text, si_text):
+    """Masthead line: 'Last Close: $351.18 · Short Interest: ...'; each part only when it has data; '' (no line) when neither has."""
+    return " · ".join(x for x in ((f"Last Close: {close_text}" if close_text else ""), (f"Short Interest: {si_text}" if si_text else "")) if x)
+def last_close_of(rows, tid, sub=1.0):
+    """Newest company close in get_market_data rows (ADJUSTED_CLOSE, else CLOSE) -> (date, price, currency) or None."""
+    best = None
+    for r in rows:
+        low = {str(k).lower(): v for k, v in r.items()}
+        if str(low.get("ticker_id", tid)) != str(tid) or not low.get("date"): continue
+        c = low.get("adjusted_close") if low.get("adjusted_close") is not None else low.get("close")
+        v = _si_num(c)
+        if v is None: continue
+        dt = str(low["date"])[:10]
+        if best is None or dt > best[0]: best = (dt, round(v * sub, 6), str(low.get("currency") or ""))
+    return best

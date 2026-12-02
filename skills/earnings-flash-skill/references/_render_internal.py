@@ -287,8 +287,8 @@ def _cross_check(data, computed_path):
         ("scorecardUnit", computed.get("scorecardUnit"), data.get("scorecardUnit")),
         ("marketPrices.lastClosePrice", (computed.get("marketPrices") or {}).get("lastClosePrice"),
          data.get("lastClosePrice")),
-        ("shortInterest.text", (computed.get("shortInterest") or {}).get("text") or SI_NA,
-         data.get("shortInterestText") or SI_NA),
+        ("shortInterest.text", (computed.get("shortInterest") or {}).get("text") or "",
+         data.get("shortInterestText") or ""),
     ]
     for name, want, got in checks:
         if _jdump(want) != _jdump(got):
@@ -482,11 +482,6 @@ def model_sourced_note(data):
             "graded against consensus for comparison only." % (names, "; ".join(prov)))
     return [para([run(text, size=max(12, (D.get("disc") or 8) + 4), font=F_BODY,
                       color=C["textLight"], italics=True)], spacing={"after": 0, "before": 30})]
-
-
-def orange_rule(before=40, after=140):
-    return para([run("", size=2)], spacing={"after": after, "before": before},
-                border_bottom=("single", C["orange"], 12, 2))
 
 
 _MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -704,27 +699,35 @@ def title_block(data):
     return table([row([logo, mid, right])], [1150, MIDW, RIGHTW], borders_xml=tb)
 
 
-SI_LABEL, SI_NA = "Short Interest: ", "Short Interest: n/a"
+SI_LABEL = "Short Interest: "
 
 
 def short_interest_text(data):
     t = sanitize_text(data.get("shortInterestText") or "").strip()
-    return t if t.startswith(SI_LABEL) else SI_NA
+    return t if t.startswith(SI_LABEL) and len(t) > len(SI_LABEL) else ""
 
 
-def header_section(data):
+def si_rule(data):
     close = _js_str(data.get("lastClosePrice") or "").strip()
-    out = []
-    val = data.get("valuationLine")
     si = short_interest_text(data)
     runs = []
     if close and close != "N/A":
         runs += [run("Last Close: ", size=18, font=F_BODY, color=C["textDark"], bold=True),
-                 run(close, size=18, font=F_BODY, color=C["textDark"]),
-                 run(" · ", size=18, font=F_BODY, color=C["textDark"])]
-    runs += [run(SI_LABEL, size=18, font=F_BODY, color=C["textDark"], bold=True),
-             run(si[len(SI_LABEL):], size=18, font=F_BODY, color=C["textDark"])]
-    out.append(para(runs, spacing={"after": 10 if val else 70}, align="right"))
+                 run(close, size=18, font=F_BODY, color=C["textDark"])]
+    if si:
+        if runs:
+            runs.append(run(" · ", size=18, font=F_BODY, color=C["textDark"]))
+        runs += [run(SI_LABEL, size=18, font=F_BODY, color=C["textDark"], bold=True),
+                 run(si[len(SI_LABEL):], size=18, font=F_BODY, color=C["textDark"])]
+    if not runs:
+        runs = [run("", size=2)]
+    return para(runs, spacing={"after": 80, "before": 30}, align="right",
+                border_bottom=("single", C["orange"], 12, 2))
+
+
+def header_section(data):
+    out = []
+    val = data.get("valuationLine")
     if val and _js_str(val).strip():
         out.append(para([run("Valuation: ", size=16, font=F_BODY, color=C["orange"], bold=True),
                          run(sanitize_text(val), size=16, font=F_BODY, color=C["textLight"])],
@@ -952,7 +955,7 @@ _NS_DOC_EXTRA = (' xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/ch
 
 
 def build_document_xml(data):
-    kids = [title_block(data), orange_rule(30, 80)]
+    kids = [title_block(data), si_rule(data)]
     kids += header_section(data)
     kids += verdict_block(data.get("flashVerdict"))
     kids += investment_read(data.get("investmentRead"))

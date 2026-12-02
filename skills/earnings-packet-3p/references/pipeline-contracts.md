@@ -53,9 +53,12 @@ seg_profit_label band label above segment profit
 seg_margin_label sub-row label under each segment profit row
 section_labels  OPTIONAL heading overrides, keyed by section number
 estimate_word   OPTIONAL, default "Consensus", the word for the forward number
-short_interest  OPTIONAL {asof, days_to_cover, pct_float, change_pct, region, us, src}
-                written by build_computed.py from mcp/short_interest.json +   section 7 last row
-                mcp/lookup.json, values as InSync returns them; absent -> n/a
+short_interest  OPTIONAL {asof, days_to_cover, pct_float, region, us, src}
+                written by build_computed.py from mcp/short_interest.json +   top line, under the
+                mcp/lookup.json, as InSync returns them; absent -> no SI part masthead
+last_close      OPTIONAL number, the newest close (adjusted close, else     top line, under the
+                close) from mcp/last_close.json, by build_computed.py;      masthead
+                absent -> the top line prints Short Interest alone
 ```
 
 **Sub-object field names are exact.** `move_band` must supply `mean_abs_1d`,

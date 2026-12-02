@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 compute_tearsheet.py — deterministic math layer for company-tearsheet-skill.
-SKILL VERSION: 8.1.22 (must match SKILL.md frontmatter and README.md).
+SKILL VERSION: 8.1.23 (must match SKILL.md frontmatter and README.md).
 
 The LLM's ONLY numeric job is to paste raw MCP rows into raw_data.json.
 This script computes and formats EVERY derived number: YoY growth, gross
@@ -695,8 +695,18 @@ def company_is_us(meta):
     return None
 
 
+_SI_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+
+
+def _si_date(v):
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", str(v or "").strip())
+    if not m or not 1 <= int(m.group(2)) <= 12:
+        return None
+    return "%s %d, %s" % (_SI_MONTHS[int(m.group(2)) - 1], int(m.group(3)), m.group(1))
+
+
 def short_interest(raw, meta, warnings):
-    """(compact text for the PRICE box context, record for computed.json)."""
+    """Record for computed.json; 'text' is the Short Interest part of the top line."""
     us = company_is_us(meta)
     rows = []
     _si_rows(raw.get("short_interest"), rows)
@@ -704,30 +714,34 @@ def short_interest(raw, meta, warnings):
     rows.sort(key=lambda r: str(r.get("settlement_date"))[:10], reverse=True)
     if "short_interest" not in raw:
         warnings.append("SHORT INTEREST n/a: raw_data.json has no short_interest reply (SKILL.md "
-                        "6.7: add get_short_interest to the market-data call). The PRICE box "
-                        "prints 'SI n/a'.")
+                        "6.7: add get_short_interest to the market-data call). The top line "
+                        "prints the Last Close alone.")
     if us is None:
         warnings.append("SHORT INTEREST REGION UNKNOWN: meta.region / meta.country was not "
                         "copied from the company lookup, so the % of float prints as returned "
                         "(it is wrong for an ADR). Copy the lookup's region into meta.")
     latest = rows[0] if rows else None
     dtc = _si_num(latest.get("days_to_cover")) if latest else None
-    if dtc is None:
-        txt = "SI n/a" + (" (US listings only)" if us is False else "")
-        return txt, {"available": False, "text": txt}
+    asof = _si_date(latest.get("settlement_date")) if latest else None
+    if dtc is None or not asof:
+        return {"available": False, "text": None}
     pct = _si_num(latest.get("pct_shares_outstanding"))
-    chg = _si_num(latest.get("change_pct"))
-    asof = str(latest.get("settlement_date"))[:10]
     show_pct = pct is not None and us is not False
-    txt = f"SI {_si_fmt(dtc, 1)}d" + (f" / {_si_fmt(pct, 2)}%" if show_pct else "")
-    rec = {"available": True, "text": txt, "as_of": asof,
-           "days_to_cover": _si_fmt(dtc, 1),
-           "pct_float": _si_fmt(pct, 2) + "%" if show_pct else None,
-           "change_vs_prior": (("+" if chg > 0 else "") + _si_fmt(chg, 1) + "%") if chg is not None else None,
-           "prose": (f"Short interest: {_si_fmt(dtc, 1)} days"
-                     + (f" / {_si_fmt(pct, 2)}% of float" if show_pct else "")
-                     + f" (as of {asof})")}
-    return txt, rec
+    txt = (f"{_si_fmt(dtc, 1)} days" + (f" / {_si_fmt(pct, 2)}% of float" if show_pct else "")
+           + f" (as of {asof})")
+    return {"available": True, "text": txt,
+            "as_of": str(latest.get("settlement_date"))[:10],
+            "days_to_cover": _si_fmt(dtc, 1),
+            "pct_float": _si_fmt(pct, 2) + "%" if show_pct else None,
+            "prose": "Short interest: " + txt}
+
+
+def top_line(close, si_rec):
+    """The masthead line: Last Close (the PRICE box string) and Short Interest when there is data."""
+    si = si_rec.get("text")
+    parts = ([f"Last Close: {close}"] if close else []) + ([f"Short Interest: {si}"] if si else [])
+    return {"last_close": close or None, "short_interest": si or None,
+            "text": " · ".join(parts) or None}
 
 
 def main(raw_path, out_path):
@@ -1591,10 +1605,11 @@ def main(raw_path, out_path):
                else size_letter(_mc_abs))
         _mcap_box["value"] = fmt_kpi(_mc_abs, (UNIT_DIV[_bu], _bu), _mc_sym, dp=UNIT_DP[_bu])
         _mcap_box["prose"] = fmt_kpi(_mc_abs, kpi_scale(_mc_abs), _mc_sym)
-    _si_txt, _si_rec = short_interest(raw, meta, warnings)
+    _si_rec = short_interest(raw, meta, warnings)
+    _px_val = f"{_px_sym}{_sep(_xr(price, 2))}"
     market_snapshot = [
-        {"label": "PRICE", "value": f"{_px_sym}{_sep(_xr(price, 2))}",
-         "context": f"as of {mkt.get('price_date', 'n/a')} · {_si_txt}"},
+        {"label": "PRICE", "value": _px_val,
+         "context": f"as of {mkt.get('price_date', 'n/a')}"},
         _mcap_box,
         {"label": "52W POSITION", "value": fmt_pct(pos_high) if pos_high is not None else ("n/a" if _no_range else "—"),
          "context": (f"H {_px_sym}{_sep(_xr(mkt['week52_high'], 2))} / L {_px_sym}{_sep(_xr(mkt['week52_low'], 2))}"
@@ -2170,6 +2185,7 @@ def main(raw_path, out_path):
         "kpi_basis": kpi_basis,
         "market_snapshot": market_snapshot,
         "short_interest": _si_rec,
+        "top_line": top_line(_px_val, _si_rec),
         "valuation_metrics": valuation_metrics,
         "comparable_companies": comparable_companies,
         **({"peer_fx_note": peer_fx_note} if peer_fx_note else {}),

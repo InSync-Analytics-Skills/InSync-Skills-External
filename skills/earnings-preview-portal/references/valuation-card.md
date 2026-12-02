@@ -58,12 +58,17 @@ series, so the P/E must sit on the same basis as the EPS row and the 1-year comp
 it. A NEGATIVE FCF Yield renders `NM` (an artefact of negative free cash flow, not a valuation
 signal). When fetching, always request BOTH `P/E_Ratio` and `P/E_Adj_Ratio`.
 
-**Short interest (one full-width row under the card).** From the saved `get_short_interest`
-reply (`mcp.market.short_interest`, FINRA, US listings only, twice a month), latest row only:
-`Short Interest  3.0 days / 3.79% of float (as of Oct 30, 2026)  ·  −9.0% vs prior report  ·
-+12.3% over 3 months`. Days to cover 1 dp, % of float 2 dp, `CHANGE_PCT` signed 1 dp, all as
-InSync returns them (never recomputed). The 3-month trend is the latest `SHORT_INTEREST` vs the
-oldest row in the window, skipped when any row's `NOTES` mentions a split. The % is dropped (days
-only) when the company region is not US (an ADR: InSync's % is on ordinary shares) or the % is
-null. No rows, an error, or no saved reply: `n/a`, or `n/a (US listings only)` for a non-US
-company. Never a refusal. Prose says shares are "held short", never "sold short" / "shorted".
+**Top line (Last Close · Short Interest), not on the card.** One right-aligned 9pt line inside the
+paragraph that carries the orange rule under the masthead:
+`Last Close: $351.18 · Short Interest: 2.8 days / 0.98% of float (as of Nov 13, 2026)`, labels bold.
+Last Close = `valuation.last_close`: the card's `price` when its close date is within 10 days of
+`meta.prepared` (else today), formatted like the Price row in its trading currency, never
+converted; otherwise dropped and the line prints Short Interest alone. Short Interest comes from
+the saved `get_short_interest` reply (`mcp.market.short_interest`, FINRA, US listings only), newest
+`settlement_date` row only: days to cover 1 dp + " days", " / " + `pct_shares_outstanding` 2 dp +
+"% of float", " (as of Mon D, YYYY)", all as InSync returns them (never recomputed). The % is
+dropped (days only) when the company region is not US (an ADR: InSync's % is on ordinary shares) or
+the % is null. No rows, no days to cover or no date, an error, or no saved reply: no Short Interest
+part at all (no `n/a`, no separator), so the line is `Last Close: $X` alone; with no close either
+the rule paragraph stays empty. Never a refusal. Prose says shares are "held
+short", never "sold short" / "shorted".

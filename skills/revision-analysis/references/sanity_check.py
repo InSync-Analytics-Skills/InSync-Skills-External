@@ -33,7 +33,7 @@ from jscompat import (UNDEFINED as U, js_stdio, js_str, js_number, js_to_fixed,
 import revision_common
 from revision_common import hu_fixed, money_fmt
 
-VERSION = '2.5.11'
+VERSION = '2.5.12'
 
 
 def _isnum(v):
@@ -780,6 +780,20 @@ def main():
             FAIL("masthead lacks the product name")
         if not any(test("Prepared:", c["t"]) for c in allc):
             FAIL("masthead lacks the Prepared date")
+        tl_want = revision_common.top_line_text(get(M, "topLine")) if isinstance(get(M, "topLine"), dict) else ""
+        tl_cells = [c for c in allc if test(r"^(Last Close|Short Interest):", c["t"])]
+        if tl_want:
+            if not tl_cells:
+                FAIL("Last Close / Short Interest line missing (contract meta.topLine: %s)" % tl_want)
+            elif tl_cells[0]["t"] != tl_want:
+                FAIL('top line "%s" differs from the contract\'s "%s"' % (tl_cells[0]["t"], tl_want))
+            elif tl_cells[0]["row"] != 2:
+                FAIL("top line is on row %s, not between the masthead and the orange rule (row 2)" % js_str(tl_cells[0]["row"]))
+        elif tl_cells:
+            FAIL('top line "%s" printed but the contract has no meta.topLine' % tl_cells[0]["t"])
+        for c in tl_cells:
+            if test(r"n/a|US listings only", c["t"]):
+                FAIL('top line prints an empty short-interest part: "%s"' % c["t"])
         if test("shrinkToFit", read_zip_entry(_read(xlsx_path), "xl/styles.xml")):
             FAIL("shrink-to-fit present in styles")
         wA = N(grp(R(r'<col min="1" max="1" width="([\d.]+)"').search(xml), 1))
@@ -884,7 +898,7 @@ def main():
         bad_re = r"undefined|NaN|\bnull\b|Infinity|\[object|" + SYMRX + r"0\.00M\b|\+0\.0%|−0\.0%|\bnull\b"
         if MF.sym != "$":
             for t in panel:
-                if test(r"(^|[^A-Z])\$\d", t):
+                if test(r"(^|[^A-Z])\$\d", t) and not test(r"^(Last Close|Short Interest):", t):
                     FAIL('"$" amount on a %s sheet: "%s"' % (MF.sym, u16slice(t, 0, 110)))
         for t in panel:
             if test(bad_re, t):

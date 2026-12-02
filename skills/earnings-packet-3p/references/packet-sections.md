@@ -2,6 +2,8 @@
 
 Locked order. Every section ships in every packet. Three pages.
 
+**Top line, under the masthead.** One right-aligned line sits directly under the masthead box, in the paragraph that carries the orange rule: `Last Close: $351.18 · Short Interest: 2.8 days / 0.98% of float (as of Nov 13, 2026)`. The close is the newest close in `mcp/last_close.json` (adjusted close, else close), 2 dp, in the price currency, never converted; short interest is the newest settlement row of `mcp/short_interest.json`, days to cover 1 dp and % of float 2 dp, as returned. A non-US company (an ADR) drops the %. No usable short-interest row (no reply, empty data, no days to cover or no date) prints NO Short Interest part at all (no `n/a`, no separator), so the line is `Last Close: $X` alone; no close prints the Short Interest part alone; with neither, the orange-rule paragraph stays empty. `build_computed.py` reads both files and the company region from `mcp/lookup.json`; you never type the close or a short-interest figure. No change vs the prior report, no trend. It never stops the run. Shares are "held short", never "sold short"; no buy/sell reading of it.
+
 ---
 
 ## 1. Earnings Preview & Key Debate
@@ -138,7 +140,7 @@ them: a fetch gap (blocking) or a line brokers had not yet published (a coverage
 The sector's multiples: NTM, LTM, 1-yr average, 3-yr average, LTM vs each average.
 
 Averages are the mean of the daily LTM reading over the trailing window, state that in
-the note, not the header. **One last row, `Short Interest`**, spans the value columns: days to cover / % of float (as of the settlement date) and the change vs the prior report, from InSync `get_short_interest` (FINRA, US listings). The % is dropped for a non-US company (an ADR); no data prints `n/a`, or `n/a (US listings only)` for a non-US company. **Do not print the min–max range beside each average**: it
+the note, not the header. **Do not print the min–max range beside each average**: it
 doubles two column widths, forces them off right-alignment, and endpoints set by single
 days are weaker evidence than the mean beside them. Spread belongs in section 4.
 

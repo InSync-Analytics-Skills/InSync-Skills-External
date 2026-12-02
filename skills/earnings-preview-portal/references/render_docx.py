@@ -1087,7 +1087,7 @@ def titleHeader():
              run(expectedDt, {'font': 'Georgia', 'sz': dtSz, 'color': '555555'}), {'align': 'right', 'spaceAfter': 40})
     ], {'w': RIGHTW, 'fill': 'FFFFFF', 'vAlign': 'top'})
     body.append(table([tRow([logoCell, mid, right])], [LOGOW, MIDW, RIGHTW], {'outerBox': BOXC}))
-    body.append(para('', {'bottomBorder': {'color': RULE, 'sz': 18}, 'spaceBefore': 40, 'spaceAfter': 100}))
+    body.append(para(topLineRuns(), {'align': 'right', 'bottomBorder': {'color': RULE, 'sz': 18}, 'spaceBefore': 40, 'spaceAfter': 100}))
 
 
 def theSetup():
@@ -1107,23 +1107,26 @@ def theSetup():
     body.append(para('', {'spaceAfter': 40}))
 
 
-def shortInterestText(si):
-    """The card's short-interest value. Main form '3.0 days / 3.79% of float (as of Oct 30, 2026)',
-    then the change vs prior report and the 3-month trend. Days only for a non-US company (ADR) or a
-    null %; 'n/a' (+ '(US listings only)' for a non-US company) when there are no rows or an older
-    computed.json carries no block. Values as compute stored them; nothing recomputed here."""
-    if not isinstance(si, dict) or not seq(si.get('status'), 'ok') or nn(si.get('days_to_cover')):
-        return 'n/a (US listings only)' if (isinstance(si, dict) and si.get('region_us') is False) else 'n/a'
-    t = xlFixed(si['days_to_cover'], 1) + ' days'
-    if not nn(si.get('pct_float')):
-        t += ' / ' + fmtPct(si['pct_float'], 2) + ' of float'
-    if jt(si.get('settlement_date')):
+def topLineRuns():
+    """The top line: 'Last Close: $351.18 · Short Interest: 2.8 days / 0.98% of float (as of Nov 13, 2026)'.
+    Last Close is valuation.last_close (the card price when it is the latest close) in the card's
+    trading currency; dropped when compute stored none. Short Interest days only for a non-US company
+    (ADR) or a null %; dropped with no usable row. Neither part -> '' and the rule paragraph stays
+    empty. Values as compute stored them; nothing recomputed here."""
+    lab = {'b': True, 'sz': 18, 'color': '555555'}
+    val = {'sz': 18, 'color': '333333'}
+    parts = []
+    lc = G(V, 'last_close')
+    if not nn(lc) and jisfinite(lc):
+        parts.append(run('Last Close: ', lab) + run(fmtPx(lc, jstr(jor(G(V, 'price_ccy'), CURM)), jstr(jor(G(V, 'price_symbol'), CS))), val))
+    si = G(V, 'short_interest')
+    if isinstance(si, dict) and seq(si.get('status'), 'ok') and not nn(si.get('days_to_cover')) and jt(si.get('settlement_date')):
+        t = xlFixed(si['days_to_cover'], 1) + ' days'
+        if not nn(si.get('pct_float')):
+            t += ' / ' + fmtPct(si['pct_float'], 2) + ' of float'
         t += ' (as of ' + monthName(si['settlement_date']) + ')'
-    if not nn(si.get('change_pct')):
-        t += '  ·  ' + fmtPct(si['change_pct'], 1, True) + ' vs prior report'
-    if not nn(si.get('trend_pct')):
-        t += '  ·  ' + fmtPct(si['trend_pct'], 1, True) + ' over 3 months'
-    return t
+        parts.append(run('Short Interest: ', lab) + run(t, val))
+    return run(' · ', val).join(parts)
 
 
 def valuation():
@@ -1195,9 +1198,6 @@ def valuation():
         td(l[0], g[0], {'left': True, 'b': True}), td(l[1], g[1], {'pol': 'neutral'}),
         td(rowsR[i][0], g[2], {'left': True, 'b': True}), td(rowsR[i][1], g[3], {'pol': 'neutral'})
     ]) for i, l in enumerate(rowsL)]
-    rows.append(tRow([td('Short Interest', g[0], {'left': True, 'b': True}),
-                      cell(para(run(shortInterestText(G(V, 'short_interest')), {'sz': 19}), {'align': 'left'}),
-                           {'w': g[1] + g[2] + g[3], 'gridSpan': 3})]))
     body.append(table(rows, g))
     _exc = []
     if any(re.match(r'P/B', jstr(jor(jor(G(L, 'resolved_metric'), G(L, 'metric')), ''))) for L in (lenses if isinstance(lenses, list) else [])):

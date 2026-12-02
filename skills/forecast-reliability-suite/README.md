@@ -1,6 +1,6 @@
 # Forecast Reliability Suite
 
-*Version 7.12.16*
+*Version 7.12.17*
 
 ## What this skill does
 

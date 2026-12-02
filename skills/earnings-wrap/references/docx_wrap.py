@@ -207,6 +207,7 @@ class _Doc(object):
     def __init__(self):
         self.body = []
         self.logo = None
+        self.rule_at = None
 
 
 def _cell(content_xml, w, fill=None, bottom=None, top=None, left=None, right=None, span=1, valign=None,
@@ -284,6 +285,7 @@ def _masthead(doc, n):
                          left=rule if i == 0 else None, right=rule if i == 2 else None,
                          valign="top" if i == 2 else "bottom", margins=(60, 100, 60, 100)))
     doc.body.append(_tbl(_tr("".join(out)), widths))
+    doc.rule_at = len(doc.body)
     doc.body.append(_p([], border_bottom=(14, ORANGE), before=40, after=110))
 
 
@@ -404,6 +406,14 @@ def _blocks(doc, n):
             _masthead(doc, k)
         elif "orule" in c:
             continue
+        elif "siline" in c:
+            si = _p([(t, dict(s, color=GREY2) if s.get("b") else s)
+                     for t, s in _runs(k, {"sz": 9, "color": BODY})], align="right",
+                    border_bottom=(14, ORANGE), before=40, after=110)
+            if doc.rule_at is not None:
+                doc.body[doc.rule_at] = si
+            else:
+                doc.body.append(si)
         elif "ex" in c:
             _panel(doc, k, "ex")
         elif "take" in c:

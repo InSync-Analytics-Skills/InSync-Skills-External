@@ -731,6 +731,7 @@ def _apply_forward_consensus(P, R, meta):
 
 SI_FILE = os.path.join("mcp", "short_interest.json")
 SI_LOOKUP = os.path.join("mcp", "lookup.json")
+LC_FILE = os.path.join("mcp", "last_close.json")
 _SI_US = {"US", "USA", "U.S.", "UNITED STATES", "UNITED STATES OF AMERICA"}
 
 
@@ -808,10 +809,28 @@ def short_interest_block(R, meta):
     return {"asof": str(_ci(last, "settlement_date"))[:10] if rows else None,
             "days_to_cover": _si_num(_ci(last, "days_to_cover")),
             "pct_float": _si_num(_ci(last, "pct_shares_outstanding")),
-            "change_pct": _si_num(_ci(last, "change_pct")),
             "region": region,
             "us": (region.upper() in _SI_US) if region else None,
             "src": "get_short_interest"}
+
+
+def last_close_block(R):
+    """packet_computed.json `last_close`: the newest close in mcp/last_close.json (adjusted
+    close, else close), or None when the run has none."""
+    if "last_close" in R:
+        return _si_num(R["last_close"])
+    rep = _si_read(LC_FILE)
+    best = None
+    for x in (_si_walk(rep) if rep is not None else ()):
+        d = _ci(x, "date")
+        v = _si_num(_ci(x, "adjusted_close"))
+        if v is None:
+            v = _si_num(_ci(x, "close"))
+        if d in (None, "") or v is None:
+            continue
+        if best is None or str(d)[:10] > best[0]:
+            best = (str(d)[:10], v)
+    return best[1] if best else None
 
 
 def build(plan, raw):
@@ -1166,6 +1185,9 @@ def _build(plan, raw):
     si = short_interest_block(R, meta)
     if si is not None:
         C["short_interest"] = si
+    lc = last_close_block(R)
+    if lc is not None:
+        C["last_close"] = lc
     return C
 
 
@@ -1298,11 +1320,11 @@ def explode(C):
     if isinstance(si, dict):
         raw["short_interest"] = {"data": [{
             "settlement_date": si.get("asof"), "days_to_cover": si.get("days_to_cover"),
-            "pct_shares_outstanding": si.get("pct_float"),
-            "change_pct": si.get("change_pct")}] if si.get("asof") else []}
+            "pct_shares_outstanding": si.get("pct_float")}] if si.get("asof") else []}
         raw["company_region"] = si.get("region")
     else:
         raw["short_interest"] = False
+    raw["last_close"] = C.get("last_close", False)
     assert spine_codes is not None
     return plan, raw
 
@@ -1473,7 +1495,7 @@ def _scaffold_values_out(plan, raw):
             x["date"] = None
     if "warnings" in plan:
         plan["warnings"] = []
-    for k in ("short_interest", "company_region"):
+    for k in ("short_interest", "company_region", "last_close"):
         raw.pop(k, None)
     pp = plan.get("peers")
     if isinstance(pp, dict):

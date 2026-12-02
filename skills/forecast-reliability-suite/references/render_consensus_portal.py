@@ -19,7 +19,7 @@ import datetime as _wdt
 from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP
 
-VERSION="7.12.16"
+VERSION="7.12.17"
 
 def _brand_colors():
     _fb={"orange":"E8850C","orangeDk":"B25E08","ink":"1A1A1A","calloutBg":"F6F3EE",
@@ -1884,6 +1884,97 @@ cards=[card(f"Surprise by {PER_1.title()}","Actual − pre-print consensus",_sur
 cards=[re.sub(r'data-ord="\d+"', f'data-ord="{i+1}"', c, count=1) for i,c in enumerate(cards)]
 body_cards="\n".join(cards)
 
+def _sr_unwrap(x):
+    if isinstance(x,str):
+        s=x.strip()
+        if not s.startswith(("{","[")): return None
+        try: return _sr_unwrap(json.loads(s))
+        except ValueError: return None
+    if isinstance(x,dict):
+        if isinstance(x.get("result"),dict) and "content" in x["result"]: return _sr_unwrap(x["result"])
+        if isinstance(x.get("content"),list):
+            for _it in x["content"]:
+                if isinstance(_it,dict) and _it.get("type")=="text" and "text" in _it: return _sr_unwrap(_it["text"])
+    return x
+def _sr_load(name,default):
+    _cfg=D.get("saved_replies") if isinstance(D.get("saved_replies"),dict) else {}
+    _p=os.path.join(os.path.dirname(os.path.abspath(INP)),str(_cfg.get(name) or default))
+    try:
+        with open(_p,encoding="utf-8-sig") as _fh: return _sr_unwrap(_fh.read())
+    except (OSError,UnicodeDecodeError): return None
+def _sr_rows(x):
+    if isinstance(x,list): return [r for r in x if isinstance(r,dict)]
+    if not isinstance(x,dict) or x.get("status")=="error": return []
+    _d=x.get("data")
+    if isinstance(_d,list): return [r for r in _d if isinstance(r,dict)]
+    if isinstance(_d,dict):
+        for _k in ("rows","success"):
+            if isinstance(_d.get(_k),list): return [r for r in _d[_k] if isinstance(r,dict)]
+    _rs=x.get("results")
+    if isinstance(_rs,list) and _rs and isinstance(_rs[0],dict) and isinstance(_rs[0].get("data"),list):
+        return [r for r in _rs[0]["data"] if isinstance(r,dict)]
+    return []
+def _sr_f(r,key):
+    for _k,_v in r.items():
+        if str(_k).lower()==key: return _v
+    return None
+def _sr_num(v):
+    if v is None or isinstance(v,bool): return None
+    _m=re.fullmatch(r"\s*[^\d\-\s]*\s*(-?[\d,]*\.?\d+)\s*%?\s*",str(v))
+    if not _m: return None
+    try: return float(_m.group(1).replace(",",""))
+    except ValueError: return None
+_SR_US={"US","USA","U.S.","U.S.A.","UNITED STATES","UNITED STATES OF AMERICA"}
+def _sr_is_us(x):
+    _c=[]
+    def _w(o):
+        if isinstance(o,dict):
+            if _sr_f(o,"region") is not None or _sr_f(o,"country") is not None: _c.append(o)
+            for _v in o.values(): _w(_v)
+        elif isinstance(o,list):
+            for _v in o: _w(_v)
+    _w(x)
+    _tid=str(((D.get("resolution") if isinstance(D.get("resolution"),dict) else {}) or {}).get("ticker_id") or "")
+    if _tid: _c=[o for o in _c if str(_sr_f(o,"ticker_id") or "")==_tid] or _c
+    for o in _c[:1]:
+        for _v in (_sr_f(o,"country"),_sr_f(o,"region")):
+            _s=str(_v or "").strip().upper()
+            if not _s or _s in ("NORTH AMERICA","AMERICAS"): continue
+            return _s in _SR_US
+    return None
+_SR_SYM={"USD":"$","HKD":"HK$","CAD":"C$","AUD":"A$","BRL":"R$","TWD":"NT$","EUR":"€","GBP":"£","JPY":"¥","INR":"₹","KRW":"₩"}
+def _sr_close(x):
+    _b=None
+    for r in _sr_rows(x):
+        _d=str(_sr_f(r,"date") or "").strip()[:10]
+        _v=_sr_num(_sr_f(r,"adjusted_close"))
+        if _v is None: _v=_sr_num(_sr_f(r,"close"))
+        if re.match(r"^\d{4}-\d{2}-\d{2}$",_d) and _v is not None and (_b is None or _d>_b[0]):
+            _b=(_d,_v,str(_sr_f(r,"currency") or "").strip())
+    if not _b: return None
+    _cc=_b[2]
+    if not _cc: _sy="$"
+    elif _cc in ("GBp","GBX"): _sy="GBp "
+    elif _cc.upper() in _SR_SYM: _sy=_SR_SYM[_cc.upper()]
+    elif _cc.isalpha(): _sy=_cc.upper()+" "
+    else: _sy=_cc
+    return f"{_sy}{_xrf(_b[1],2):,.2f}"
+_SR_MON=("Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec")
+def _sr_si(x,is_us):
+    _rows=[r for r in _sr_rows(x) if re.match(r"^\d{4}-\d{2}-\d{2}",str(_sr_f(r,"settlement_date") or "").strip())]
+    if not _rows: return None,("not_fetched" if x is None else "no_data")
+    r=max(_rows,key=lambda r:str(_sr_f(r,"settlement_date")).strip()[:10])
+    _sd=str(_sr_f(r,"settlement_date")).strip()[:10]; _mo=int(_sd[5:7])
+    _days=_sr_num(_sr_f(r,"days_to_cover"))
+    if _days is None or not 1<=_mo<=12: return None,"unparsed"
+    _pct=_sr_num(_sr_f(r,"pct_shares_outstanding"))
+    _body=f"{_xrf(_days,1):.1f} days"+(f" / {_xrf(_pct,2):.2f}% of float" if (_pct is not None and is_us is not False) else "")
+    return f"{_body} (as of {_SR_MON[_mo-1]} {int(_sd[8:10])}, {_sd[:4]})","ok"
+SI_US=_sr_is_us(_sr_load("lookup","search_tickerid.json"))
+SI_CLOSE=_sr_close(_sr_load("latest_close","latest_close.json"))
+SI_TXT,SI_STATUS=_sr_si(_sr_load("short_interest","short_interest.json"),SI_US)
+TOPLINE_HTML=" &middot; ".join(([f"<b>Last Close:</b> {esc(SI_CLOSE)}"] if SI_CLOSE else [])+([f"<b>Short Interest:</b> {esc(SI_TXT)}"] if SI_TXT else []))
+
 logo_html=""
 lp=os.path.join(os.path.dirname(__file__),"..","assets","insync-logo-white.png"); _mime="png"
 if not os.path.exists(lp):
@@ -1904,6 +1995,7 @@ header{background:var(--dark);color:#f2efe6;padding:10px 18px;display:flex;align
 .cline{margin-top:2px;font-family:Georgia,serif}.cname{font-size:21px;font-weight:700;color:#f4f1e8}
 .ctk{color:var(--accent);font-weight:700;font-size:14px}.cmeta{color:#9a958a;font-size:11px;font-family:"IBM Plex Mono",monospace}
 .hbtn{font-family:"IBM Plex Mono",monospace;font-size:10.5px;padding:3px 9px;border-radius:10px;cursor:pointer;background:transparent;border:1px solid #cfc9b8;color:#f2efe6}
+.siline{text-align:right;font-size:12px;color:#333;padding:3px 18px 1px;border-bottom:2.5px solid var(--accent);font-family:"IBM Plex Sans","Segoe UI",Helvetica,Arial,sans-serif}.siline b{color:#555}
 .banner{padding:8px 18px;font-size:11.5px}
 .banner.warn{background:var(--gold-bg);border-bottom:1px solid var(--line);color:#6a5300}
 .banner.crit{background:#fbe9e9;border-bottom:1px solid #e0b4b0;color:#8a2018}
@@ -1967,6 +2059,7 @@ html=("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'>"
  f"<span class='cmeta'>&nbsp;|&nbsp;{N} reported {PER_N} ({esc(QLO)}–{esc(QHI)})&nbsp;·&nbsp;Next print: {esc(NEXTQ)}&nbsp;·&nbsp;Data: InSync MCP (as of {esc(ASOF)})</span></div></div>"
  "<div style='margin-left:auto'><button class='hbtn' id='expAll'>▼ Expand All</button> "
  "<button class='hbtn' id='colAll'>▲ Collapse All</button></div></header>"
+ +(f"<div class='siline'>{TOPLINE_HTML}</div>" if TOPLINE_HTML else "")+
  f"<div class='thesis'><div class='sglbl'>Executive Summary</div>"
  f"<div class='execrow'><div class='execfacts'>{summary}</div></div></div>"
  f"<div class='wrap'><div class='mcol'></div><div class='mcol'></div></div><div id='cardstage' style='display:none'>{body_cards}</div>"
@@ -2046,6 +2139,7 @@ _MODEL_FLAGS=[("model note: "+str(x)) for x in (D.get("data_flags") or []) if is
 screener={"version":VERSION,"ticker":TICK,"company":COMPANY,"window":[QLO,QHI],"next_quarter":NEXTQ,"as_of":ASOF,
  "consensus_asof_verified":_ASOF_OK,
  "hyperscaler":_HS,
+ "top_line":{"last_close":SI_CLOSE,"short_interest":SI_TXT,"short_interest_status":SI_STATUS,"is_us":SI_US},
  "data_flags":[d["msg"] for d in defs]+_MODEL_FLAGS,
  "consensus_asof":D.get("consensus_asof",{}) or {},
  "reconciliation":RECON,
@@ -2270,7 +2364,9 @@ if not NOPDF:
         ("TOPPADDING",(0,0),(-1,-1),5),("BOTTOMPADDING",(0,0),(-1,-1),5),
         ("BOX",(0,0),(-1,-1),1,_c.HexColor("#C9C9C9")),
         ("BOTTOMPADDING",(0,0),(0,0),5+_MARK_LIFT)]))
-    story+=[mt,HRFlowable(width="100%",thickness=2,color=_c.HexColor(OR),spaceBefore=5,spaceAfter=5)]
+    _tlp=" · ".join(([f'<font name="{BODYB}">Last Close:</font> {esc(SI_CLOSE)}'] if SI_CLOSE else [])+([f'<font name="{BODYB}">Short Interest:</font> {esc(SI_TXT)}'] if SI_TXT else []))
+    story+=[mt]+([Paragraph(_tlp,S("siln",fontName=BODY,fontSize=9,leading=11,alignment=TA_RIGHT,textColor=_c.HexColor("#333333"),spaceBefore=3,spaceAfter=0))] if _tlp else [])
+    story+=[HRFlowable(width="100%",thickness=2,color=_c.HexColor(OR),spaceBefore=(1 if _tlp else 5),spaceAfter=5)]
     cbox=Table([[[Paragraph(f'<font name="{BODYB}" size="7" color="{OR}">EXECUTIVE SUMMARY</font>',S("cl",spaceAfter=3)),
                   Paragraph(xesc(summary),S("v",fontName=BODYB,fontSize=8.6,leading=12,textColor=_c.HexColor(INK)))]]],colWidths=[None])
     cbox.setStyle(TableStyle([("BACKGROUND",(0,0),(-1,-1),_c.HexColor(CAL)),("LINEBEFORE",(0,0),(0,-1),3,_c.HexColor(OR)),

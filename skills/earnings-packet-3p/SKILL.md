@@ -1,13 +1,13 @@
 ---
 name: earnings-packet-3p
-version: 7.12.25
+version: 7.12.26
 description: "A dense three-page earnings packet for a portfolio manager to read before a company reports. It covers the key debate, guidance against consensus, financials, analyst spread, KPIs, estimate revisions, valuation, peers, typical results-day reaction, and risks and catalysts, in Word and PDF. For a longer, more detailed preview use Earnings Preview."
 argument-hint: TICKER [target quarter e.g. 3Q26] [--peers "PEER1,PEER2,PEER3"]
 ---
 
 # Earnings Packet, three pages, Path B pipeline
 
-**Version: 7.12.25**  ·  Requires: `python3` (standard library for the build; no Node, no npm),
+**Version: 7.12.26**  ·  Requires: `python3` (standard library for the build; no Node, no npm),
 plus `pymupdf` + `pdfplumber` for the PDF checks. `self_check.py` probes for them, so a missing one
 is a named failure at
 Step 7, not a silent skip.
@@ -25,7 +25,7 @@ run, same version number:
 ```
 
 `<SKILL VERSION>` is the full three-part version in this file's frontmatter, so this build
-writes `... Earnings Packet v7.12.25.docx`. Not a build counter, not the major number alone.
+writes `... Earnings Packet v7.12.26.docx`. Not a build counter, not the major number alone.
 
 **Three pages is the specification, not a target.** Ten sections, every one present. If the
 build runs to four, compress by structure: transpose a table, merge two tables, fold a
@@ -337,8 +337,8 @@ heavy calls can exceed the 60-second tool timeout, so pair light with light:
 
 ```
 one request       the 4 valuation calls (NTM, LTM, 1y summarised, 3y summarised)
-one request       the 4 market-data windows + the index + get_short_interest
-one request       guidance page 1 + the revision series
+one request       the 4 market-data windows + the index
+one request       guidance page 1 + the revision series + get_short_interest + the latest close
 two per request   get_actuals over the remaining period pairs
 ```
 
@@ -354,7 +354,7 @@ those recipes: **actuals** over the periods Step 2 did not cover; **estimates** 
 `fy1` from the history call into `forward_rows`, with `MIN`, `MAX` and `BROKERCOUNT` on every
 code reaching section 4 (without them section 4 is a page of dashes); the **revision series** for `target` across the vintages the
 feed actually published; **guidance** over 12 to 24 months; **market data**, last 8 prints
-plus the index and **short interest** (`get_short_interest` `{"ticker_id": "<id>", "start_date": "3m"}` in the same request, saved as returned as `mcp/short_interest.json`; data-collection.md section 7b), **keeping the closes** (`pre`, `day`, `d1`, `d5` and the index on the same
+plus the index, **short interest** (`get_short_interest` `{"ticker_id": "<id>", "start_date": "3m"}`, saved as returned as `mcp/short_interest.json`) and the **latest close** (`get_market_data` `{"ticker_id": "<id>", "start_date": "<today-14d>", "end_date": "<today>", "limit": "20"}`, company only, saved as returned as `mcp/last_close.json`), both in the guidance request (data-collection.md section 7b), **keeping the closes** (`pre`, `day`, `d1`, `d5` and the index on the same
 three dates per print, because the builder derives all five reaction rates and will not
 accept four hand-computed percentages; the newest print can be days old, so save the closes
 that exist and leave a later one out: its 1-day or 5-day cells print a dash and the print still
@@ -583,7 +583,7 @@ success can still have replaced nothing:** verify the rendered output, never the
 Each pass in full, what it cannot see, and the demonstrated failures behind it:
 `references/verify.md`. Read it when a gate fires or a verdict needs judging.
 
-**Short interest** prints as ONE row under the section 7 multiples: `3.0 days / 3.79% of float (as of 30 Oct 2026) · −9.0% vs prior report`. `build_computed.py` reads `mcp/short_interest.json` and the company region from `mcp/lookup.json`; you never type a short-interest figure. A non-US company (an ADR) drops the %; no data prints `n/a` (`n/a (US listings only)` for a non-US company). It never stops the run. Shares are "held short", never "sold short"; no buy/sell reading of it.
+**Top line, under the masthead.** One right-aligned line sits directly under the masthead box, in the paragraph that carries the orange rule: `Last Close: $351.18 · Short Interest: 2.8 days / 0.98% of float (as of Nov 13, 2026)`. The close is the newest close in `mcp/last_close.json` (adjusted close, else close), 2 dp, in the price currency, never converted; short interest is the newest settlement row of `mcp/short_interest.json`, days to cover 1 dp and % of float 2 dp, as returned. A non-US company (an ADR) drops the %. No usable short-interest row (no reply, empty data, no days to cover or no date) prints NO Short Interest part at all (no `n/a`, no separator), so the line is `Last Close: $X` alone; no close prints the Short Interest part alone; with neither, the orange-rule paragraph stays empty. `build_computed.py` reads both files and the company region from `mcp/lookup.json`; you never type the close or a short-interest figure. No change vs the prior report, no trend. It never stops the run. Shares are "held short", never "sold short"; no buy/sell reading of it.
 
 ## When something is missing
 

@@ -134,7 +134,7 @@ response calls the symbol `ticker` and the contract calls it `resolved_ticker`:
 `resolved_ticker` disagrees with `meta.ticker`. For a deliberate ADR or local-line substitution
 set `meta.identity_override`. [R-1.1]
 Also copy the row's `region` into `meta.region` (e.g. `"US"`): a non-US company on a US listing
-(an ADR) then prints short interest as days to cover only (§3).
+(an ADR) then prints the top line's short interest as days to cover only (§3).
 
 Call dates — past 6 prints and the upcoming one (a future `end_date` is supported):
 ```json
@@ -321,8 +321,9 @@ Then the P/E history the Earnings Setup card needs, plus short interest:
 File as `valuation.pe_summary` (summarised) and `valuation.pe_monthly`. Save the
 `get_short_interest` reply WHOLE, as returned, as `market.short_interest`, and copy the lookup
 row's `region` into `meta.region`. FINRA covers US listings only; `data: []` (no data), an error,
-or a timeout/5xx retried once is fine: the card prints `Short Interest: n/a` and nothing stops.
-compute reads the fields case-insensitively and prints them; never type a short-interest figure. [R-3.5] The `45d` call populates
+or a timeout/5xx retried once is fine: the top line drops the Short Interest part and nothing stops.
+compute reads the fields case-insensitively and prints them; never type a short-interest figure or
+the Last Close (the `7d` call's newest close, printed by compute). [R-3.5] The `45d` call populates
 `market.daily_30d`; the 7-day series is NOT a substitute (it flips the sign of `move_30d_pct`).
 Request BOTH P/E codes and BOTH EV/EBITDA codes. `FCF_Yield` belongs on the NTM call — compute
 stores it as `fcf_yield_ntm` and the card prints "FCF Yield". `Dividend_Yield` belongs on the NTM call too; never on the

@@ -8,7 +8,7 @@ the one the data were reported in.
 Usage: python compute.py <workdir>"""
 import json, sys, os, math
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from erlib import parse_growth_words, guide_qualifier, QUAL_WORD, ccy_symbol, envelope, guarded, short_interest_parts, is_us_region
+from erlib import parse_growth_words, guide_qualifier, QUAL_WORD, ccy_symbol, envelope, guarded, short_interest_parts, is_us_region, top_line
 import periods as PER
 from version import VERSION
 from decimal import Decimal, ROUND_HALF_UP
@@ -373,7 +373,11 @@ def main():
               "val.pe_ntm": "n/a" if (out["valuation_check"] or {}).get("ok") is False else fmt(VL.get("pe_adj_ntm"), "x"), "val.ev_ebitda_ntm": fmt(VL.get("ev_ebitda_adj_ntm"), "x"), "val.pb": fmt(VL.get("pb"), "x")})
     SI_ = d.get("short_interest") or {"status": "not_fetched", "us": is_us_region(d["company"].get("region"))}
     SIP = short_interest_parts(SI_); out["short_interest"] = dict(SI_, printed=SIP["text"])
-    T.update({"si.text": SIP["text"], "si.days": SIP["days"], "si.pct": SIP["pct"], "si.date": SIP["date"], "si.chg": SIP["chg"]})
+    LC_ = d.get("last_close") or {}
+    lc_txt = f"{ccy_symbol(LC_.get('currency') or d['reaction'].get('price_currency') or d['company'].get('reporting_currency', 'USD'))}{q(LC_['price'], 2):,.2f}" if LC_.get("price") is not None else ""
+    if not lc_txt: WARN.append("LAST CLOSE NOT SHOWN: data.json has no last_close (no recent InSync close); the masthead line prints Short Interest alone, or no line when short interest has no data either")
+    out["last_close"] = dict(LC_, printed=lc_txt or None)
+    T.update({"si.text": SIP["text"] or "—", "si.days": SIP["days"], "si.pct": SIP["pct"], "si.date": SIP["date"], "top.close": lc_txt or "—", "top.line": top_line(lc_txt, SIP["text"])})
     VK = {"P/E_Adj_Ratio": "pe", "P/E_Ratio": "pe_gaap", "EV/EBITDA_Adj": "ev_ebitda", "EV/EBITDA": "ev_ebitda_gaap", "P/B_Ratio": "pb", "EV/Sales": "ev_sales"}
     out["valuation_history"] = {}
     for mname, h in (VL.get("history") or {}).items():
@@ -478,14 +482,13 @@ def main():
         _nr_ = FY.get("new"); _nr_ = ((_nr_[0], None) if qn == "floor" else (None, _nr_[1]) if qn == "ceiling" else _nr_) if _nr_ else _nr_
         o["cons_pos"] = _pos(cf, _nr_) if (cf is not None and _nr_) else "—"
         if cf is not None:
-            n0 = (o.get("cons_counts") or (None, None))[0]
-            T[px + "consensus"] = fmt(cf, k) + (f" ({n0})" if n0 else ""); T[px + "consensus_src"] = cs
+            T[px + "consensus"] = fmt(cf, k); T[px + "consensus_src"] = cs
             gz = FYA.get(FY.get("metric"), {}).get("_growth")
             if gz: T[px + "consensus_growth"] = T[gz[0] + "implied_growth"]
         if FY.get("consensus_next") is None and cfn is not None:
-            FY["consensus_next"] = cfn; n1 = (o.get("cons_counts") or (None, None))[1]
+            FY["consensus_next"] = cfn
             _nr = (Fd[fk].get("post_status") == "not_revised") if fk else bool((mrow.get("consensus_fy_next") or {}).get("not_revised"))
-            FY.setdefault("consensus_next_tag", ("InSync pre-print" if _nr else "InSync post-print") + (f" ({n1})" if n1 else ""))
+            FY.setdefault("consensus_next_tag", "InSync pre-print" if _nr else "InSync post-print")
         T[px + "new_mid_vs_cons"] = (pcn(o["new_mid_vs_cons"]) if kd == "level" else bps(o["new_mid_vs_cons"])) if o["new_mid_vs_cons"] is not None else "—"
         T[px + "prior_mid_vs_cons"] = (pcn(o["prior_mid_vs_cons"]) if kd == "level" else bps(o["prior_mid_vs_cons"])) if o["prior_mid_vs_cons"] is not None else "—"
         T[px + "cons_pos"] = o["cons_pos"]

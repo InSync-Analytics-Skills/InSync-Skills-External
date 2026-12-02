@@ -50,9 +50,9 @@ import time
 from jscompat import (js_str, js_json, js_to_fixed, js_round, js_keys, js_sort_default,
                       js_cmp_sort, js_stdio, js_write, _js_read_json, _JSErr, _truthy,
                       _pint, _bad_const, UNDEFINED)
-from revision_common import STRICT_CHECKS, cur_sym, hu_fixed, money_fmt
+from revision_common import STRICT_CHECKS, cur_sym, hu_fixed, money_fmt, top_line, top_line_text
 
-VERSION = '2.5.11'
+VERSION = '2.5.12'
 
 UNDEF = UNDEFINED
 NaN = float('nan')
@@ -2359,6 +2359,17 @@ def main():
         s_, m_ = ret(px), ret(ix)
         intel['price'] = ({'stock': s_['ret'], 'stockFrom': s_['baseD'], 'stockTo': s_['lastD'], 'index': m_['ret'] if m_ else None,
                            'relative': (s_['ret'] - m_['ret']) if (s_ and m_) else None} if s_ else None)
+
+    if True:
+        meta.pop('topLine', None)
+        try:
+            tl = top_line(docs, meta['tickerId'], S(meta['prepared']))
+        except Exception as e:
+            tl = None
+            log('WARNING: Last Close / Short Interest line skipped (%s).' % e)
+        if tl:
+            meta['topLine'] = tl
+        log('Top line:', top_line_text(tl) or 'none (no recent close and no usable short-interest row)')
 
     if True:
         comp = []

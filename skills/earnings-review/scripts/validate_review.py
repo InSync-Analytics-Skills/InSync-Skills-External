@@ -6,7 +6,7 @@ It prints NOTE lines for assumptions it shares with the producer and cannot test
 Usage: python validate_review.py <workdir> [--no-pdf]      (--no-pdf: PDF checks skipped on purpose, stated in the output)"""
 import json, sys, os, re, glob, html as _h, datetime as _dt
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
-from erlib import parse_value, fix_suffix, payload_rows, load_json, crash_envelope, short_interest, short_interest_parts
+from erlib import parse_value, fix_suffix, payload_rows, load_json, crash_envelope, short_interest, short_interest_parts, top_line, last_close_of, ccy_symbol, _si_q
 import periods as PER, polarity as POL
 crash_envelope("validate_review")
 
@@ -368,19 +368,43 @@ def c_pdf():
     print(f"pages: {n}")
 check("pdf", c_pdf)
 
-def c_short_interest():
+def c_top_line():
     si = d.get("short_interest")
-    if si is None: note("short interest: data.json has no short_interest block (older input); the row prints n/a"); return
-    if os.path.exists(html_path) and "Short Interest" not in open(html_path, encoding="utf-8").read(): warn("short interest: the row is missing from the Share Price Reaction and Valuation table (rerun build_html.py)")
-    fs = sorted(glob.glob(os.path.join(RAW, "insync_short_interest*.json")))
+    if si is None: note("short interest: data.json has no short_interest block (older input); the masthead line has no Short Interest part")
+    si = si or {"status": "not_fetched", "us": True}
+    fs = sorted(glob.glob(os.path.join(RAW, "insync_short_interest*.json"))); re_ = si
     if not fs:
         if si.get("status") == "ok": warn("short interest: data.json has a figure but raw/insync_short_interest.json is missing (not re-checked)")
-        return
-    try: re_ = short_interest(load_json(fs[0]), si.get("region") or "", CO.get("ticker_id"), CO.get("ticker"))
-    except Exception as e: warn(f"short interest: raw/{os.path.basename(fs[0])} unreadable on re-read ({e})"); return
-    if short_interest_parts(re_)["text"] != short_interest_parts(si)["text"] or re_.get("change_pct") != si.get("change_pct"):
-        warn(f"short interest: data.json ({short_interest_parts(si)['text']}) does not match an independent re-read of raw/ ({short_interest_parts(re_)['text']}); rebuild data.json")
-check("short_interest", c_short_interest)
+    else:
+        try: re_ = short_interest(load_json(fs[0]), si.get("region") or "", CO.get("ticker_id"), CO.get("ticker"))
+        except Exception as e: warn(f"short interest: raw/{os.path.basename(fs[0])} unreadable on re-read ({e})"); re_ = si
+        if short_interest_parts(re_)["text"] != short_interest_parts(si)["text"]:
+            warn(f"short interest: data.json ({short_interest_parts(si)['text']}) does not match an independent re-read of raw/ ({short_interest_parts(re_)['text']}); rebuild data.json")
+    lc = d.get("last_close") or {}; lc_txt = ""
+    if lc.get("price") is not None:
+        src = str(lc.get("source") or "")
+        lf = sorted(glob.glob(os.path.join(RAW, "insync_prices*.json"))) if "insync_prices" in src else [os.path.join(W, src)] if src else []
+        rows = [r for f in lf if os.path.exists(f) for r in payload_rows(load_json(f))]
+        got = last_close_of(rows, CO.get("ticker_id")) if rows else None
+        if got is None: warn(f"last close: {src or 'no source'} not found or has no company close; {lc['price']} not re-checked")
+        elif got[0] != lc.get("date") or not any(abs(got[1] * k - lc["price"]) < 1e-6 for k in ((0.01,) if got[2] in ("GBPence", "GBp", "GBX") else (1.0,) if got[2] else (1.0, 0.01))):
+            err(f"last close: data.json {lc.get('date')} {lc['price']} does not match the newest company close in {src} ({got[0]} {got[1]}); rebuild data.json")
+        lc_txt = f"{ccy_symbol(lc.get('currency') or (d.get('reaction') or {}).get('price_currency') or CO.get('reporting_currency', 'USD'))}{_si_q(lc['price'], 2):,.2f}"
+    else: note("last close: data.json has none; the masthead line prints Short Interest alone, or no line")
+    want = top_line(lc_txt, short_interest_parts(re_)["text"])
+    if T.get("top.line") not in (None, want): err(f"masthead line: computed.json has '{T.get('top.line')}', re-derived '{want}'; rerun compute.py")
+    if not os.path.exists(html_path): return
+    h = open(html_path, encoding="utf-8").read()
+    m = re.search(r'</tr></table>\s*<div class="tline">(.*?)</div>\s*<div class="orule">', h, flags=re.S)
+    if h.count('class="tline"') > (1 if m else 0): err("masthead line: a Last Close / Short Interest line sits outside its place between the masthead and its orange rule (rerun build_html.py)")
+    if want and not m: err("masthead line: no Last Close / Short Interest line between the masthead and its orange rule (rerun build_html.py)")
+    elif m:
+        shown = _h.unescape(re.sub(r"<[^>]+>", "", m.group(1))).strip()
+        if not want: err(f"masthead line prints '{shown}' but neither a close nor short-interest data exists (rerun compute.py and build_html.py)")
+        elif shown != want: err(f"masthead line prints '{shown}', re-derived '{want}'")
+        if re.search(r"Short Interest:\s*n/a", shown): err("masthead line prints 'Short Interest: n/a'; with no data the Short Interest part must be left out")
+    if "vs prior report" in h or re.search(r'class="mname">Short Interest<', h): err("short interest: the old row in the Share Price Reaction and Valuation table is still printed (rerun build_html.py)")
+check("top_line", c_top_line)
 
 def c_valuation():
     pe_tok = T.get("val.pe_ntm", "—")

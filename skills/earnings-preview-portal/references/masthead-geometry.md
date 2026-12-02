@@ -56,6 +56,9 @@ high contrast on white); never stretch, recolor, or separate it from the wordmar
 
 A single 2pt (docx: 24 eighths; HTML: 2px) solid Orange rule spans the full content width
 directly under the masthead. No second heavy rule; use Hairline for internal dividers.
+Earnings Preview puts its right-aligned Last Close and Short Interest line in the paragraph that
+carries this rule, so the text sits directly on it; with no close and no short-interest data the
+paragraph stays empty (see `valuation-card.md`).
 
 ## Field slots (identical keys across all products)
 

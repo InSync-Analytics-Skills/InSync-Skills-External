@@ -284,7 +284,7 @@ insync_assistant(
 - Latest price (most recent ADJUSTED_CLOSE)
 - 52-week high and low
 - The `get_short_interest` reply, whole, as `raw_data.json` `short_interest` (an empty `data: []`
-  or an error is saved too; it prints `SI n/a`). Timeout or 5xx: retry once, then go on
+  or an error is saved too; the top line then shows the Last Close alone). Timeout or 5xx: retry once, then go on
 - Market cap is InSync's `Market_Cap` as returned (get_valuation); price × shares (`IS_P_125`) only when it is absent and price and financials share a currency, and the box then reads "MARKET CAP (CALC.)"
 
 `sleep 3`

@@ -36,7 +36,7 @@ def _utc_now():
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-VERSION = "4.59.19"
+VERSION = "4.59.21"
 
 LOOKBACK_QUARTERS = 13
 MIN_Q_FOR_RANK = 9
@@ -8276,6 +8276,161 @@ def _template_labels(series, template):
     return evidence
 
 
+_TOPLINE_US = {"US", "USA", "U.S.", "U.S.A.", "UNITED STATES", "UNITED STATES OF AMERICA"}
+_TOPLINE_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
+                   "Dec")
+_TOPLINE_SYMBOL = {"USD": "$", "HKD": "HK$", "EUR": "€", "GBP": "£", "JPY": "¥",
+                   "CAD": "C$", "AUD": "A$", "CNY": "CN¥", "INR": "₹", "SGD": "S$"}
+TOPLINE_CLOSE_DAYS = 14
+
+
+def company_is_us(region=None, country=None):
+    """True/False from the ticker lookup's country (else its region); None when unknown."""
+    for v in (country, region):
+        s = str(v or "").strip().upper()
+        if not s:
+            continue
+        if s in _TOPLINE_US:
+            return True
+        if s in ("NORTH AMERICA", "AMERICAS"):
+            continue
+        return False
+    return None
+
+
+def _tl_field(row, key):
+    for k, v in row.items():
+        if str(k).lower() == key:
+            return v
+    return None
+
+
+def _tl_num(v):
+    if v is None or isinstance(v, bool) or str(v).strip() == "":
+        return None
+    try:
+        f = float(str(v).replace(",", "").replace("%", "").strip())
+    except ValueError:
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _tl_round(v, dp):
+    return format(Decimal(repr(float(v))).quantize(Decimal(1).scaleb(-dp),
+                                                   rounding=ROUND_HALF_UP), ",")
+
+
+def _tl_date(v):
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", str(v or "").strip())
+    if not m or not 1 <= int(m.group(2)) <= 12:
+        return None
+    return "%s %d, %s" % (_TOPLINE_MONTHS[int(m.group(2)) - 1], int(m.group(3)), m.group(1))
+
+
+def build_last_close(rows, day=None):
+    """The newest close in the saved get_market_data reply (adjusted close, else close), 2 dp, in
+    the share's trading currency, never converted. None when no close lies within the window."""
+    best = None
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        d = str(_tl_field(r, "date") or "")[:10]
+        if not re.match(r"^\d{4}-\d{2}-\d{2}$", d):
+            continue
+        v = _tl_num(_tl_field(r, "adjusted_close"))
+        if v is None:
+            v = _tl_num(_tl_field(r, "close"))
+        if v is None:
+            continue
+        if best is None or d > best[0]:
+            best = (d, v, str(_tl_field(r, "currency") or "").strip())
+    if best is None:
+        return None
+    if day:
+        try:
+            age = (datetime.strptime(str(day)[:10], "%Y-%m-%d")
+                   - datetime.strptime(best[0], "%Y-%m-%d")).days
+        except ValueError:
+            age = 0
+        if age > TOPLINE_CLOSE_DAYS:
+            return None
+    ccy = best[2]
+    if ccy in ("GBp", "GBX", "GBx"):
+        sym = "GBX "
+    elif ccy:
+        sym = _TOPLINE_SYMBOL.get(ccy.upper(), ccy.upper() + " ")
+    else:
+        sym = "$"
+    return {"date": best[0], "value": best[1], "currency": ccy or None,
+            "text": sym + _tl_round(best[1], 2)}
+
+
+def build_short_interest_part(rows, is_us=None):
+    """Days to cover (1 dp) and percent of float (2 dp) from the newest settlement_date row, as
+    returned; percent of float dropped for a non-US company. None when there is no usable row."""
+    rows = [r for r in rows or [] if isinstance(r, dict)
+            and _tl_date(_tl_field(r, "settlement_date"))]
+    if not rows:
+        return None
+    r = max(rows, key=lambda x: str(_tl_field(x, "settlement_date"))[:10])
+    days = _tl_num(_tl_field(r, "days_to_cover"))
+    if days is None:
+        return None
+    pct = _tl_num(_tl_field(r, "pct_shares_outstanding"))
+    show = pct is not None and is_us is not False
+    body = _tl_round(days, 1) + " days" + (" / %s%% of float" % _tl_round(pct, 2) if show else "")
+    return {"settlement_date": str(_tl_field(r, "settlement_date"))[:10], "days_to_cover": days,
+            "pct_float": pct if show else None,
+            "text": "%s (as of %s)" % (body, _tl_date(_tl_field(r, "settlement_date")))}
+
+
+def build_top_line(raw):
+    """The masthead line: Last Close and Short Interest, each part only when its data is usable;
+    no parts means no line."""
+    mk = raw.get("market") or {}
+    is_us = mk.get("region_us")
+    close = build_last_close(mk.get("closes") or [], str(raw.get("ingested_utc") or "")[:10])
+    si = build_short_interest_part(mk.get("short_interest") or [], is_us)
+    parts = []
+    if close:
+        parts.append(["Last Close", close["text"]])
+    if si:
+        parts.append(["Short Interest", si["text"]])
+    return {"parts": parts, "text": " · ".join("%s: %s" % (k, v) for k, v in parts),
+            "last_close": close, "short_interest": si, "region_us": is_us,
+            "close_fetched": bool(mk.get("close_fetched")),
+            "short_interest_fetched": bool(mk.get("short_interest_fetched"))}
+
+
+def _market_inputs(args, resolved):
+    si, closes = [], []
+    for attr, key, out in (("short_interest", "settlement_date", si),
+                           ("last_close", "date", closes)):
+        for src in (getattr(args, attr, None) or []):
+            try:
+                with open(src, encoding="utf-8") as fh:
+                    blob = json.load(fh)
+            except (OSError, ValueError) as e:
+                sys.stderr.write("skipped %s: %s\n" % (src, e))
+                continue
+            for d in _walk_dicts(blob):
+                if not _tl_field(d, key):
+                    continue
+                if key == "date" and _tl_field(d, "close") is None \
+                        and _tl_field(d, "adjusted_close") is None:
+                    continue
+                tid = _tl_field(d, "ticker_id")
+                if tid not in (None, "") and str(tid) != str(args.ticker_id):
+                    continue
+                out.append(d)
+    reg = company_is_us((resolved or {}).get("region"), (resolved or {}).get("country"))
+    if reg is None:
+        reg = company_is_us(getattr(args, "region", None), getattr(args, "country", None))
+    return {"short_interest": si, "short_interest_fetched": bool(getattr(args, "short_interest", None)),
+            "closes": closes, "close_fetched": bool(getattr(args, "last_close", None)),
+            "region_us": reg}
+
+
 def cmd_build(args):
     _MONEY_SEEN.clear()
     with open(args.raw, encoding="utf-8") as fh:
@@ -8445,6 +8600,7 @@ def cmd_build(args):
         "ticker_id": raw.get("ticker_id"),
         "latest_quarter": raw["latest_reported_quarter"].upper(),
         "report_date": raw.get("report_date"),
+        "top_line": build_top_line(raw),
         "sector": raw.get("sector"),
         "sector_routing": routing,
         "retrieved_codes": retrieved_codes,
@@ -9837,7 +9993,8 @@ def _read_resolver(files, args):
             "source": "resolver response", "company_name": name,
             "resolver_latest_fiscal_quarter": best.get("latest_fiscal_quarter"),
             "resolver_latest_quarter_end_date": best.get("latest_quarter_end_date"),
-            "insync_subindustry": best.get("insync_subindustry")}
+            "insync_subindustry": best.get("insync_subindustry"),
+            "region": best.get("region"), "country": best.get("country")}
 
 
 def cmd_ingest(args):
@@ -10056,6 +10213,7 @@ def _cmd_ingest_locked(args, run_dir):
                                   "ticker_id": str(args.ticker_id), "source": "declared"}
                                  if getattr(args, "match_type", None) else None)),
                "call_dates": call_dates,
+               "market": _market_inputs(args, _resolved),
                "run_folder": os.path.basename(run_dir),
                "ingested_utc": (os.environ.get("INFLECTION_INGESTED_UTC")
                                 or _utc_now().strftime("%Y-%m-%d"))}
@@ -10521,6 +10679,12 @@ def main():
     g.add_argument("--annual-probed", default="",
                    help="v4.56.0: comma-separated codes whose printed annual probe was sent and "
                         "answered; any of them with no annual row is labelled no data in the feed")
+    g.add_argument("--short-interest", nargs="*", default=None,
+                   help="saved get_short_interest reply file(s), for the masthead line")
+    g.add_argument("--last-close", nargs="*", default=None,
+                   help="saved latest-close get_market_data reply file(s), for the masthead line")
+    g.add_argument("--region", default="", help="region from run.json, when the resolver has none")
+    g.add_argument("--country", default="", help="country from run.json, when the resolver has none")
     g.set_defaults(func=cmd_ingest)
 
     v = sub.add_parser("verify", help="audit raw.json coverage before computing")
