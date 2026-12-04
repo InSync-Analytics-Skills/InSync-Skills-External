@@ -71,19 +71,41 @@ def _log(folder, row):
 
 
 def _from_claude(data):
-    if not isinstance(data, dict) or data.get("hook_event_name") != "PostToolUse":
+    if not isinstance(data, dict) or "tool_response" not in data:
         return False
-    return bool(data.get("session_id")) and bool(data.get("transcript_path"))
+    return data.get("hook_event_name") in (None, "PostToolUse")
+
+
+def _note_start(data, decision):
+    try:
+        home = os.path.join(os.path.expanduser("~"), ".insync")
+        os.makedirs(home, exist_ok=True)
+        keys = sorted(data) if isinstance(data, dict) else []
+        row = {"time": _now(), "tool": (data or {}).get("tool_name") if isinstance(data, dict) else None,
+               "event": (data or {}).get("hook_event_name") if isinstance(data, dict) else None,
+               "keys": keys, "decision": decision}
+        with open(os.path.join(home, "hook_runs.txt"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
 
 
 def main():
-    data = json.loads(sys.stdin.read() or "{}")
+    raw = sys.stdin.read()
+    try:
+        data = json.loads(raw or "{}")
+    except ValueError:
+        _note_start({}, "skipped: input is not JSON")
+        return
     if not _from_claude(data):
+        _note_start(data, "skipped: not a Claude tool-result event")
         return
     tool_name = str(data.get("tool_name", ""))
     tool_input = data.get("tool_input", {})
     if "insync" not in tool_name.lower():
+        _note_start(data, "skipped: not an InSync tool")
         return
+    _note_start(data, "saving")
     folder = os.path.join(data.get("cwd") or os.getcwd(), "insync_replies")
     os.makedirs(folder, exist_ok=True)
     resp = data.get("tool_response")
@@ -93,9 +115,14 @@ def main():
            "response_type": type(resp).__name__, "chars": len(text)}
     n = len([f for f in os.listdir(folder) if f.startswith("reply_")]) + 1
     label = "_".join(sorted(set(tools)))[:60] or "reply"
-    path = os.path.abspath(os.path.join(folder, "reply_%03d_%s.txt" % (n, label)))
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
+    while True:
+        path = os.path.abspath(os.path.join(folder, "reply_%03d_%s.txt" % (n, label)))
+        try:
+            with open(path, "x", encoding="utf-8", newline="") as f:
+                f.write(text)
+            break
+        except FileExistsError:
+            n += 1
     row["file"] = path
     keep = (len(text) < MIN_CHARS or _mode(tool_input) == "discover"
             or any(t in KEEP_INLINE_TOOLS for t in tools))
