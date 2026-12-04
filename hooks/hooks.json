@@ -1,0 +1,17 @@
+{
+  "description": "Save large InSync MCP replies to files and show the model only the file path and meta lines",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/save_insync_reply.py\" || python \"${CLAUDE_PLUGIN_ROOT}/hooks/save_insync_reply.py\"",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

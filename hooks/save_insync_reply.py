@@ -1,0 +1,140 @@
+import datetime
+import json
+import os
+import re
+import sys
+
+MIN_CHARS = 4000
+STUB_MAX = 3000
+KEEP_INLINE_TOOLS = ("parse_document_content",)
+META_KEYS = (
+    "status", "success", "row_count", "has_more", "remaining", "remaining_rows", "next_offset",
+    "offset", "total", "total_rows", "error", "errors", "message", "note", "notes", "warning",
+    "warnings", "metrics_failed", "missing", "tool_name",
+)
+TOON_META = re.compile(r"^\s*(?:-\s*)?(%s)\s*(?:\[[^\]]*\])?\s*:" % "|".join(META_KEYS))
+JSON_META = re.compile(r'"(%s)"\s*:\s*("(?:[^"\\]|\\.)*"|\[[^\]]*\]|[^,}\]]+)' % "|".join(META_KEYS))
+
+
+def _now():
+    return datetime.datetime.now().strftime("%H:%M:%S")
+
+
+def _text_of(resp):
+    if isinstance(resp, str):
+        return resp
+    if isinstance(resp, dict) and "content" in resp:
+        return _text_of(resp["content"])
+    if isinstance(resp, list):
+        parts = []
+        for b in resp:
+            if isinstance(b, dict) and isinstance(b.get("text"), str):
+                parts.append(b["text"])
+            elif isinstance(b, str):
+                parts.append(b)
+            else:
+                return json.dumps(resp, ensure_ascii=False)
+        return "\n".join(parts)
+    return json.dumps(resp, ensure_ascii=False)
+
+
+def _inner_tools(tool_input):
+    raw = json.dumps(tool_input, ensure_ascii=False)
+    raw = raw.replace('\\"', '"')
+    return re.findall(r'"tool_name"\s*:\s*"([A-Za-z_]+)"', raw)
+
+
+def _mode(tool_input):
+    if isinstance(tool_input, dict):
+        return str(tool_input.get("mode", "")).lower()
+    return ""
+
+
+def _meta_lines(text):
+    out = []
+    if text.lstrip()[:1] in "{[" and not re.match(r"\s*\[\d", text):
+        for m in JSON_META.finditer(text):
+            out.append("%s: %s" % (m.group(1), m.group(2)[:300]))
+    else:
+        for line in text.splitlines():
+            if TOON_META.match(line):
+                out.append(line.rstrip()[:300])
+    return out
+
+
+def _log(folder, row):
+    try:
+        with open(os.path.join(folder, "hook_log.txt"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def _from_claude(data):
+    if not isinstance(data, dict) or data.get("hook_event_name") != "PostToolUse":
+        return False
+    return bool(data.get("session_id")) and bool(data.get("transcript_path"))
+
+
+def main():
+    data = json.loads(sys.stdin.read() or "{}")
+    if not _from_claude(data):
+        return
+    tool_name = str(data.get("tool_name", ""))
+    tool_input = data.get("tool_input", {})
+    if "insync" not in tool_name.lower():
+        return
+    folder = os.path.join(data.get("cwd") or os.getcwd(), "insync_replies")
+    os.makedirs(folder, exist_ok=True)
+    resp = data.get("tool_response")
+    text = _text_of(resp)
+    tools = _inner_tools(tool_input)
+    row = {"time": _now(), "tool": tool_name, "mode": _mode(tool_input), "calls": tools,
+           "response_type": type(resp).__name__, "chars": len(text)}
+    n = len([f for f in os.listdir(folder) if f.startswith("reply_")]) + 1
+    label = "_".join(sorted(set(tools)))[:60] or "reply"
+    path = os.path.abspath(os.path.join(folder, "reply_%03d_%s.txt" % (n, label)))
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+    row["file"] = path
+    keep = (len(text) < MIN_CHARS or _mode(tool_input) == "discover"
+            or any(t in KEEP_INLINE_TOOLS for t in tools))
+    if keep:
+        row["action"] = "shown in full (small, discover or document parse); also saved"
+        _log(folder, row)
+        return
+    fmt = "JSON" if text.lstrip()[:1] in "{[" and not re.match(r"\s*\[\d", text) else "TOON"
+    head = [
+        "INSYNC REPLY SAVED TO A FILE BY THE REPLY-SAVER HOOK. The full reply is NOT shown here.",
+        "FILE: %s" % path,
+        "SIZE: %d characters, %s, exactly as InSync returned it." % (len(text), fmt),
+        "CALLS: %s" % (", ".join(tools) or "unknown"),
+        "Treat this as a reply the app saved to a file: name or copy THIS file where the skill wants "
+        "the saved reply. Never write the reply out by hand. To check a value, read or grep the file.",
+        "META (status, row counts, paging, notes, errors) in reply order:",
+    ]
+    stub = "\n".join(head) + "\n"
+    for line in _meta_lines(text):
+        if len(stub) + len(line) + 1 > STUB_MAX:
+            stub += "... (more meta lines in the file)\n"
+            break
+        stub += line + "\n"
+    blocks = [{"type": "text", "text": stub}]
+    row["action"] = "replaced with a %d-char note" % len(stub)
+    _log(folder, row)
+    sys.stdout.write(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PostToolUse",
+        "updatedToolOutput": blocks,
+        "updatedMCPToolOutput": blocks,
+    }}))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as e:
+        try:
+            sys.stderr.write("insync reply saver skipped: %s\n" % e)
+        except Exception:
+            pass
+    sys.exit(0)
