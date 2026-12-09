@@ -1,12 +1,12 @@
 ---
 name: capital-allocation-strategy
-version: "2.73.23"
+version: "2.73.24"
 description: "A capital allocation review showing where a company's cash went over five years: buybacks, dividends, capex, acquisitions and debt. It shows how the mix changed, whether it matches management's stated strategy, and how it compares with peers, scored on a published scorecard. Delivered as a Word and PDF report that describes the choices rather than judging them."
 ---
 
 # Capital Allocation Analysis (Path B)
 
-**Version v2.73.23 (InSync Analytics library).** If asked "what version is this skill", reply exactly: `capital-allocation-strategy version v2.73.23`.
+**Version v2.73.24 (InSync Analytics library).** If asked "what version is this skill", reply exactly: `capital-allocation-strategy version v2.73.24`.
 
 This skill produces a neutral analytical report that explains, for a portfolio manager: (1) where capital was allocated, (2) how the allocation changed, (3) whether the mix is consistent with management's stated strategy, (4) how it compares with peers, (5) the realised outcome metrics, and (6) the measurable variables to monitor. The objective is **not** to argue that management is right or wrong; it is to describe the decisions with quantitative evidence. The only judgment in the report is the rule-based scorecard, whose weights are printed under the Scorecard and whose thresholds are disclosed in references/METHODOLOGY.md. The deliverable is an analytical report, **not** a cash-flow recap and **not** an opinion piece.
 

@@ -124,7 +124,8 @@ and every time omitted metrics the sector is judged on. Step 2's filter must alw
 unfiltered `search_lineitem` on sector keywords, then re-gated on **estimate** coverage, not actuals coverage. This applies to a
 tagged company. An untagged company (the `top_kpi` search is empty) takes its pool from
 `kpi_pool.py` / `kpi_rank.py` instead (SKILL.md Step 2): for the six sectors below, the §5 list in
-that script's order; otherwise the segment ranking.
+that script's order (one KPI per slot), topped up from the segment ranking when it gives fewer than
+5 KPIs; otherwise the segment ranking.
 
 | Sector | What `top_kpi` omitted |
 |---|---|
@@ -163,6 +164,10 @@ full KPI rows is correct; a bannered thin-revenue report is not.
 | `BS_P_250` | Total Gross Loans | no | no |
 | `BS_P_261` | NCO | no | **yes** |
 | `SD_S_177` | Total Investment Banking Fees | no | no |
+
+Untagged bank (`kpi_rank.py`): NII and NIM are one slot each. `IS_P_202` (FTE) is preferred and
+`IS_P_201` (reported NII) fills the same slot when the FTE line has no consensus; likewise `IS_P_204`
+(FTE) then `IS_P_203` (reported NIM, pct, not lower_is_better). Each counts once toward the five KPIs.
 
 Deposit lines are **trillion**-scale (a large bank's deposits come back as e.g. `$1.2140T`): encode in billions with `"unit":"$B"`.
 

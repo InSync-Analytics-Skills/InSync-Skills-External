@@ -1,13 +1,13 @@
 ---
 name: earnings-flash-skill
-version: 11.3.19
+version: 11.3.21
 description: "A one-page earnings flash written minutes after a company reports: the quick first read, or TL;DR, on the print. It shows what beat or missed, what matters, how guidance changed and what to watch next, in Word and PDF. Use it for any short or quick request about a reported quarter. For the full story of a quarter use Earnings Wrap; before results use Earnings Preview."
 ---
 
 # Earnings Flash
 
-**SKILL VERSION: v11.3.19 (InSync Analytics library)**. If asked "what version is this skill",
-reply exactly: `earnings-flash version v11.3.19`.
+**SKILL VERSION: v11.3.21 (InSync Analytics library)**. If asked "what version is this skill",
+reply exactly: `earnings-flash version v11.3.21`.
 
 A one-page first read on a company's quarter: what printed, what beat or missed, what matters
 next. Output is `{TICKER}_DOC_EARNINGS_FLASH_{YYMMDD_HHMMSS}.docx` plus a `.pdf` when LibreOffice

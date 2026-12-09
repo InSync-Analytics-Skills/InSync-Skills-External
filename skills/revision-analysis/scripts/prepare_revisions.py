@@ -53,7 +53,7 @@ from jscompat import (js_str, js_json, js_to_fixed, js_round, js_keys, js_sort_d
 from revision_common import (STRICT_CHECKS, cur_sym, cut_short, hu_fixed, load_reply, money_fmt,
                              top_line, top_line_text)
 
-VERSION = '2.5.16'
+VERSION = '2.5.17'
 
 UNDEF = UNDEFINED
 NaN = float('nan')

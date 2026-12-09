@@ -242,7 +242,7 @@ def main(argv):
         return 1
     res = kpi_rank.rank_kpis(cands, ind, sub, ident.get("currency"), rows=ident.get("ccy_rows"))
     for k in res["kpis"]:
-        k["band"] = "kpis" if res["basis"] == "sector-list" else BANDS.get(kpi_rank._kind(k), "kpis")
+        k["band"] = "kpis" if k.get("kpi_src") == "sector" else BANDS.get(kpi_rank._kind(k), "kpis")
     with open(a.out, "w", encoding="utf-8") as fh:
         json.dump(res, fh, indent=1, ensure_ascii=False)
         fh.write("\n")

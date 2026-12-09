@@ -1,13 +1,13 @@
 ---
 name: forecast-reliability-suite
-version: 7.12.19
+version: 7.12.21
 argument-hint: "[TICKER]"
 description: "A Forecast Reliability Suite, also called the Consensus Suite, that checks how far you can trust consensus for a company: how accurate analyst estimates and management guidance have been over the last eight quarters. It shows which numbers the Street usually gets too high or too low, whether management guides cautiously, and how much analysts disagree. Delivered as an interactive page and a PDF; it looks back and does not predict results."
 ---
 
 # Forecast Reliability Suite (Consensus Suite)
 
-**Version: 7.12.19**  ·  Requires `python3`, plus `reportlab` for the PDF (`--nopdf` skips it).
+**Version: 7.12.21**  ·  Requires `python3`, plus `reportlab` for the PDF (`--nopdf` skips it).
 
 > **Installed copies ship without the test bench** (self_check.py, check_gates.py, the frozen
 > fixtures; internal edition only). Producing a suite needs none of it. Never edit an installed copy.
@@ -218,7 +218,7 @@ capped at 20 (a higher value is rejected, not clamped), so split a widening swee
      (the searched lines, plus the sector list for a bank, insurer, REIT, asset manager, utility
      or managed-care company). Send them as printed, in one batch.
   3. `python3 references/tools/kpi_pool.py rank --resolve ... --search ... --probe <probe
-     replies>` prints the ranked pool: a sector company's list in its order, otherwise the
+     replies>` prints the ranked pool: a sector company's list in its order and then the segment ranking as top-up, otherwise the
      segment ranking (revenue lines, then segment profit lines, then drivers, one line per
      concept).
   4. Request every pool code in the Step 3 pulls. Take KPIs from the top of the pool, in order,

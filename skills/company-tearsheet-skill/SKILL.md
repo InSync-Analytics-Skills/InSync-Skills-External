@@ -1,11 +1,11 @@
 ---
 name: company-tearsheet-skill
-version: "8.1.25"
+version: "8.1.27"
 description: "A one-page tear sheet or company profile: a quick deep dive on any company in any sector. It covers price, key financials, operating KPIs, valuation against its own history, the bull and bear case, key debates, peers and upcoming catalysts, in Word and PDF. For a single quarter's results use Earnings Flash or Earnings Wrap."
 ---
 # Tear Sheet
 
-**Version: 8.1.25**  ·  Requires `python3` only (standard library; no Node, no npm); see §5.
+**Version: 8.1.27**  ·  Requires `python3` only (standard library; no Node, no npm); see §5.
 
 This file is the specification. `references/rules.md` holds the detail of what the scripts decide
 for you; open it where a line below points there.
@@ -367,7 +367,8 @@ eval lists it as an advisory: say so in the delivery message (missing data never
 
 **No tags** (`kpi_universe` empty): compute picks the KPIs from `kpi_candidates` with the shared
 rule in `references/kpi_rank.py`: the sector list for a bank / insurer / REIT / asset manager /
-utility / managed-care company, else segment and operating lines with consensus (revenue lines
+utility / managed-care company (topped up from the segment ranking when it gives too few), else
+segment and operating lines with consensus (revenue lines
 first, largest first, then segment profit, then drivers; one line per concept). It takes from the
 top, skipping only a line already in Key Financials or one with no latest-quarter actual or
 estimate (the vs Est cell), up to 6 rows, all tier `S`. `unit_divisor` / `lower_is_better` set on

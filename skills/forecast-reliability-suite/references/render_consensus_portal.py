@@ -20,7 +20,7 @@ import datetime as _wdt
 from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP
 
-VERSION="7.12.19"
+VERSION="7.12.21"
 
 def _brand_colors():
     _fb={"orange":"E8850C","orangeDk":"B25E08","ink":"1A1A1A","calloutBg":"F6F3EE",

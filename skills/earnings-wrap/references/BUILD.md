@@ -1,4 +1,4 @@
-# Build guide — earnings wrap v7.13.27
+# Build guide — earnings wrap v7.13.29
 
 This file describes the shipped pipeline. The renderer carries its CSS inline; there is no
 separate HTML template or header spec to follow.

@@ -1,6 +1,6 @@
 ---
 name: earnings-review
-version: 2.0.29
+version: 2.0.31
 description: "A post-earnings review that grades a reported quarter line by line against pre-results consensus and the company's guidance. It picks out the three to five changes that matter, KPI trends, new guidance against expectations, valuation and shifts in management tone, in a four to five page PDF. For the story of the quarter use Earnings Wrap; for a quick read use Earnings Flash."
 argument-hint: TICKER [nQyy]
 ---

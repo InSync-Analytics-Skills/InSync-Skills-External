@@ -1,6 +1,6 @@
 ---
 name: revision-analysis
-version: 2.5.16
+version: 2.5.17
 description: "A revision analysis in Excel showing how estimates for a company's next quarter and current year have moved since the last results. It tracks 30 to 55 line items from the pre-results consensus to today, with a short summary of what the revisions mean and what to watch."
 argument-hint: TICKER
 ---

@@ -368,7 +368,8 @@ def _rank_next(d, st, tid, per, pp):
         codes = pend.get("kpi_extra_sector") or [lt for lt in sector if lt not in (st.get("requested") or [])]
         if codes:
             return fetch("kpi_extra_sector", codes, "sector KPIs")
-    if any(lt in _qualifying(d, st, None)[0] for lt in sector):
+    _q = _qualifying(d, st, None)[0]
+    if sum(any(lt in _q and lt in sector for lt in s) for s in kpi_rank.sector_slots(_sector(st))) >= MAX_KPIS:
         return False
     _take_prefetch(d)
     if _resp(d, "kpis_company") is None:

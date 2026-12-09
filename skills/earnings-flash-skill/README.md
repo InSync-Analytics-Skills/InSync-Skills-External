@@ -1,6 +1,6 @@
 # Earnings Flash
 
-*Version 11.3.19*
+*Version 11.3.21*
 
 ## What this skill does
 

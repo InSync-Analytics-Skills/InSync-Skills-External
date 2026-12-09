@@ -1,12 +1,12 @@
 ---
 name: earnings-preview-portal
-version: 9.0.28
+version: 9.0.30
 description: "A detailed earnings preview to read ahead of the print, setting up the coming quarter. It covers valuation, the key items the result turns on, summary financials, estimate revisions, guidance history, recent call commentary, management tone and the beat history, in one Word document. For a three-page version use Earnings Packet; after results use Earnings Wrap."
 ---
 
 # Earnings Preview Portal, Path B pipeline
 
-**Version: 9.0.28**  ·  Requires `python3` (standard library only) plus a live InSync MCP connection.
+**Version: 9.0.30**  ·  Requires `python3` (standard library only) plus a live InSync MCP connection.
 **Invocation with arguments:** $ARGUMENTS
 
 > Every script and validator the steps below run ships with this skill; nothing else is needed to produce a preview.

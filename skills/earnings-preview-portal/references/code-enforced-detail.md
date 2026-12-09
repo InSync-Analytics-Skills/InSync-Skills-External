@@ -278,7 +278,8 @@ financials-only portal (see Step 0). Only an absent financial spine blocks the r
    several Asian names, are un-tagged), the resolver picks KPIs with the shared rule in
    `references/kpi_rank.py`: the sector list for a bank / insurer / REIT / asset manager /
    utility / managed-care company (probe `kpi_rank.sector_codes(...)` and name those probe
-   replies under `kpi_fallback_rows`), else the segment and operating lines with consensus,
+   replies under `kpi_fallback_rows`), topped up from the segment ranking when it gives too few,
+   else the segment and operating lines with consensus,
    ranked by the script. If none survives, the portal is built financials-only (no KPI rows)
    rather than refused.
 ~~~~

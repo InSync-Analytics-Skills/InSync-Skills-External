@@ -1,12 +1,12 @@
 ---
 name: earnings-wrap
-version: "7.13.27"
+version: "7.13.29"
 description: "An earnings wrap that tells the story of a quarter already reported: how the company did, what surprised, what drove it, how guidance and expectations moved, what management said and what matters now. Delivered as a three-page PDF. For a line-by-line grade use Earnings Review; for a quick first read use Earnings Flash."
 ---
 
 # Earnings Wrap
 
-**Version: 7.13.27**  ·  Requires `python3` + `weasyprint` (`pip install weasyprint`).
+**Version: 7.13.29**  ·  Requires `python3` + `weasyprint` (`pip install weasyprint`).
 
 This file is the complete operating manual for a normal build. Open a `references/` file only when a gate
 tells you to, or when a line here sends you there. `references/BUILD.md` holds the detail behind every rule

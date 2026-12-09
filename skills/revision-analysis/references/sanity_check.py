@@ -33,7 +33,7 @@ from jscompat import (UNDEFINED as U, js_stdio, js_str, js_number, js_to_fixed,
 import revision_common
 from revision_common import hu_fixed, money_fmt
 
-VERSION = '2.5.16'
+VERSION = '2.5.17'
 
 
 def _isnum(v):

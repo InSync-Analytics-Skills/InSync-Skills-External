@@ -481,7 +481,7 @@ is false.
 When the provider tags no KPIs at all, the tag listing is empty by design and the sweep is
 the only source. The starting pool then comes from the shared KPI rule (`kpi_rank.py`, the
 same rule every InSync skill uses): a sector company (bank, insurer, REIT, asset manager,
-utility, managed care) gets its sector list, any other company its segment and operating
+utility, managed care) gets its sector list, topped up from the segment ranking when short, any other company its segment and operating
 lines that carry consensus, one line per concept. A one-call consensus probe supplies that
 coverage. The sweep's financial-spine lines join the pool, and the scan ranks it by whether
 each line is turning, as for any company. The rule's basis is recorded in the plan and

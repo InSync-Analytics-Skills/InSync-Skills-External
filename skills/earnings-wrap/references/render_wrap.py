@@ -18,7 +18,7 @@ import sys, os, json, base64, subprocess, re
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_DIR = None
 
-VERSION = "7.13.27"
+VERSION = "7.13.29"
 
 BROKER_FLOOR = 1
 

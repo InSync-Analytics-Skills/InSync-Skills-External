@@ -372,7 +372,7 @@ Descend ONLY on an empty result, and never substitute judgement for a tier that 
   overriding here: overriding reintroduces exactly the variance this removes.
 - **Tier 2 `kpi_rank`.** If Tier 1 returns zero rows, the ticker carries no KPI tags and the shared
   rule in `references/kpi_rank.py` picks the KPIs, the same rule every InSync skill uses: a bank,
-  insurer, REIT, asset manager, utility or managed-care company takes its sector list; any other
+  insurer, REIT, asset manager, utility or managed-care company takes its sector list, topped up from the segment ranking when it gives too few; any other
   company takes its segment and operating lines that have consensus, revenue lines first (largest
   first), then segment profit lines, then drivers, one line per concept, with ~1,000x unit pairs
   flagged. `kpi_gate.py --rank` builds the candidates from the saved replies (`search_tickerid`, the

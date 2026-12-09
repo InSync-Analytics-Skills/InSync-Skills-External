@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SKILL VERSION: 9.0.28
+"""SKILL VERSION: 9.0.30
 
 check_invariants.py - DOCUMENT-LEVEL INVARIANTS.
 

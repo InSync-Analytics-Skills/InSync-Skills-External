@@ -5,7 +5,7 @@ description: "Makes finance charts and graphs in the InSync house style: revenue
 
 # Static Charts — the InSync chart engine
 
-*Version 1.9.12*
+*Version 1.9.13*
 
 ## What this skill does, and only this
 

@@ -36,7 +36,7 @@ def _utc_now():
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-VERSION = "4.59.24"
+VERSION = "4.59.26"
 
 LOOKBACK_QUARTERS = 13
 MIN_Q_FOR_RANK = 9

@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from jscompat import UNDEFINED, js_keys, js_stdio, js_str
 from revision_common import cut_short, load_reply
 
-VERSION = '2.5.16'
+VERSION = '2.5.17'
 
 
 

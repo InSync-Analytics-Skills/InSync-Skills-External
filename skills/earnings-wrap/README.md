@@ -1,6 +1,6 @@
 # Earnings Wrap
 
-*Version 7.13.27*
+*Version 7.13.29*
 
 ## What this skill does
 

@@ -12,7 +12,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from jscompat import _bad_const, _pint, js_to_fixed
 from toon_reply import _content_blocks, load_reply_text
 
-VERSION = "2.5.16"
+VERSION = "2.5.17"
 
 STRICT_DEFAULT = True
 _env = os.environ.get("REV_STRICT")

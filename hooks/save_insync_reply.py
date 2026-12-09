@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sys
+import time
 
 MIN_CHARS = 4000
 STUB_MAX = 3000
@@ -14,6 +15,15 @@ META_KEYS = (
 )
 TOON_META = re.compile(r"^\s*(?:-\s*)?(%s)\s*(?:\[[^\]]*\])?\s*:" % "|".join(META_KEYS))
 JSON_META = re.compile(r'"(%s)"\s*:\s*("(?:[^"\\]|\\.)*"|\[[^\]]*\]|[^,}\]]+)' % "|".join(META_KEYS))
+SKILLS = (
+    "capital-allocation-strategy", "company-tearsheet-skill", "earnings-flash-skill", "earnings-packet-3p",
+    "earnings-preview-portal", "earnings-review", "earnings-wrap", "forecast-reliability-suite",
+    "inflection-monitor", "peer-comps-skill", "revision-analysis", "static-charts-skill",
+)
+SKILL_SIGN = re.compile((r"(?:skills[/\\]+|insync-external-skills:)(?:%s)(?![A-Za-z0-9-])"
+                         % "|".join(re.escape(s) for s in SKILLS)).encode())
+MARK_DIR = os.path.join(os.path.expanduser("~"), ".insync")
+SKILL_MARK_AGE = 3 * 3600
 
 
 def _now():
@@ -76,6 +86,46 @@ def _from_claude(data):
     return data.get("hook_event_name") in (None, "PostToolUse")
 
 
+def _transcript_has_skill(path):
+    prev = b""
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                return False
+            if SKILL_SIGN.search(prev + chunk):
+                return True
+            prev = chunk[-300:]
+
+
+def _skill_running(data):
+    sid = re.sub(r"[^A-Za-z0-9_-]", "", str(data.get("session_id") or ""))[:80]
+    seen = os.path.join(MARK_DIR, "session_" + sid) if sid else None
+    if seen and os.path.exists(seen):
+        return "skill seen in this conversation"
+    tp = data.get("transcript_path")
+    if isinstance(tp, str) and tp and os.path.isfile(tp):
+        try:
+            found = _transcript_has_skill(tp)
+        except OSError:
+            found = False
+        if found:
+            if seen:
+                try:
+                    os.makedirs(MARK_DIR, exist_ok=True)
+                    open(seen, "w").close()
+                except OSError:
+                    pass
+            return "skill found in the conversation file"
+        return None
+    try:
+        if time.time() - os.path.getmtime(os.path.join(MARK_DIR, "skill_active")) < SKILL_MARK_AGE:
+            return "skill script ran in the last 3 hours (no conversation file)"
+    except OSError:
+        pass
+    return None
+
+
 def _note_start(data, decision):
     try:
         home = os.path.join(os.path.expanduser("~"), ".insync")
@@ -105,7 +155,11 @@ def main():
     if "insync" not in tool_name.lower():
         _note_start(data, "skipped: not an InSync tool")
         return
-    _note_start(data, "saving")
+    why = _skill_running(data)
+    if not why:
+        _note_start(data, "skipped: no InSync skill running")
+        return
+    _note_start(data, "saving (%s)" % why)
     folder = os.path.join(data.get("cwd") or os.getcwd(), "insync_replies")
     os.makedirs(folder, exist_ok=True)
     resp = data.get("tool_response")
@@ -127,8 +181,14 @@ def main():
     keep = (len(text) < MIN_CHARS or _mode(tool_input) == "discover"
             or any(t in KEEP_INLINE_TOOLS for t in tools))
     if keep:
-        row["action"] = "shown in full (small, discover or document parse); also saved"
+        row["action"] = "shown in full (small, discover or document parse); also saved, model told the path"
         _log(folder, row)
+        sys.stdout.write(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PostToolUse",
+            "additionalContext": "This InSync reply is shown in full and is ALSO saved unchanged at FILE: %s . "
+                                 "Where the skill wants this reply saved, name or copy that file instead of "
+                                 "writing the reply out." % path,
+        }}))
         return
     fmt = "JSON" if text.lstrip()[:1] in "{[" and not re.match(r"\s*\[\d", text) else "TOON"
     head = [

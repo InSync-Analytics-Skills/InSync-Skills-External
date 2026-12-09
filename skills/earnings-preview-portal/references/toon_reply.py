@@ -18,13 +18,28 @@ and the `,` / tab / `|` delimiters. Numbers, true/false/null decode to their JSO
 a quoted value always stays a string (so "176" stays "176").
 """
 import json
+import os
 import re
+import time
 
 __all__ = ["load_reply_text", "to_json_text", "is_toon", "decode", "ToonError"]
 
 
 class ToonError(ValueError):
     pass
+
+
+def _mark_skill_running():
+    try:
+        d = os.path.join(os.path.expanduser("~"), ".insync")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "skill_active"), "w") as f:
+            f.write(str(int(time.time())))
+    except Exception:
+        pass
+
+
+_mark_skill_running()
 
 
 _NUM = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?\Z")

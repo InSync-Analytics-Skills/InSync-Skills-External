@@ -92,7 +92,8 @@ period-skew and all-negative tests have read the true values, so none of the thr
 Street focus on the line management commits to) → `bandCmp` (order of magnitude of `size`, only
 BETWEEN rows sharing a `fmt`) → `kindW` (name) → `tagW` → exact `size` → ltcode. This order is
 for TAGGED rows only. With no `top_kpi` tag the shared `kpi_rank.py` rule orders the KPIs
-(sector list, else revenue lines largest first, then segment profit, then drivers); the resolver
+(sector list topped up from the segment ranking, else revenue lines largest first, then segment
+profit, then drivers); the resolver
 takes its top 5, skipping only a multiple, and records the basis as `kpi_source`.
 
 **`size` must be scale-normalised.** On a trillions-denominated issuer, reading the mantissa

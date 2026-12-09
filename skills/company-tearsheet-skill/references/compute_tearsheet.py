@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 compute_tearsheet.py — deterministic math layer for company-tearsheet-skill.
-SKILL VERSION: 8.1.25 (must match SKILL.md frontmatter and README.md).
+SKILL VERSION: 8.1.27 (must match SKILL.md frontmatter and README.md).
 
 The LLM's ONLY data job is to list the saved MCP replies (JSON or TOON, exactly as
 returned) in raw_data.json "replies" (SKILL.md 12.1); _from_replies reads them.

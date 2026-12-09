@@ -5,7 +5,10 @@ Used ONLY when InSync has no KPI tags for the company (search_lineitem / search_
 the top_kpi filter came back empty). A company WITH tags keeps each skill's own method.
 
   1. Sector company (bank, insurer, REIT, asset manager, utility, managed care): that sector's
-     KPI list, in the list's order, keeping lines that have data.
+     KPI list, in the list's order, keeping lines that have data. A slot may name a fallback
+     (bank NII and NIM: the FTE line, else the reported one) and fills once. After the list come
+     the segment-ranked lines of rule 2 (sector codes and same-concept lines left out), so a
+     caller short of KPIs tops up from them.
   2. Any other company: segment and operating lines that have consensus, revenue lines first
      (largest first), then segment profit lines (largest first), then drivers. Duplicates of
      one concept are removed (company-reported line kept, then the line with more data), and so
@@ -19,7 +22,8 @@ the top_kpi filter came back empty). A company WITH tags keeps each skill's own 
      up to the number of KPIs it has room for.
 
 Library:  rank_kpis(candidates, industry="", subindustry="", currency=None, rows=None)
-              -> {"basis", "sector", "kpis", "warnings"}; currency = the reporting currency
+              -> {"basis", "sector", "kpis", "topped_up", "warnings"}; each kpi carries kpi_src
+              "sector" or "segment"; topped_up = segment lines after a sector list; currency = the reporting currency
               (ISO code or symbol, as the skill has it); None skips the currency checks;
               rows = the InSync rows fetched for the candidates (the currency of each line's values
               and whether its twin has an actual)
@@ -27,7 +31,8 @@ Library:  rank_kpis(candidates, industry="", subindustry="", currency=None, rows
           probe_groups(codes, names) -> [plain codes, currency-named codes]: probe each group in
               its own calls (a mixed call comes back converted to USD)
           detect_sector(industry, subindustry) -> sector key or None
-          sector_codes(sector) -> the ltcodes to fetch for a sector company
+          sector_codes(sector) -> the ltcodes to fetch for a sector company (fallbacks included)
+          sector_slots(sector) -> the list as slots, each a tuple (preferred, fallbacks...)
 CLI:      python kpi_rank.py IN.json [OUT.json]
           IN.json = {"industry": "...", "subindustry": "...", "currency": "...", "rows": [...],
                      "candidates": [ ... ]}
@@ -50,7 +55,7 @@ import re
 import sys
 
 SECTOR_KPIS = {
-    "bank": ["IS_P_202", "IS_P_204", "IS_P_205", "RT_P_107", "BS_P_287", "IS_P_211", "IS_P_213",
+    "bank": [("IS_P_202", "IS_P_201"), ("IS_P_204", "IS_P_203"), "IS_P_205", "RT_P_107", "BS_P_287", "IS_P_211", "IS_P_213",
              "BS_P_250", "BS_P_261", "SD_S_177"],
     "insurer": ["IS_P_403", "IS_P_402", "SD_P_103", "SD_P_101", "SD_P_102", "SD_P_104", "SD_P_105",
                 "SD_P_108", "SD_P_109", "SD_P_106", "IS_P_406", "IS_P_410", "SD_S_564", "BS_S_528",
@@ -87,8 +92,13 @@ def detect_sector(industry="", subindustry=""):
     return None
 
 
+def sector_slots(sector):
+    """The sector list as slots: each slot is (preferred code, fallback codes...) and fills once."""
+    return [s if isinstance(s, tuple) else (s,) for s in (SECTOR_KPIS.get(sector) or [])]
+
+
 def sector_codes(sector):
-    return list(SECTOR_KPIS.get(sector) or [])
+    return [c for s in sector_slots(sector) for c in s]
 
 
 SPINE = {"IS_P_101", "IS_P_102", "IS_P_103", "IS_P_104", "IS_P_105", "IS_P_106", "IS_P_107",
@@ -409,20 +419,23 @@ def rank_kpis(candidates, industry="", subindustry="", currency=None, rows=None)
         for c in cands:
             by.setdefault(c.get("ltcode"), c)
         out = []
-        for lt in SECTOR_KPIS[sector]:
-            c = by.get(lt)
-            if c is None:
-                continue
-            has = c.get("has_data", c.get("has_consensus"))
-            if has is False:
-                continue
-            out.append(c)
+        for slot in sector_slots(sector):
+            got = [by[lt] for lt in slot if lt in by and by[lt].get("has_data", by[lt].get("has_consensus")) is not False]
+            pick = next((c for c in got if c.get("has_consensus")), got[0] if got else None)
+            if pick is not None:
+                out.append(pick)
         if any(c.get("ltcode") not in GENERIC_SECTOR_CODES for c in out):
-            return {"basis": "sector-list", "sector": sector, "kpis": out, "warnings": warnings}
+            listed = set(sector_codes(sector))
+            seen = {_concept(c) for c in out}
+            rest = [c for c in _segment_rank([c for c in cands if c.get("ltcode") not in listed], warnings)
+                    if _concept(c) not in seen]
+            return {"basis": "sector-list", "sector": sector, "topped_up": len(rest),
+                    "kpis": [dict(c, kpi_src="sector") for c in out] + [dict(c, kpi_src="segment") for c in rest],
+                    "warnings": warnings}
         warnings.append("[kpi] %s sector list matched only generic line(s) with data; fell back to the "
                         "segment ranking" % sector)
-    return {"basis": "segment-rank", "sector": sector, "kpis": _segment_rank(cands, warnings),
-            "warnings": warnings}
+    return {"basis": "segment-rank", "sector": sector, "topped_up": 0,
+            "kpis": [dict(c, kpi_src="segment") for c in _segment_rank(cands, warnings)], "warnings": warnings}
 
 
 def main(argv):
