@@ -108,7 +108,8 @@ no paraphrase." Quote only text you can see; store each quote in `data.json → 
 ## 7. Prices, valuation
 - `get_market_data {ticker_id:"<id>,IDX0001", start_date:"<release − 7d>", end_date:"<today>", limit:"100"}` →
   `raw/insync_prices.json` (ADJUSTED_CLOSE, no volume; IDX0001 is the market index); disclosed in Source and footer.
-- `get_valuation {ticker_id, metrics:"Market_Cap,EV,P/E_Adj_Ratio,EV/EBITDA_Adj,P/B_Ratio", mode:"NTM"}` → `raw/insync_valuation.json`.
+- `get_valuation {ticker_id, metrics:"Market_Cap,EV,P/E_Adj_Ratio,P/E_Ratio,EV/EBITDA_Adj,EV/EBITDA,P/B_Ratio", mode:"NTM"}` → `raw/insync_valuation.json`.
+  P/E and EV/EBITDA (NTM) print the adjusted multiple; with no adjusted value they print the reported one, marked `(reported)` under the header.
 - `get_short_interest {ticker_id, start_date:"3m"}` → `raw/insync_short_interest.json`, in the same request as prices and valuation
   (counts toward the 50 calls a minute). FINRA, US listings only; field names read case-insensitively. Optional: no rows, no days to
   cover, no date, an error or no call → the masthead line has no Short Interest part at all (no `n/a`, no separator); a timeout

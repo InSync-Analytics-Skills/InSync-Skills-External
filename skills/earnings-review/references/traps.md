@@ -28,7 +28,7 @@ Every example here is generic or invented; no real company figures ship in this 
 | Worded guide ("mid-to-high teens") | `guide_vs_frozen` `mode: "growth"`; check the parsed range in tokens.py output |
 | Management cites a pro forma base | `stated_change` `mode: alongside` → `{id.alt_yoy}` |
 | Segment consensus under a different code | add as fallback code in metric_map (the basis lock still picks one code for every side) |
-| EV/EBITDA_Adj in `metrics_failed` | row omitted; banks use P/B |
+| EV/EBITDA_Adj or P/E_Adj_Ratio NTM empty or in `metrics_failed` | the reported multiple prints, marked `(reported)`; neither → dash; banks use P/B |
 | Consensus high/low implausible | do not quote it |
 | Call date = release date | after-close reporter: take the call date from the calendar-events data |
 | `get_actuals` rejects `R-2Q25` / `FY26` | request `2Q25` / `2026` (rejected immediately, no timeout) |

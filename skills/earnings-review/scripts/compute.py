@@ -357,7 +357,11 @@ def main():
         nper = {"Q": 4, "H": 2}.get(cad, 1); xs = [x for x in (M[em].get("values") or [])[-nper:] if x is not None]
         if len(xs) < nper or sum(xs) <= 0: return None, None
         return (sum(xs), sum(xs)), "trailing reported EPS"
-    pe_v = VL.get("pe_adj_ntm"); px_ = rx.get("current_price"); band, eb = eps_proxy()
+    def ntm_pick(k):
+        if VL.get(k + "_adj_ntm") is not None: return VL[k + "_adj_ntm"], "adj"
+        if VL.get(k + "_gaap_ntm") is not None: return VL[k + "_gaap_ntm"], "reported"
+        return None, None
+    pe_v = ntm_pick("pe")[0]; px_ = rx.get("current_price"); band, eb = eps_proxy()
     if not px_: px_ = next((x for x in reversed((R.get("closes") or {}).get(sym) or []) if x), None)
     out["valuation_check"] = None
     if pe_v is not None and px_ and band and (d["reaction"].get("price_currency") or d["company"].get("reporting_currency")) == d["company"].get("reporting_currency", "USD"):
@@ -367,10 +371,13 @@ def main():
         if not ok_:
             WARN.append(f"VALUATION IMPLAUSIBLE: InSync P/E (NTM) {pe_v:.2f}x vs {lo_:.1f}x-{hi_:.1f}x implied by the price {px_:,.2f} and {eb}: "
                         "market cap, EV, NTM multiples and the own-history table print as dashes (verify the vendor valuation before quoting any)")
-            for k_ in ("market_cap_m", "ev_m", "pe_adj_ntm", "ev_ebitda_adj_ntm", "pb"): VL[k_] = None
+            for k_ in ("market_cap_m", "ev_m", "pe_adj_ntm", "ev_ebitda_adj_ntm", "pe_gaap_ntm", "ev_ebitda_gaap_ntm", "pb"): VL[k_] = None
             VL["history"] = None
+    (pe_n, pe_b), (eve_n, eve_b) = ntm_pick("pe"), ntm_pick("ev_ebitda")
+    out["valuation_ntm_basis"] = {"pe": pe_b, "ev_ebitda": eve_b}
     T.update({"val.mcap": fmt(VL.get("market_cap_m"), mk(abs(VL.get("market_cap_m") or 0), "bn")), "val.ev": fmt(VL.get("ev_m"), mk(abs(VL.get("ev_m") or 0), "bn")),
-              "val.pe_ntm": "n/a" if (out["valuation_check"] or {}).get("ok") is False else fmt(VL.get("pe_adj_ntm"), "x"), "val.ev_ebitda_ntm": fmt(VL.get("ev_ebitda_adj_ntm"), "x"), "val.pb": fmt(VL.get("pb"), "x")})
+              "val.pe_ntm": "n/a" if (out["valuation_check"] or {}).get("ok") is False else fmt(pe_n, "x"), "val.ev_ebitda_ntm": fmt(eve_n, "x"), "val.pb": fmt(VL.get("pb"), "x"),
+              "val.pe_ntm_basis": pe_b or "", "val.ev_ebitda_ntm_basis": eve_b or ""})
     SI_ = d.get("short_interest") or {"status": "not_fetched", "us": is_us_region(d["company"].get("region"))}
     SIP = short_interest_parts(SI_); out["short_interest"] = dict(SI_, printed=SIP["text"])
     LC_ = d.get("last_close") or {}

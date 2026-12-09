@@ -410,7 +410,7 @@ def c_valuation():
     pe_tok = T.get("val.pe_ntm", "—")
     if pe_tok in ("—", "", None, "n/a"): return
     R_ = d.get("reaction") or {}; cl = [x for x in (R_.get("closes") or {}).get(CO.get("ticker"), []) if x]
-    pe = (d.get("valuation") or {}).get("pe_adj_ntm")
+    VA_ = d.get("valuation") or {}; pe = VA_.get("pe_adj_ntm") if VA_.get("pe_adj_ntm") is not None else VA_.get("pe_gaap_ntm")
     if not cl or not pe or (R_.get("price_currency") or CO.get("reporting_currency")) != CO.get("reporting_currency", "USD"):
         note("valuation: P/E (NTM) not cross-checked against price and EPS (no price, no P/E or a different price currency)"); return
     fw = d.get("forward") or {}; es = [x for x in ((fw.get("eps_fy0") or {}).get("post"), (fw.get("eps_fy1") or {}).get("post")) if x and x > 0]

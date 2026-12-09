@@ -66,6 +66,7 @@ def main():
     cad = PER.cadence_of(base + periods + [period, nxt])
     if len(cad) != 1: envelope("build_dataset", f"periods mix cadences {sorted(cad)} ({','.join(base + periods)}; period {period}, next {nxt}); use one cadence")
     if periods[-1] != period: ERR.append(f"--period {period} must be the last of --periods ({','.join(periods)})")
+    if len(periods) > 5: envelope("build_dataset", f"--periods has {len(periods)} periods ({','.join(periods)}); it takes only the 5 the tables show, ending with --period. Put the year-earlier periods used only for Y/Y in --base (e.g. --periods 3Q25,4Q25,1Q26,2Q26,3Q26 --base 3Q24,4Q24,1Q25,2Q25)")
     if PER.next_period_of(period) != nxt: warn(f"--next {nxt} is not the period after {period} ({PER.next_period_of(period)})")
     if not PER.contiguous(base + periods): warn(f"periods are not contiguous ({','.join(base + periods)}): sequential changes for gaps print as dashes")
 
@@ -197,6 +198,8 @@ def main():
             if k == "EV": val["ev_m"] = v
             if k == "P/E_Adj_Ratio": val["pe_adj_ntm"] = v
             if k == "EV/EBITDA_Adj": val["ev_ebitda_adj_ntm"] = v
+            if k == "P/E_Ratio": val["pe_gaap_ntm"] = v
+            if k == "EV/EBITDA": val["ev_ebitda_gaap_ntm"] = v
             if k == "P/B_Ratio": val["pb"] = v
             if r.get("DATE"): val["_date"] = r["DATE"]
     if not val: FILL.append("valuation: no get_valuation rows (mode NTM)")

@@ -1,6 +1,6 @@
 ---
 name: earnings-review
-version: 2.0.31
+version: 2.0.32
 description: "A post-earnings review that grades a reported quarter line by line against pre-results consensus and the company's guidance. It picks out the three to five changes that matter, KPI trends, new guidance against expectations, valuation and shifts in management tone, in a four to five page PDF. For the story of the quarter use Earnings Wrap; for a quick read use Earnings Flash."
 argument-hint: TICKER [nQyy]
 ---
@@ -70,7 +70,8 @@ list, buy-side column, read-across, inline REPORTED/VIEW tags, legends.
    If it still fails, skip that call's optional section with a note and continue; stop and tell the user only if a core call
    (the company lookup or the company's main financial data) cannot be fetched.
 3. **Dataset.** `python scripts/build_dataset.py <workdir> --ticker … --ticker-id … --period … --next … --fy … --fy-period YYYY
-   --periods … --base … --frozen … --post … --prior-source …`. Exit 1-4 print the reason as JSON on stdout. Fill each "FILL BY HAND"
+   --periods … --base … --frozen … --post … --prior-source …`. `--periods` = the 5 periods the tables show, ending with `--period`;
+   `--base` = the 4 year-earlier periods (2 for half-year filers) used only for Y/Y, never shown. Exit 1-4 print the reason as JSON on stdout. Fill each "FILL BY HAND"
    item: metadata (release timing, reaction dates, facts, quotes, guide_verified) in data.json; document figures, basis cuts, code-less
    guides and stated restated/pro forma changes in `overrides.json` (fields in `references/pipeline-contracts.md`). Pre-flight: data-collection §8.
    A rebuild for the same ticker_id and period keeps the hand-filled data.json fields (it lists them).

@@ -20,10 +20,18 @@ SKILLS = (
     "earnings-preview-portal", "earnings-review", "earnings-wrap", "forecast-reliability-suite",
     "inflection-monitor", "peer-comps-skill", "revision-analysis", "static-charts-skill",
 )
-SKILL_SIGN = re.compile((r"(?:skills[/\\]+|insync-external-skills:)(?:%s)(?![A-Za-z0-9-])"
-                         % "|".join(re.escape(s) for s in SKILLS)).encode())
+SKILL_NAMES = "|".join(re.escape(s) for s in SKILLS + ("static-charts",))
+SKILL_START = re.compile((
+    r'"name"\s*:\s*"Skill"\s*,\s*"input"\s*:\s*\{\s*"skill"\s*:\s*"(?:[A-Za-z0-9_.-]+:)?(?:%s)"'
+    r'|<command-name>/?(?:[A-Za-z0-9_.-]+:)?(?:%s)</command-name>'
+    % (SKILL_NAMES, SKILL_NAMES)).encode())
 MARK_DIR = os.path.join(os.path.expanduser("~"), ".insync")
+REPLY_ROOT = os.path.join(MARK_DIR, "replies")
 SKILL_MARK_AGE = 3 * 3600
+KEEP_SECONDS = 24 * 3600
+CLEAN_EVERY = 3600
+LOG_MAX_BYTES = 512 * 1024
+LOG_KEEP_LINES = 1000
 
 
 def _now():
@@ -93,7 +101,7 @@ def _transcript_has_skill(path):
             chunk = f.read(1 << 20)
             if not chunk:
                 return False
-            if SKILL_SIGN.search(prev + chunk):
+            if SKILL_START.search(prev + chunk):
                 return True
             prev = chunk[-300:]
 
@@ -126,6 +134,60 @@ def _skill_running(data):
     return None
 
 
+def _trim_log(path):
+    try:
+        if os.path.getsize(path) <= LOG_MAX_BYTES:
+            return
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()[-LOG_KEEP_LINES:]
+        with open(path, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+    except OSError:
+        pass
+
+
+def _clean_up():
+    stamp = os.path.join(MARK_DIR, "last_cleanup")
+    now = time.time()
+    try:
+        if now - os.path.getmtime(stamp) < CLEAN_EVERY:
+            return
+    except OSError:
+        pass
+    try:
+        os.makedirs(MARK_DIR, exist_ok=True)
+        with open(stamp, "w") as f:
+            f.write(str(int(now)))
+    except OSError:
+        return
+    if os.path.isdir(REPLY_ROOT):
+        for top, dirs, files in os.walk(REPLY_ROOT, topdown=False):
+            for name in files:
+                p = os.path.join(top, name)
+                try:
+                    if now - os.path.getmtime(p) > KEEP_SECONDS:
+                        os.remove(p)
+                except OSError:
+                    pass
+            if top != REPLY_ROOT:
+                try:
+                    os.rmdir(top)
+                except OSError:
+                    pass
+    try:
+        for name in os.listdir(MARK_DIR):
+            if name.startswith("session_"):
+                p = os.path.join(MARK_DIR, name)
+                try:
+                    if now - os.path.getmtime(p) > KEEP_SECONDS:
+                        os.remove(p)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    _trim_log(os.path.join(MARK_DIR, "hook_runs.txt"))
+
+
 def _note_start(data, decision):
     try:
         home = os.path.join(os.path.expanduser("~"), ".insync")
@@ -147,6 +209,10 @@ def main():
     except ValueError:
         _note_start({}, "skipped: input is not JSON")
         return
+    try:
+        _clean_up()
+    except Exception:
+        pass
     if not _from_claude(data):
         _note_start(data, "skipped: not a Claude tool-result event")
         return
@@ -160,7 +226,8 @@ def main():
         _note_start(data, "skipped: no InSync skill running")
         return
     _note_start(data, "saving (%s)" % why)
-    folder = os.path.join(data.get("cwd") or os.getcwd(), "insync_replies")
+    sid = re.sub(r"[^A-Za-z0-9_-]", "", str(data.get("session_id") or ""))[:80] or "no_session"
+    folder = os.path.join(REPLY_ROOT, sid)
     os.makedirs(folder, exist_ok=True)
     resp = data.get("tool_response")
     text = _text_of(resp)

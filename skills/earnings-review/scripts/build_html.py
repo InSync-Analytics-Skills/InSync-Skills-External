@@ -191,10 +191,13 @@ for _lab, _key in (("Market cap", "market_cap_m"), ("EV", "ev_m")):
         _out = _x != 0 and (_ax / UFULL[U] >= 1e9 or mtx(abs(_x), U).strip("0.,") == "")
         _u = ("T" if _ax >= 1e12 else "B" if _ax >= 1e9 else "M" if _ax >= 1e6 else "K") if _out else U
         _rr[_j] = mtx(_x, _u); _rs[_j] = f"({SYM}{_sl(_u)})"
+for _lab, _bk in (("P/E (NTM)", "val.pe_ntm_basis"), ("EV/EBITDA (NTM)", "val.ev_ebitda_ntm_basis")):
+    if _lab in _rh and T.get(_bk) == "reported" and T.get(_bk.replace("_basis", "")) not in (DASH, "n/a", "", None): _rs[_rh.index(_lab)] = "(reported)"
 parts.append(table(_rh, [_rr], _rw, aligns=["l"] + ["r"] * (len(_rh) - 1), sub_heads=_rs if any(_rs) else None, keep=True))
 VH = c.get("valuation_history") or {}
-VLAB = {"pe": ("P/E (adj.)", "val.pe_ntm"), "ev_ebitda": ("EV/EBITDA (adj.)", "val.ev_ebitda_ntm"), "pb": ("P/B", "val.pb"), "pe_gaap": ("P/E (reported)*", None),
-        "ev_ebitda_gaap": ("EV/EBITDA (reported)*", None), "ev_sales": ("EV/Sales", None)}
+_pr, _er = T.get("val.pe_ntm_basis") == "reported", T.get("val.ev_ebitda_ntm_basis") == "reported"
+VLAB = {"pe": ("P/E (adj.)", None if _pr else "val.pe_ntm"), "ev_ebitda": ("EV/EBITDA (adj.)", None if _er else "val.ev_ebitda_ntm"), "pb": ("P/B", "val.pb"),
+        "pe_gaap": ("P/E (reported)*", "val.pe_ntm" if _pr else None), "ev_ebitda_gaap": ("EV/EBITDA (reported)*", "val.ev_ebitda_ntm" if _er else None), "ev_sales": ("EV/Sales", None)}
 vrows = []
 for k in ("pe", "ev_ebitda", "pb", "pe_gaap", "ev_ebitda_gaap", "ev_sales"):
     if k not in VH: continue
