@@ -10,7 +10,7 @@
 
    WHY THIS EXISTS. The COMPUTE half of this skill is tested exhaustively; the FETCH half - an
    operator reading data-collection.md and producing input.json - is where defects actually
-   live, and compute gates only on the PRESENCE of nine meta blocks. Path B moved all the MATH into scripts; it also moved all the
+   live, and compute checks only that nine input blocks are PRESENT (plus refusals 4-7). Path B moved all the MATH into scripts; it also moved all the
    JUDGEMENT into the fetch step. This is the harness for that step.
 
    WHAT IT IS NOT. It does not re-check what compute already refuses on. It checks the SEMANTIC
@@ -27,7 +27,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from jscompat import js_str, js_json, js_number, js_keys, js_stdio, UNDEFINED
-from jscompat import _JSErr, _bad_const, _pint, _is_num, _truthy, _js_json_error, _js_read_json, _exit
+from jscompat import _JSErr, _bad_const, _pint, _is_num, _truthy, _js_read_json, _exit
 from reply_refs import prepare_input, prepare_metricset_input, ReplyRefError
 
 _WSC = "\t\n\x0b\x0c\r    -     　﻿"
@@ -101,7 +101,7 @@ def W(code, msg, fix):
 argv = sys.argv[1:]
 in_path = argv[0] if len(argv) > 0 else ""
 if not in_path:
-    _err("usage: node validate_input.js <input.json>")
+    _err("usage: python3 validate_input.py <input.json>")
     _exit(1)
 try:
     J = _js_read_json(in_path)
@@ -124,8 +124,8 @@ if not _truthy(_g(J, "meta")) and (_truthy(_g(J, "top_kpi_rows")) or _truthy(_g(
                                    _truthy(_g(J, "tickerinfo"))):
     _err("WRONG FILE: this looks like a metricset_input.json (it has top_kpi_rows / " +
          "spine / tickerinfo and no `meta` block), but argument 1 must be the INPUT.JSON you are " +
-         "about to give compute_portal.js.\n" +
-         "usage: node validate_input.js <input.json> [metricset_input.json]\n" +
+         "about to give compute_portal.py.\n" +
+         "usage: python3 validate_input.py <input.json> [metricset_input.json]\n" +
          "The metricset_input goes in the SECOND position, where it enables the sample/size checks.")
     _exit(1)
 meta = _or(_g(J, "meta"), {})
@@ -403,8 +403,8 @@ if len(argv) > 1 and argv[1]:
                     in_band = [x for x in marked if str(x["band"]) == _s(band0)]
                     first = in_band[0] if in_band else None
                     other = next((x for x in in_band if x["suf"] != (first["suf"] if first else UNDEFINED)), None)
-                    pair = [first, other] if (first and other) else []
-                    if overlap and len(pair) == 2:
+                    pair = [first, other]
+                    if overlap:
                         W("METRICSET-IN", 'within fmt "' + fmt_label + '", candidate rows mix scale suffixes (' +
                           ", ".join(sufs) + ') while their `size` values sit in the SAME magnitude band - e.g. "' +
                           _s(_g(pair[0]["r"], "name")) + '" sample ' + _s(_g(pair[0]["r"], "sample")) +

@@ -842,8 +842,7 @@ def sizeOf(r):
         return n
     if abs(abs(n) - abs(digits)) > abs(digits) * 0.01:
         return n
-    mult = _SCALE[m.group(2).lower()]
-    return n * mult if mult else n
+    return n * _SCALE[m.group(2).lower()]
 
 
 def rankTopKpis(rows, fallbackPool, guided_ltcodes, ti):
@@ -1099,8 +1098,7 @@ def buildSpine(spine, guided_ltcodes, ti):
             or _find(lambda r: _EFF(r["name"]) and _FTE(r["name"])) \
             or _find(lambda r: _EFF(r["name"])) \
             or None
-        if marg and _EFF(marg["name"]) and not _FTE(marg["name"]) and \
-                not any(_is206(r["ltcode"]) for r in allRows):
+        if marg and _EFF(marg["name"]) and not _FTE(marg["name"]):
             notes.append("NOTE: the margin slot is the NON-FTE Efficiency Ratio (" + marg["ltcode"] +
                          ") because IS_P_206 was not in the fetched pool, while the profit line is " +
                          prof["ltcode"] + ". Fetch IS_P_206 to put both on the same basis.")
@@ -1221,7 +1219,7 @@ def main():
     inPath = argv[1] if len(argv) > 1 else ""
     outPath = argv[2] if len(argv) > 2 else ""
     if not inPath or not outPath:
-        _err("usage: node resolve_metricset.js metricset_input.json metricset.json")
+        _err("usage: python3 resolve_metricset.py metricset_input.json metricset.json")
         sys.exit(1)
     inp = _js_json_parse(_read_utf8(inPath))
     try:

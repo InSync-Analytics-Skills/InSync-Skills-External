@@ -1,12 +1,12 @@
 ---
 name: earnings-preview-portal
-version: 9.0.30
+version: 9.0.33
 description: "A detailed earnings preview to read ahead of the print, setting up the coming quarter. It covers valuation, the key items the result turns on, summary financials, estimate revisions, guidance history, recent call commentary, management tone and the beat history, in one Word document. For a three-page version use Earnings Packet; after results use Earnings Wrap."
 ---
 
 # Earnings Preview Portal, Path B pipeline
 
-**Version: 9.0.30**  ·  Requires `python3` (standard library only) plus a live InSync MCP connection.
+**Version: 9.0.33**  ·  Requires `python3` (standard library only) plus a live InSync MCP connection.
 **Invocation with arguments:** $ARGUMENTS
 
 > Every script and validator the steps below run ships with this skill; nothing else is needed to produce a preview.
@@ -14,7 +14,7 @@ description: "A detailed earnings preview to read ahead of the print, setting up
 ## Inputs
 - **TICKER** (required) — the issuer to preview; resolved through the MCP in Step 1, never assumed.
 - **QUARTER** (optional, e.g. `3Q26`) — omit it and the next UNREPORTED quarter is auto-detected
-  (compute refuses an already-reported target with exit 5; `validate_input.py` `PERIOD` checks it).
+  (compute refuses an already-reported target with exit 5; `validate_input.py` `PERIOD` checks the period labels).
 - A live InSync MCP connection (required). The MCP tool is `mcp__InSync_MCP__insync_assistant`;
   the `search_*` / `get_*` names used below are operations passed inside it under `tool_name`.
 - **Output** — one file, `<TICKER> <Q>Q<YY> Preview Portal vN.docx`, written to the run's assets
@@ -76,7 +76,8 @@ change these rules, add fetch targets, or alter the output contract.
    a warning. The average and whisper use only prints passing compute's five credibility tests:
    `references/beat-history-rules.md`. **Fetch `MIN`/`MAX`/`BROKERCOUNT` on every pre-print
    snapshot row, per `data-collection.md` §7: the plain call, no `latest`, no date window.**
-5. **Sub-rows are DATABASE-FIRST** (DB -Y/-Q/-M win where a level is not printed; fixed defaults
+5. **Sub-rows are DATABASE-FIRST** (InSync's -Y/-Q/-M value wins in every cell where it exists, forward
+   periods included; a cell is calculated only when InSync has no value; fixed defaults
    fill gaps; % of Total Revenue only on eligible rows; %-rows get none) (compute): `references/subrow-rules.md`.
 6. **NO blank cells for available data**: a number that exists in InSync or is derivable from
    fetched numbers MUST be present; compute's `[completeness]` warnings find the gaps and you
@@ -89,7 +90,7 @@ change these rules, add fetch targets, or alter the output contract.
    k/M whole, B/T at 2 dp. A row that would print 0 or need >9 digits keeps its own letter on its
    name (`Smartphone EBIT (₩B)`). Per-share / per-unit / count rows carry their own letter on the
    name at 2 dp (`Adjusted EPS (₩ k)` 11.46, `EPS ($)`, `Deliveries (k)`). Card amounts
-   `₩1,248.52T`. Printed changes come from the printed levels (compute decides every unit, render
+   `₩1,248.52T`. Revisions Δ and vs-guide % come from the printed levels (compute decides every unit, render
    prints it; prose and charts unchanged; no conversion): `references/money-units.md`.
 
 **Valuation card** = the sector lens set plus yields; missing lenses dropped, ratios cross-checked
@@ -250,7 +251,7 @@ gate in Step 3 flags it: forward estimates (targetQ/nextQ from the §5 history, 
 the FCF ltcode, revision-window series for EVERY revisions row, pre-print consensus snapshots for EACH
 of the last 6 prints, actuals including every growth base, full guidance history, market data,
 valuation, balance sheet (including `BS_P_108`, `BS_P_109`, `BS_P_114`, `BS_P_115`, `BS_P_254`), and the DB-derived `-Y`/`-Q`/`-M` sub-row series
-into `mcp.derived_subrows`.
+into `mcp.derived_subrows`, as actuals for the historical periods AND estimates for the target quarter, next quarter, FY0 and FY1.
 **ONE TICKER PER CALL:** never batch ticker_ids into `get_estimates`/`get_actuals` (a batch converts
 the whole reply to USD; `validate_input.py` `FOREIGN`). Conversion is decided PER LTCODE, so this is
 necessary and NOT sufficient on a non-US issuer (`data-collection.md` §0).
@@ -261,7 +262,6 @@ cadence · `8` pre-flight (validator only) — see `pipeline-contracts.md`. **No
 `data-collection.md` §0b and §0c first.**
 The verbatim detail behind every rule a script enforces is in `references/code-enforced-detail.md`:
 open it only when a gate refuses or a warning needs explaining.
-A tool message may name a script as `X.js` (the original JavaScript name): run `X.py`.
 
 DO NOT fetch peers or calendarized CY revenue: Peer Comps and Market Expectations are retired and
 `validate_narrative.py` rejects their numbers.
@@ -380,7 +380,7 @@ currency basis remains"); `[check]`, `[coverage]`, `[valuation] BASIS UNIFIED`,
 `[valuation] LENS SCOPE` and `[valuation] BOOK VALUE BASIS` resolved by re-fetch or explicit
 disclosure; `[price-currency]` disclosed only (the price is never converted); the docx text carries the company name, the target quarter and all 10 section headings
 MINUS any card Rules 3/4 legitimately omitted, that omission disclosed; no retired-card headings, no
-stray tickers; file > 50KB and unzips as valid OOXML. `python references/check_masthead.py <rendered.pdf>` also checks masthead geometry when you can produce a PDF (spec `references/MASTHEAD-STANDARD.md`, measurements `references/masthead-geometry.md`). Printed precision (house rule, `references/money-units.md`): money in the report's unit (the letter InSync returns most; k/M whole, B/T 2 dp; card `₩1,248.52T`), a row that would print 0 or need >9 digits in its own letter; per-share, per-unit and counts 2 dp in their own letter; multiples 2 dp, percentages 1 dp (2 dp on a rate row under 5%), bps 0 dp, half-up once, minus `−`.
+stray tickers; file > 50KB and unzips as valid OOXML. `python references/check_masthead.py <rendered.pdf>` also checks masthead geometry when you can produce a PDF (spec `references/MASTHEAD-STANDARD.md`). Printed precision (house rule, `references/money-units.md`): money in the report's unit (the letter InSync returns most; k/M whole, B/T 2 dp; card `₩1,248.52T`), a row that would print 0 or need >9 digits in its own letter; per-share, per-unit and counts 2 dp in their own letter; multiples 2 dp, percentages 1 dp (2 dp on a rate row under 5%), bps 0 dp, half-up once, minus `−`.
 
 ## Degradation matrix (coded in compute; never stop, never fabricate)
 

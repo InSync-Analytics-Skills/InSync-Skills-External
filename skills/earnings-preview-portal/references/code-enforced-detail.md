@@ -61,7 +61,7 @@ compute script extracts rows generically and parses formatted value strings itse
 ### Compute refusals, no hardcoding, what compute computes, WARN triage
 
 ~~~~text
-**A non-zero exit is a REFUSAL, not a crash**: `2` input contract, `4` `fin_metrics[0]` is not a top line, `5` the quarter already reported. Fix what
+**A non-zero exit is a REFUSAL, not a crash**: `2` input contract, `4` `fin_metrics[0]` is not a top line, `5` the quarter already reported, `6` wrong listing, `7` no consensus at this cadence (`8` is the pre-flight validator). Fix what
 the message names; table in `references/pipeline-contracts.md`.
 
 **Never hardcode a figure anywhere.** You do no arithmetic: every delta, growth rate, margin
@@ -72,24 +72,23 @@ already in `computed.json` is a defect, not a shortcut.
 Computes: valuation card (EV = InSync basis, reconciliation check), 30d setup facts,
 summary financials grid (metricset fin metrics + a merged Free Cash Flow row + top KPIs
 × quarterly + FY−1A/FY0E/FY+1E + Y/Y & Q/Q sub-rows; every $-denominated KPI also
-gets Y/Y and Q/Q sub-rows, revenue/sales KPIs get "% of Total Revenue", and an
+gets Y/Y and Q/Q sub-rows, every $M flow KPI not marked `pctrev:false` gets "% of Total Revenue", and an
 EBIT/profit KPI gets a "Margin" sub-row — %-format KPIs get none. **Sub-row values
 are DB-FIRST: the derived_subrows series (-Y/-Q/-M) win wherever they exist, with
 locally computed cells as per-cell fallback; -M items are classified by the DB's own
 line-item name ("Margin - X" → Margin, "% Revenue - X" → % of Total Revenue). Fin
-rows beyond Revenue/EPS gain sub-rows ONLY where the DB carries the item (e.g. EBITDA
-Margin, Capex % of Revenue)**), revision buckets + deltas,
+rows beyond Revenue/EPS take the DB item where it exists (e.g. EBITDA Margin, Capex % of
+Revenue); EBITDA/EBIT rows also get Y/Y and Margin as fixed defaults**), revision buckets + deltas,
 pre-print beats + whisper + reactions (beat series per STRICT RULE 4: a relative
 "beat" on a percentage metric is meaningless), guidance parsing with the **freshness
 rule** (live = latest source-period call only; stale guides flagged as
-commentary-only warnings) and **conditional guide columns** (FY guide cells only for
-guides targeting FY0; BOTH the Guidance and FY Guide columns drop entirely unless a
+commentary-only warnings) and **conditional guide columns** (FY and FY+1 guide cells only for
+guides targeting FY0 or FY+1; BOTH the Guidance and FY Guide columns drop entirely unless a
 live guide maps to a table row — a non-guider never shows an all-dash
 column), guidance-evolution blocks per STRICT RULE 3 — ordered P-before-S /
-IS>SD>KM>BS>CF / code-ascending, -Y items derived from base code vs prior-year
-actuals, negative-base %-deltas nulled (NM), and all-empty Consensus / vs-Cons rows
-auto-hidden. Peer stats and the IRR block still exist in computed.json for reference
-but are NOT rendered (retired cards).
+IS>SD>KM>BS>CF / code-ascending, -Y items from the -Y code's own consensus and actual
+(calculated from the base code only where InSync has none), negative-base %-deltas nulled (NM), and all-empty Consensus / vs-Cons rows
+auto-hidden.
 **Triage every WARN line before proceeding** — warnings are coded degradation rules
 (bad vintages nulled, stale guides, EV basis drift), not noise.
 ~~~~
@@ -162,7 +161,7 @@ evolution cells that should hold data; the docx text carries the company name, t
 quarter and all 10 section headings MINUS any card Rules 3/4 legitimately omitted, that
 omission disclosed; no retired-card
 headings, no stray tickers; file
-> 50KB and unzips as valid OOXML. `python references/check_masthead.py <rendered.pdf>` also checks masthead geometry when you can produce a PDF; the normative spec is `references/MASTHEAD-STANDARD.md`, measurements in `references/masthead-geometry.md`. **Printed precision:** money in the report's unit (the letter InSync returns most; k/M whole, B/T 2 dp), a row that would print 0 or need >9 digits in its own letter; per-share, per-unit and counts 2 dp in their own letter; multiples 2 dp, percentages 1 dp (2 dp on a rate row under 5%), bps 0 dp, rounded once half-up, negatives `−` (`references/money-units.md`).
+> 50KB and unzips as valid OOXML. `python references/check_masthead.py <rendered.pdf>` also checks masthead geometry when you can produce a PDF; the normative spec is `references/MASTHEAD-STANDARD.md`. **Printed precision:** money in the report's unit (the letter InSync returns most; k/M whole, B/T 2 dp), a row that would print 0 or need >9 digits in its own letter; per-share, per-unit and counts 2 dp in their own letter; multiples 2 dp, percentages 1 dp (2 dp on a rate row under 5%), bps 0 dp, rounded once half-up, negatives `−` (`references/money-units.md`).
 ~~~~
 
 ## From `references/valuation-card.md`
@@ -213,8 +212,8 @@ shows when net debt is positive: InSync's own NTM `Net_Debt_EBITDA_Ratio`, calcu
 ### Rule 5: database-first sub-rows
 
 ~~~~text
-5. **Sub-rows are DATABASE-FIRST:** the DB's own -Y/-Q/-M derived items win wherever
-   InSync carries them and a level is not printed (else the printed levels decide, R1); FIXED importance
+5. **Sub-rows are DATABASE-FIRST:** the DB's own -Y/-Q/-M derived items win in every cell
+   where InSync carries a value; a cell is calculated only where it does not; FIXED importance
    defaults are computed only where the DB lacks them (Revenue & EPS -> Y/Y + seq;
    EBITDA/EBIT -> Y/Y + Margin; every currency KPI -> Y/Y, seq and % of Total Revenue).
    A computed "% of Total Revenue" NEVER appears on a non-currency (`#`), a per-unit (`$`),

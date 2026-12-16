@@ -29,7 +29,7 @@ import sys
 from decimal import Decimal, ROUND_HALF_UP, Context
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from jscompat import js_str, js_number, js_parse_float, js_to_fixed, js_round, js_keys, js_cmp_sort, \
+from jscompat import js_str, js_number, js_parse_float, js_to_fixed, js_keys, js_cmp_sort, \
     js_stdio, UNDEFINED
 from jscompat import _JSErr, _bad_const, _pint, _is_num, _js_json_error, _exit, _out
 
@@ -109,7 +109,7 @@ _args = sys.argv[1:]
 comp_path = _args[0] if len(_args) > 0 else ""
 narr_path = _args[1] if len(_args) > 1 else ""
 if not comp_path or not narr_path:
-    sys.stderr.write("usage: node validate_narrative.js <computed.json> <narrative.json>\n")
+    sys.stderr.write("usage: python3 validate_narrative.py <computed.json> <narrative.json>\n")
     _exit(2)
 C = _read_json(comp_path)
 N = _read_json(narr_path)
@@ -141,40 +141,12 @@ def _get(o, k):
     return UNDEFINED
 
 
-def _entries(o):
-    if isinstance(o, dict):
-        return [(k, o[k]) for k in js_keys(o)]
-    if isinstance(o, (list, str)):
-        return [(str(i), x) for i, x in enumerate(o)]
-    return []
-
-
 _cit = _get(C, "citable")
 CIT = _cit if (isinstance(_cit, dict) and isinstance(_cit.get("values"), list)) else None
-NOT_RENDERED = {"peer_comps", "market_expectations", "irr"}
+if CIT is None:
+    sys.stderr.write("computed.json has no citable index: re-run compute_portal.py, then validate again.\n")
+    _exit(2)
 
-
-def walk(n):
-    if n is None or n is UNDEFINED or isinstance(n, bool):
-        return
-    if _is_num(n):
-        add_num(n)
-        return
-    if isinstance(n, str):
-        f = js_parse_float(re.sub(r"[^0-9.\-]", "", n))
-        if math.isfinite(f):
-            add_num(f)
-        return
-    if isinstance(n, list):
-        for x in n:
-            walk(x)
-        return
-    if isinstance(n, dict):
-        for k in js_keys(n):
-            walk(n[k])
-
-
-walk({} if CIT is not None else {k: v for k, v in _entries(C) if k not in NOT_RENDERED})
 
 
 def _vals(v):
@@ -200,100 +172,95 @@ def _or(a, b):
                  not (_is_num(a) and (a == 0 or (isinstance(a, float) and math.isnan(a))))) else b
 
 
-if CIT is not None:
-    for v in CIT["values"]:
-        allowed.add(v)
-        allowed.add(_abs(v))
-    for v in _vals(_or(_get(CIT, "b_ok"), [])):
-        b_allowed.add(v)
-        b_allowed.add(_abs(v))
+for v in CIT["values"]:
+    allowed.add(v)
+    allowed.add(_abs(v))
+for v in _vals(_or(_get(CIT, "b_ok"), [])):
+    b_allowed.add(v)
+    b_allowed.add(_abs(v))
 
-    _DIV_M = {"k": 1e-3, "M": 1.0, "B": 1e3, "T": 1e6}
-    _DIV_ABS = {"k": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
+_DIV_M = {"k": 1e-3, "M": 1.0, "B": 1e3, "T": 1e6}
+_DIV_ABS = {"k": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
 
-    def _add(tgt, v):
-        tgt.add(v)
-        tgt.add(abs(v))
+def _add(tgt, v):
+    tgt.add(v)
+    tgt.add(abs(v))
 
-    def _money_row(cells, unit):
-        nums = [v for v in cells if _is_num(v) and math.isfinite(v)]
-        nz = [abs(v) for v in nums if v != 0]
-        d = _DIV_M.get(unit)
-        for v in nums:
-            if unit == "B":
-                _add(b_allowed, v / 1e3)
-            elif d is not None and unit != "M":
-                _add(allowed, v / d)
-            if nz and 1e3 <= max(nz) < 1e6:
-                _add(b_allowed, v / 1e3)
+def _money_row(cells, unit):
+    nums = [v for v in cells if _is_num(v) and math.isfinite(v)]
+    nz = [abs(v) for v in nums if v != 0]
+    d = _DIV_M.get(unit)
+    for v in nums:
+        if unit == "B":
+            _add(b_allowed, v / 1e3)
+        elif d is not None and unit != "M":
+            _add(allowed, v / d)
+        if nz and 1e3 <= max(nz) < 1e6:
+            _add(b_allowed, v / 1e3)
 
-    def _per_row(cells, unit, count=False):
-        d = _DIV_ABS.get(unit)
-        if d is None:
-            return
-        for v in [v for v in cells if _is_num(v) and math.isfinite(v)]:
-            _add(b_allowed if unit == "B" else m_allowed if unit == "M" else allowed, v / d)
-            if count:
-                _add(count_allowed, v / d)
+def _per_row(cells, unit, count=False):
+    d = _DIV_ABS.get(unit)
+    if d is None:
+        return
+    for v in [v for v in cells if _is_num(v) and math.isfinite(v)]:
+        _add(b_allowed if unit == "B" else m_allowed if unit == "M" else allowed, v / d)
+        if count:
+            _add(count_allowed, v / d)
 
-    def _row(cells, r, unit_key="unit"):
-        fmt = r.get("fmt") or "$M"
-        u = r.get(unit_key)
-        if fmt in ("$", "#"):
-            _per_row(cells, u, fmt == "#")
-        elif fmt != "%":
-            _money_row(cells, u if u in _DIV_M else _or(_get(_or(_get(C, "meta"), {}), "money_unit"), "M"))
+def _row(cells, r, unit_key="unit"):
+    fmt = r.get("fmt") or "$M"
+    u = r.get(unit_key)
+    if fmt in ("$", "#"):
+        _per_row(cells, u, fmt == "#")
+    elif fmt != "%":
+        _money_row(cells, u if u in _DIV_M else _or(_get(_or(_get(C, "meta"), {}), "money_unit"), "M"))
 
-    _sf = _or(_get(C, "summary_financials"), {})
-    _rv = _or(_get(C, "revisions"), {})
-    for r in _vals(_get(_sf, "rows")):
-        if isinstance(r, dict):
-            _row([r.get(k) for k in ("py_q", "prior_q", "target_q", "next_q", "fy_prev", "fy0", "fy1")], r)
-    for r in _vals(_get(_rv, "rows")):
-        if isinstance(r, dict) and not r.get("is_pct"):
-            d = r.get("delta_vs_post")
-            dl = [d] if (r.get("delta_unit") == "abs" and _is_num(d) and math.isfinite(d)) else []
-            _row([r.get(k) for k in ("pre", "post", "interq", "latest")] + dl, r)
-    for b in _vals(_get(_or(_get(C, "guidance_evolution"), {}), "blocks")):
-        if isinstance(b, dict) and not b.get("is_pct"):
-            _row([c.get(k) for c in _vals(b.get("cols")) if isinstance(c, dict)
-                  for k in ("guide_point", "guide_hi", "guide_lo", "consensus", "actual")], b)
-    _vu = _or(_get(_or(_get(C, "valuation"), {}), "money_units"), {})
-    for k in ("market_cap", "total_debt", "cash", "net_debt", "ev"):
-        if isinstance(_vu, dict) and _vu.get(k):
-            _money_row([_get(_or(_get(C, "valuation"), {}), k)], _vu.get(k))
+_sf = _or(_get(C, "summary_financials"), {})
+_rv = _or(_get(C, "revisions"), {})
+for r in _vals(_get(_sf, "rows")):
+    if isinstance(r, dict):
+        _row([r.get(k) for k in ("py_q", "prior_q", "target_q", "next_q", "fy_prev", "fy0", "fy1")], r)
+for r in _vals(_get(_rv, "rows")):
+    if isinstance(r, dict) and not r.get("is_pct"):
+        d = r.get("delta_vs_post")
+        dl = [d] if (r.get("delta_unit") == "abs" and _is_num(d) and math.isfinite(d)) else []
+        _row([r.get(k) for k in ("pre", "post", "interq", "latest")] + dl, r)
+for b in _vals(_get(_or(_get(C, "guidance_evolution"), {}), "blocks")):
+    if isinstance(b, dict) and not b.get("is_pct"):
+        _row([c.get(k) for c in _vals(b.get("cols")) if isinstance(c, dict)
+              for k in ("guide_point", "guide_hi", "guide_lo", "consensus", "actual")], b)
+_vu = _or(_get(_or(_get(C, "valuation"), {}), "money_units"), {})
+for k in ("market_cap", "total_debt", "cash", "net_debt", "ev"):
+    if isinstance(_vu, dict) and _vu.get(k):
+        _money_row([_get(_or(_get(C, "valuation"), {}), k)], _vu.get(k))
 
-    def _count_row(cells):
-        nums = [v for v in cells if _is_num(v) and math.isfinite(v)]
-        nz = [abs(v) for v in nums if v != 0]
-        if not nz or max(nz) < 1e6:
-            return
-        div, tgt = (1e9, b_allowed) if max(nz) >= 1e9 else (1e6, m_allowed)
-        for v in nums:
-            tgt.add(v / div)
-            tgt.add(abs(v) / div)
+def _count_row(cells):
+    nums = [v for v in cells if _is_num(v) and math.isfinite(v)]
+    nz = [abs(v) for v in nums if v != 0]
+    if not nz or max(nz) < 1e6:
+        return
+    div, tgt = (1e9, b_allowed) if max(nz) >= 1e9 else (1e6, m_allowed)
+    for v in nums:
+        tgt.add(v / div)
+        tgt.add(abs(v) / div)
 
-    for r in _vals(_get(_or(_get(C, "summary_financials"), {}), "rows")):
-        if isinstance(r, dict) and r.get("fmt") == "#":
-            _count_row([r.get(k) for k in ("py_q", "prior_q", "target_q", "next_q", "fy_prev", "fy0", "fy1")])
-    for r in _vals(_get(_or(_get(C, "revisions"), {}), "rows")):
-        if isinstance(r, dict) and r.get("fmt") == "#" and not r.get("is_pct"):
-            _count_row([r.get(k) for k in ("pre", "post", "interq", "latest")])
-    if isinstance(_get(CIT, "pct_text"), list):
-        pct_text = set(_get(CIT, "pct_text"))
-    for v in _vals(_or(_get(CIT, "pct"), CIT["values"])):
-        pct_allowed.add(v)
-        pct_allowed.add(_abs(v))
-    for v in _vals(_or(_get(CIT, "counts"), CIT["values"])):
-        count_allowed.add(v)
-        count_allowed.add(_abs(v))
-    for v in _vals(_or(_get(CIT, "guide_prior"), [])):
-        guide_prior.add(v)
-        guide_prior.add(_abs(v))
-else:
-    for v in allowed:
-        pct_allowed.add(v)
-        count_allowed.add(v)
+for r in _vals(_get(_or(_get(C, "summary_financials"), {}), "rows")):
+    if isinstance(r, dict) and r.get("fmt") == "#":
+        _count_row([r.get(k) for k in ("py_q", "prior_q", "target_q", "next_q", "fy_prev", "fy0", "fy1")])
+for r in _vals(_get(_or(_get(C, "revisions"), {}), "rows")):
+    if isinstance(r, dict) and r.get("fmt") == "#" and not r.get("is_pct"):
+        _count_row([r.get(k) for k in ("pre", "post", "interq", "latest")])
+if isinstance(_get(CIT, "pct_text"), list):
+    pct_text = set(_get(CIT, "pct_text"))
+for v in _vals(_or(_get(CIT, "pct"), CIT["values"])):
+    pct_allowed.add(v)
+    pct_allowed.add(_abs(v))
+for v in _vals(_or(_get(CIT, "counts"), CIT["values"])):
+    count_allowed.add(v)
+    count_allowed.add(_abs(v))
+for v in _vals(_or(_get(CIT, "guide_prior"), [])):
+    guide_prior.add(v)
+    guide_prior.add(_abs(v))
 
 PROSE_KEYS = ["header", "setup_summary", "thesis", "summary_bullets", "setup_bullets",
               "expectations_bullets", "beat_note", "revisions_note", "evolution_note",

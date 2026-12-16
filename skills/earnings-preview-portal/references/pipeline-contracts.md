@@ -19,7 +19,7 @@ populated example of any file, run the pipeline once and read what it writes.
   "prints":   [ "2Q25", ... x6, oldest first ],   // labels; call_date filled from mcp.call_dates
                                                   // ({"q","call_date"} objects still accepted)
   "upcoming": { "q" },                            // call_date filled from mcp.call_dates
-  "asof":     { "estimates","market","peers" },                // ISO dates
+  "asof":     { "estimates","market" },                // ISO dates
   // OPTIONAL. THE COMPLETENESS ESCAPE, and the only way to clear a [completeness]
   // warning for data that genuinely does not exist. Without it an operator who re-fetched a
   // window and got nothing has no way to say so, and Step 6's "resolve every [completeness]
@@ -83,7 +83,7 @@ parsed by the script; rows are found by signature: LTCODE / metric / DATE+ADJUST
 GUIDE_TEXT / MEAN+MAX. Never type, retype or convert a reply value into input.json.
 
 **MARKET ROWS ALSO NEED `TICKER_ID`.** The signature above is what compute uses to FIND a
-market row, but `indexMarket` then buckets it by `String(r.TICKER_ID)`. Compute falls back to
+market row, but `index_market` then buckets it by `String(r.TICKER_ID)`. Compute falls back to
 the subject ticker for an unlabelled row (the skill is ONE TICKER PER CALL by rule, so an
 unlabelled close can only be the subject's), so a missing field does not null the reactions or
 raise a false `[completeness]` warning. The saved reply carries `TICKER_ID` when the MCP returns
@@ -97,8 +97,7 @@ Sections: `valuation`, `earnings_setup`, `summary_financials` (rows + growth +
 guidance_target_q + guidance_fy + show_fy_guide_column; each row its `unit` / `unit_own`), `revisions` (rows
 with `unit` / `unit_own` + columns), `beat_history` (prints, avgs, whisper), `guidance_evolution` (blocks,
 each with its `unit` / `unit_own`, + reactions), `meta.money_unit`, `valuation.money_units`, `guidance_live`
-(incl. `stale` list = freshness-rule rejects, commentary-only), `peer_comps`
-(rows + stats), `market_expectations` (two_year + irr grid), `warnings`.
+(incl. `stale` list = freshness-rule rejects, commentary-only), `warnings`.
 
 ## narrative.json (LLM prose; HTML inline tags <b>/<i> allowed; numbers must exist in computed.json)
 
@@ -221,7 +220,7 @@ which step produces it. Never patch around one; fix the input it names.
 | `1` | **usage** — the script was called without its required arguments | every bundled script takes explicit paths; nothing defaults to a filename |
 | `2` | **input contract** — `input.json` is not valid JSON, a saved reply it names is missing, neither JSON nor TOON, or cut short (re-run the call), or a required `meta` block is absent (`metricset`, `metricset.fin_metrics`, `quarters`, `fiscal`, `growth_bases`, `buckets`, `ticker_id`; a missing `prints` or `upcoming` is NOT a refusal: Beat History is omitted, or the masthead prints "date not announced", each with a warning) | the message names each missing block and its step; a document built without any of them is wrong in ways no completeness warning can describe |
 | `4` | **top-line slot** — `meta.metricset.fin_metrics[0]` is a balance-sheet or deferred item | `fin_metrics[0]` is the denominator of every "% of Total Revenue" sub-row and the base of the whole growth grid, the beat series and the whisper; re-run Step 0 with the issuer's consolidated top line first |
-| `8` | **pre-flight input errors** (`validate_input.py` only — compute never returns 8) | run `python3 references/validate_input.py input.json [metricset_input.json]` BEFORE compute. It checks the SEMANTIC contract compute cannot see — compute gates only on PRESENCE of nine `meta` blocks, so it asks "is `growth_bases` there?" and never "are those the right periods?". Checks: period coherence (`py_q` one year back AT THE SAME PERIOD, `growth_bases` agreeing with `quarters`, a uniform cadence, the FY ladder), the four legal `fmt` values and polarity, the ≤5 caps, foreign `TICKER_ID` rows in the four indexed arrays, per-code target-period coverage, bucket order and future dates, mixed 1H/2Q labels, price-basis declaration on a non-USD issuer, `absent_confirmed` entries that still have data, and print ordering/future dates. Optionally pass `metricset_input.json` for the `sample`/`size` evidence checks — those fields live on the resolver's INPUT, so they are invisible from `input.json` |
+| `8` | **pre-flight input errors** (`validate_input.py` only — compute never returns 8) | run `python3 references/validate_input.py input.json [metricset_input.json]` BEFORE compute. It checks the SEMANTIC contract compute cannot see — compute checks only that nine input blocks are PRESENT (plus refusals 4-7), so it asks "is `growth_bases` there?" and never "are those the right periods?". Checks: period coherence (`py_q` one year back AT THE SAME PERIOD, `growth_bases` agreeing with `quarters`, a uniform cadence, the FY ladder), the four legal `fmt` values and polarity, the ≤5 caps, foreign `TICKER_ID` rows in the four indexed arrays, per-code target-period coverage, bucket order and future dates, mixed 1H/2Q labels, price-basis declaration on a non-USD issuer, `absent_confirmed` entries that still have data, and print ordering/future dates. Optionally pass `metricset_input.json` for the `sample`/`size` evidence checks — those fields live on the resolver's INPUT, so they are invisible from `input.json` |
 | `6` | **wrong listing** — `meta.ticker` carries an exchange suffix whose market prices in one currency while the fetched price series is in another, i.e. `search_tickerid` resolved a DIFFERENT LISTING than the one requested | it does this silently and still reports `success`: a local code can return its US ADR on a fuzzy match, with no `exchange` field in the response to catch it and `region` no help. The substitute prices in a different currency from the fundamentals it serves, so every per-share and valuation figure is out by the FX cross in a document that looks entirely normal. Re-resolve with the local code AND its suffix and verify by the DATA's currency, not the symbol; or build the ADR deliberately, with `meta.ticker` set to the ADR symbol so the check passes honestly |
 | `7` | **no consensus at this cadence** — not one metricset row has a consensus estimate for `meta.quarters.target_q` | seen on issuers that carry quarterly ACTUALS but only half-yearly and annual ESTIMATES: the call returns `data:[]` — an empty result, not an error — for a quarterly period. The refusal names the cadence that DOES have coverage; rebuild `meta.quarters` and `meta.growth_bases` on it and say so in the footer. Without the refusal the run would build a blank consensus column, no beat history, and completeness warnings chasing estimates that do not exist. A document where SOME rows lack a target-quarter estimate is normal and still builds; only a TOTAL absence refuses |
 | `5` | **scope** — the target period has already reported (actuals exist for BOTH the top line and the profit line) | this skill builds a PREVIEW; use `earnings-review` for the post-print grid, `earnings-wrap` for the narrative, `earnings-flash-skill` for a quick read. If the quarter has NOT reported, the actuals are a mislabelled restatement: fix `meta.quarters.target_q` or the actuals fetch |

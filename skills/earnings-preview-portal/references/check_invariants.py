@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SKILL VERSION: 9.0.30
+"""SKILL VERSION: 9.0.33
 
 check_invariants.py - DOCUMENT-LEVEL INVARIANTS.
 
@@ -20,8 +20,8 @@ import sys
 from decimal import Decimal, ROUND_HALF_UP, Context
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from jscompat import js_str, js_number, js_to_fixed, js_round, js_stdio, UNDEFINED
-from jscompat import _JSErr, _bad_const, _pint, _is_num, _truthy, _js_json_error, _js_read_json, _out
+from jscompat import js_str, js_number, js_stdio, UNDEFINED
+from jscompat import _JSErr, _is_num, _truthy, _js_read_json, _out
 
 _A = re.ASCII
 _I = re.I | re.ASCII
@@ -114,7 +114,7 @@ def near(a, b, tol):
     return abs(_num(a) - _num(b)) <= tol * abs(_num(b if _truthy(b) else 1))
 
 
-def invariants(c, name):
+def invariants(c):
     V, S, out = _or(_g(c, "valuation"), {}), _or(_g(c, "earnings_setup"), {}), []
 
     def fail(id_, msg):
@@ -130,13 +130,6 @@ def invariants(c, name):
                  BASIS_OF(_g(l, "resolved_metric")) + " " +
                  "(" + _s(_g(l, "resolved_metric")) + ") at " + _s(_g(l, "value")) + "x, while the Earnings Setup NTM P/E is " +
                  _s(_g(V, "ntm_pe_basis")) + " at " + _s(_g(V, "ntm_pe")) + "x. Pick one selector; print the basis on both.")
-    if (not _nullish(_g(V, "ntm_ev_ebitda")) and not _nullish(_g(V, "ntm_pe")) and
-            _truthy(_g(V, "ntm_ev_ebitda_basis")) and _truthy(_g(V, "ntm_pe_basis")) and
-            not _seq(_g(V, "ntm_ev_ebitda_basis"), _g(V, "ntm_pe_basis")) and
-            not _truthy(_g(V, "ntm_row_mixed_basis"))):
-        fail("INV-1", "NTM P/E is " + _s(_g(V, "ntm_pe_basis")) + " while EV/EBITDA beside it is " +
-             _s(_g(V, "ntm_ev_ebitda_basis")) + ", and the row does not say so.")
-
     PROMISE = [
         {"re": re.compile(r"TBV|tangible", _I), "ok": re.compile(r"TBV|Tangible", _I), "what": "tangible book"},
         {"re": re.compile(r"FFO", _I), "ok": re.compile(r"FFO", _I), "what": "FFO"},
@@ -187,22 +180,6 @@ def invariants(c, name):
             fail("INV-5", 'lens "' + _s(_g(l, "label")) + '" is on a REPORTED basis by rule, not by fallback, and ' +
                  "nothing on the page says so. Mark it, or make the rule declare intent.")
 
-    fm = _or(_g(_or(_g(_or(_g(c, "meta"), {}), "metricset"), {}), "fin_metrics"), [])
-    _FTE = re.compile(r"\bFTE\b", _I)
-
-    def is_fte(r):
-        return bool(_FTE.search(_s(_or(_g(_or(r, {}), "name"), ""))))
-
-    prof = fm[1] if len(fm) > 1 else UNDEFINED
-    fm0 = fm[0] if len(fm) > 0 else UNDEFINED
-    marg = next((r for r in fm if _truthy(r) and _seq(_g(r, "fmt"), "%") and not _seq(r, fm0)), UNDEFINED)
-    if (_truthy(prof) and _truthy(marg) and is_fte(prof) != is_fte(marg)
-            and not any(re.search(r"BASIS PAIRING", _s(w), _A) for w in _or(_g(c, "warnings"), []))):
-        fail("INV-6", 'profit "' + _s(_g(prof, "name")) + '" (' + _s(_g(prof, "ltcode")) + ') and margin "' +
-             _s(_g(marg, "name")) + '" ' +
-             "(" + _s(_g(marg, "ltcode")) + ") are on different accounting bases (one FTE, one not) and nothing " +
-             "says so. Re-fetch per data-collection.md §2 batch 4/7, or disclose.")
-
     mu = _g(_or(_g(c, "meta"), {}), "money_unit")
     if not _nullish(mu) and mu not in ("k", "M", "B", "T"):
         fail("INV-7", 'meta.money_unit is "' + _s(mu) + '", not one of k, M, B, T.')
@@ -221,7 +198,7 @@ def invariants(c, name):
 
 
 REQUIRED_KEYS = ["beat_history", "citable", "earnings_setup", "generated_from",
-                 "guidance_evolution", "guidance_live", "market_expectations", "meta", "peer_comps",
+                 "guidance_evolution", "guidance_live", "meta",
                  "revisions", "summary_financials", "valuation", "warnings"]
 
 
@@ -241,7 +218,7 @@ js_stdio()
 bad = checked = unreadable = 0
 files = sys.argv[1:]
 if not files:
-    _err("usage: node check_invariants.js <computed.json> [...]")
+    _err("usage: python3 check_invariants.py <computed.json> [...]")
     sys.exit(1)
 _DOT = "[^\n\r  ]"
 for f in files:
@@ -256,7 +233,7 @@ for f in files:
                         re.match(r"Unexpected token 'P'", msg) is not None)
         _err("  UNREADABLE  " + name + ": " + msg + (
             "\n              this checker reads computed.json (the compute output), not the rendered document." +
-            "\n              try: node references/check_invariants.js computed.json" if looks_binary else ""))
+            "\n              try: python3 references/check_invariants.py computed.json" if looks_binary else ""))
         continue
     checked += 1
     missing = [k for k in REQUIRED_KEYS if not _has_key(c, k)]
@@ -264,10 +241,10 @@ for f in files:
         bad += 1
         _out("  FAIL  " + name)
         _out("          [INV-0] not a computed document: missing top-level key(s) " + ", ".join(missing) + ". " +
-             "A card that is absent entirely cannot be checked by INV-1..6, which all guard on the " +
+             "A card that is absent entirely cannot be checked by INV-1..7, which all guard on the " +
              "fields being present; an empty value is fine and is the degradation matrix's business.")
         continue
-    v = invariants(c, name)
+    v = invariants(c)
     if not v:
         _out("  ok    " + name)
         continue

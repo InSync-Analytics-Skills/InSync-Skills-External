@@ -32,7 +32,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from jscompat import js_str, js_keys, js_stdio, UNDEFINED
-from jscompat import _JSErr, _bad_const, _pint, _is_num, _truthy, _js_json_error, _js_read_json, _exit, _out
+from jscompat import _JSErr, _bad_const, _pint, _is_num, _truthy, _js_read_json, _exit, _out
 from reply_refs import prepare_metricset_input, ReplyRefError
 
 _A = re.ASCII
@@ -79,7 +79,7 @@ def _err(s):
 js_stdio()
 in_path = sys.argv[1] if len(sys.argv) > 1 else ""
 if not in_path:
-    _err("usage: node validate_metricset_input.js <metricset_input.json>")
+    _err("usage: python3 validate_metricset_input.py <metricset_input.json>")
     _exit(2)
 try:
     D = _js_read_json(in_path)
@@ -203,9 +203,7 @@ for _f in _groups:
     if not _overlap:
         continue
     _in = [x for x in _mk if str(x["band"]) == _overlap[0]]
-    _o = next((x for x in _in if x["suf"] != _in[0]["suf"]), None)
-    if _o is None:
-        continue
+    _o = next(x for x in _in if x["suf"] != _in[0]["suf"])
     warnings.append('W2 MIXED SCALE: within fmt "' + _f + '", candidate rows mix scale suffixes (' + ", ".join(_sufs) +
                     ') while their `size` values sit in the SAME magnitude band - e.g. "' + _s(_g(_in[0]["r"], "name")) +
                     '" sample ' + _s(_g(_in[0]["r"], "sample")) + " size " + _s(_g(_in[0]["r"], "size")) + ' against "' +

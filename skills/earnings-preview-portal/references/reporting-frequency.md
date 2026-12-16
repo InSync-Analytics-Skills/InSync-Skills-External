@@ -15,7 +15,7 @@ year). Both now run, but the differences are yours to handle:
 | Sequential sub-row label | `Q/Q Growth` | `H/H Growth` | `Seq. Growth` |
 | `meta.prints` realistic depth | 6 quarters | 3 years | 6 years |
 
-- `periodRank` and the frequency detector understand all three forms; the sequential
+- `period_rank` and the frequency detector understand all three forms; the sequential
   sub-row is relabelled automatically from `meta.quarters.target_q`.
 - **`py_q` and `prior_q` must be DIFFERENT periods.** For a half-yearly filer targeting
   `1H26` they are `1H25` and `2H25`, NOT both `2H25`. If they collapse, the two columns

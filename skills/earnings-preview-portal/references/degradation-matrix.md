@@ -7,7 +7,7 @@ call. The document degrades and says so; it never refuses and never invents.
 |---|---|
 | No `top_kpi` universe | `kpi_rank.py` rule (sector list topped up from the segment ranking, else segment ranking), then financials-only. NEVER a refusal; Step 0 governs. |
 | Company gives no guidance | guide columns and cells are conditional — an all-dash guide column is dropped entirely. A column opens only where a cell can actually be filled. |
-| Missing adjusted metric | GAAP with an asterisk. |
+| Missing adjusted metric | GAAP, labelled "(rep.)". |
 | Mis-scaled consensus vintage | null + WARN (sanity band 0.4–2.5× actual). |
 | Guided item with no Summary Financials row | commentary only, no evolution block — and the omission is disclosed in the note the renderer keeps even when the card is dropped. |
 | No consensus published for a line | Consensus / vs-Cons rows auto-hide. |

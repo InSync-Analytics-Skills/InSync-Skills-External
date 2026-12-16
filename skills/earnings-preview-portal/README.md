@@ -1,6 +1,6 @@
 # Earnings Preview Portal
 
-**Version 9.0.30**
+**Version 9.0.33**
 
 Builds a buy-side **Earnings Preview** for a quarter a company has **not yet reported** —
 what the setup looks like going into the print, and where the risk sits versus what the
@@ -22,7 +22,7 @@ Street is carrying.
 
 There is **no HTML portal**; no environment produces one.
 `render_docx.py` builds the `.docx` with zero dependencies everywhere, claude.ai
-included. Runs are **never overwritten**: the renderer scans the output folder and writes
+included. Runs are **never overwritten**: the model checks the output folder and names the file
 `vN+1`, preserving the audit trail.
 
 Default output folder is `outputs/` under the current working directory (created if
@@ -93,7 +93,7 @@ from the MCP-resolved metric set — never chosen by hand, never substituted, ca
 financial metrics and five operating KPIs.
 
 The run degrades rather than guesses: no guidance company drops the guide columns, a
-missing adjusted metric falls back to GAAP with an asterisk, a mis-scaled consensus
+missing adjusted metric falls back to GAAP labelled "(rep.)", a mis-scaled consensus
 vintage becomes a null plus a warning, an unestimated line auto-hides its consensus rows.
 It stops for only two reasons — an ambiguous ticker, or a ticker with no financial spine
 in the MCP.

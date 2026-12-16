@@ -19,7 +19,7 @@ input.json contract (see references/pipeline-contracts.md):
 
 JS-emulation helpers private to this file (the shared jscompat.py is not edited):
   _S  String(x)        _t  JS truthiness      _g  property read (missing key -> UNDEFINED)
-  _n  ToNumber         _div/_mul/_sub/_pow  JS arithmetic (null -> 0, x/0 -> Infinity)
+  _n  ToNumber         _div/_mul/_sub  JS arithmetic (null -> 0, x/0 -> Infinity)
   _lt/_le/_gt/_ge  abstract relational comparison (string vs number vs null)
   _seq  strict equality  _join  Array.join (null/undefined -> '')
   _rx  a JS regex source compiled with JS semantics (\\s, '.', '$', ASCII \\b\\d\\w, /i)
@@ -121,23 +121,6 @@ def _div(a, b):
             return NaN
         neg = (a < 0) != (math.copysign(1.0, b) < 0)
         return -INF if neg else INF
-
-
-def _pow(a, b):
-    a, b = float(_n(a)), float(_n(b))
-    if b != b or a != a:
-        return NaN if b != 0 else 1.0
-    if a < 0 and b != int(b):
-        return NaN
-    try:
-        r = a ** b
-    except OverflowError:
-        return INF
-    except ZeroDivisionError:
-        return INF
-    if isinstance(r, complex):
-        return NaN
-    return r
 
 
 def _sign(x):
@@ -522,11 +505,10 @@ def parse_parts(raw):
 
 
 LETTER_M, LETTER_ABS = {}, {}
-RECORD_LETTERS = True
 
 
 def _note_letter(book, p, v):
-    if RECORD_LETTERS and p.get('letter') is not None and not p['pct'] and _num_is_finite(v):
+    if p.get('letter') is not None and not p['pct'] and _num_is_finite(v):
         book[v] = p['letter']
 
 
@@ -580,8 +562,7 @@ def extract_rows(node, out=None):
     return out
 
 
-US_REGIONS = {'US', 'USA', 'UNITED STATES', 'UNITED STATES OF AMERICA'}
-US_COUNTRIES = {'US', 'USA', 'UNITED STATES', 'UNITED STATES OF AMERICA'}
+US_NAMES = {'US', 'USA', 'UNITED STATES', 'UNITED STATES OF AMERICA'}
 
 
 def company_is_us(meta):
@@ -590,11 +571,11 @@ def company_is_us(meta):
     True / False, or None when nothing was recorded (then the US form prints)."""
     meta = meta if isinstance(meta, dict) else {}
     ident = meta.get('identity') if isinstance(meta.get('identity'), dict) else {}
-    for key, ok in (('country', US_COUNTRIES), ('region', US_REGIONS)):
+    for key in ('country', 'region'):
         for src in (meta, ident):
             v = src.get(key)
             if isinstance(v, str) and v.strip():
-                return v.strip().upper() in ok
+                return v.strip().upper() in US_NAMES
     return None
 
 
@@ -749,14 +730,6 @@ def _as_printed(cur, base, fmt, unit):
 
 def _is_money_fmt(fmt):
     return not (fmt == '%' or fmt == '$' or fmt == '#')
-
-
-def median(arr):
-    v = js_cmp_sort([x for x in arr if x is not None and _fin(x)], lambda a, b: _sub(a, b))
-    if not v:
-        return None
-    m = len(v) // 2
-    return v[m] if len(v) % 2 else _div(v[m - 1] + v[m], 2)
 
 
 def mean(arr):
@@ -1025,7 +998,7 @@ def main(forced_units=None):
     in_path = argv[0] if len(argv) > 0 else U
     out_path = argv[1] if len(argv) > 1 else U
     if not _t(in_path) or not _t(out_path):
-        _err('usage: node compute_portal.js <input.json> <computed.json>')
+        _err('usage: python3 compute_portal.py <input.json> <computed.json>')
         raise _Exit(1)
     try:
         try:
@@ -1074,7 +1047,7 @@ def main(forced_units=None):
     need = [
         ['meta', meta, 'the whole calendar, metric set and bucket contract (Step 2)'],
         ['mcp', mcp, 'every fetched row (Step 1)'],
-        ['meta.metricset', ms_, 'which 4 financial metrics and 5 KPIs the document covers - name the metricset.json file from Step 0'],
+        ['meta.metricset', ms_, 'which financial metrics (up to 5) and KPIs (up to 5) the document covers - name the metricset.json file from Step 0'],
         ['meta.metricset.fin_metrics', _and(meta, lambda: _and(_g(meta, 'metricset'), lambda: _g(_g(meta, 'metricset'), 'fin_metrics'))), 'the Key Financial Metrics rows, top line FIRST (Step 0)'],
         ['meta.quarters', _and(meta, lambda: _g(meta, 'quarters')), 'py_q / prior_q / target_q / next_q, which name every column (Step 2)'],
         ['meta.fiscal', _and(meta, lambda: _g(meta, 'fiscal')), 'fy_prev / fy0 / fy1, which name the annual columns (Step 2)'],
@@ -1552,18 +1525,6 @@ def main(forced_units=None):
              _S(prep) + '), so the masthead invites the reader to a call that has already happened. ' +
              'Re-fetch get_call_date for the next period, or correct meta.prepared.')
 
-    est_rows = extract_rows(_or(_g(mcp, 'estimates_latest'), [])) + extract_rows(_or(_g(mcp, 'revision_series'), []))
-    if not est_rows:
-        warn('[NO CONSENSUS] InSync returned NO estimate rows for ANY metricset code. A preview ' +
-             'grades the coming print against consensus, so the target-period column will be entirely ' +
-             'blank. Re-fetch get_estimates; if it is genuinely empty, this ticker has no sell-side ' +
-             'coverage in InSync and a preview portal should NOT be delivered for it.')
-    else:
-        tq2 = _S(_g(meta['quarters'], 'target_q'))
-        if not any(_S(_g(r, 'FISCALPERIOD')) == tq2 for r in est_rows):
-            warn('[NO CONSENSUS] no estimate row for the TARGET period ' + tq2 + ' on any metricset ' +
-                 'code - the whole consensus column renders blank. Re-fetch before delivering.')
-
     px = latest_of(mkt.get(tid))
     yr = _or(mkt_yr.get(tid, U), {})
     px_ccy = None
@@ -1879,7 +1840,7 @@ def main(forced_units=None):
     d30 = _or(mkt30.get(tid, U), [])
     setup = None
     if len(d30) >= 2:
-        first, last = d30[0], d30[-1]
+        last = d30[-1]
         _cut30 = _add_days_iso(last['date'], -30)
         w30 = [p for p in d30 if _ge(p['date'], _cut30)] or d30
         lo, hi_vol = w30[0], w30[0]
@@ -2065,15 +2026,13 @@ def main(forced_units=None):
     period_of = {'py_q': _g(Q, 'py_q'), 'prior_q': _g(Q, 'prior_q'), 'target_q': _g(Q, 'target_q'), 'next_q': _g(Q, 'next_q'),
                  'fy_prev': _g(FY, 'fy_prev'), 'fy0': _g(FY, 'fy0'), 'fy1': _g(FY, 'fy1')}
     ALLKEYS = ['py_q', 'prior_q', 'target_q', 'next_q', 'fy_prev', 'fy0', 'fy1']
-    YY_BOTH, QQ_BOTH = ['target_q', 'fy0', 'fy1'], ['target_q', 'next_q']
     QKEYS = ['py_q', 'prior_q', 'target_q', 'next_q']
 
-    def db_cells(dcode, fallback, keys=None, both=()):
+    def db_cells(dcode, fallback, keys=None):
         o, any_ = {}, False
         for k in (keys or ALLKEYS):
             dv = derived(dcode, period_of[k])
-            fb0 = fallback.get(k, U) if isinstance(fallback, dict) else U
-            if dv is not None and not (k in both and fb0 is not None and fb0 is not U):
+            if dv is not None:
                 o[k] = dv
             else:
                 fb = fallback.get(k, U) if (_t(fallback) and isinstance(fallback, dict)) else U
@@ -2085,20 +2044,24 @@ def main(forced_units=None):
     def gate_derived(dcode, cells, keys=None):
         if not _t(cells) or cells.get('target_q', U) is None or cells.get('target_q', U) is U:
             return
-        miss = [k for k in (keys or ['py_q', 'prior_q', 'fy_prev']) if cells.get(k, U) is None or cells.get(k, U) is U]
-        if miss:
-            cgap([dcode], 'derived "' + _S(_or(d_name.get(_S(dcode), U), dcode)) + '": cells missing for ' +
-                 _join([period_of[k] for k in miss], ', ') + ' -> fetch ' + _S(dcode) + ' actuals/estimates for those periods')
+        ks = keys or ALLKEYS
+        hist = [k for k in ks if k in ('py_q', 'prior_q', 'fy_prev') and derived(dcode, period_of[k]) is None]
+        fwd = [k for k in ks if k in ('target_q', 'next_q', 'fy0', 'fy1') and derived(dcode, period_of[k]) is None]
+        if hist:
+            cgap([dcode], 'derived "' + _S(_or(d_name.get(_S(dcode), U), dcode)) + '": InSync cells missing for ' +
+                 _join([period_of[k] for k in hist], ', ') + ' -> fetch ' + _S(dcode) + ' actuals for those periods')
+        if fwd:
+            warn('[derived] "' + _S(_or(d_name.get(_S(dcode), U), dcode)) + '" (' + _S(dcode) + '): no InSync value for ' +
+                 _join([period_of[k] for k in fwd], ', ') + ', so those cells are calculated from the levels. ' +
+                 'Fetch ' + _S(dcode) + ' estimates for those periods if they were not requested; keep the calculated cells only when InSync returns nothing.')
     for pair in [x for x in [[REV, sf['growth']['revenue']], [EPS, sf['growth']['eps']] if _t(EPS) else None] if _t(x)]:
         code, g = pair
-        if not _t(g):
-            continue
         if has_derived(_S(code) + '-Y'):
-            g['yy'] = _or(db_cells(_S(code) + '-Y', g['yy'], None, YY_BOTH), g['yy'])
+            g['yy'] = _or(db_cells(_S(code) + '-Y', g['yy']), g['yy'])
             gate_derived(_S(code) + '-Y', g['yy'])
         if has_derived(_S(code) + '-Q'):
-            g['qq'] = _or(db_cells(_S(code) + '-Q', g['qq'], QKEYS, QQ_BOTH), g['qq'])
-            gate_derived(_S(code) + '-Q', g['qq'], ['py_q', 'prior_q'])
+            g['qq'] = _or(db_cells(_S(code) + '-Q', g['qq'], QKEYS), g['qq'])
+            gate_derived(_S(code) + '-Q', g['qq'], QKEYS)
 
     COLKEYS = ['py_q', 'prior_q', 'target_q', 'next_q', 'fy_prev', 'fy0', 'fy1']
     rev_row_ref = next((r for r in sf['rows'] if _seq(r['ltcode'], REV)), U)
@@ -2162,11 +2125,11 @@ def main(forced_units=None):
                  _join(missing_bases, ', ') + ' -> fetch actuals for ' + _S(r['ltcode']) + ' in those periods')
         lt = _S(r['ltcode'])
         if has_derived(lt + '-Y'):
-            gr['yy'] = _or(db_cells(lt + '-Y', gr['yy'], None, YY_BOTH), gr['yy'])
+            gr['yy'] = _or(db_cells(lt + '-Y', gr['yy']), gr['yy'])
             gate_derived(lt + '-Y', gr['yy'])
         if has_derived(lt + '-Q'):
-            gr['qq'] = _or(db_cells(lt + '-Q', gr['qq'], QKEYS, QQ_BOTH), gr['qq'])
-            gate_derived(lt + '-Q', gr['qq'], ['py_q', 'prior_q'])
+            gr['qq'] = _or(db_cells(lt + '-Q', gr['qq'], QKEYS), gr['qq'])
+            gate_derived(lt + '-Q', gr['qq'], QKEYS)
 
         def nm_flags(cells, keys):
             out = {}
@@ -2199,7 +2162,7 @@ def main(forced_units=None):
                              _trim(x['name']).lower().startswith(prefix)), U) if prefix else None
             if _t(pair_row):
                 mg_computed = ratio_cells(r, pair_row)
-        mg = _or(db_cells(lt + '-M', mg_computed, None, ALLKEYS), mg_computed) if m_is_margin else mg_computed
+        mg = _or(db_cells(lt + '-M', mg_computed), mg_computed) if m_is_margin else mg_computed
         if _t(mg):
             subs.append({'label': 'Margin', 'kind': 'pct', 'cells': mg})
             if m_is_margin:
@@ -2214,7 +2177,7 @@ def main(forced_units=None):
         if (_t(rev_row_ref) and not _seq(r['ltcode'], REV) and row_pct_rev(r) and
                 ((_seq(r['fmt'], '$M') and row_is_flow(r)) or m_is_pct_rev)):
             pc_computed = ratio_cells(r, rev_row_ref)
-            pc = _or(db_cells(lt + '-M', pc_computed, None, ALLKEYS), pc_computed) if m_is_pct_rev else (pc_computed if _seq(r['fmt'], '$M') else None)
+            pc = _or(db_cells(lt + '-M', pc_computed), pc_computed) if m_is_pct_rev else (pc_computed if _seq(r['fmt'], '$M') else None)
             has_margin = any(_test('^Margin', _S(_or(s.get('label', U), '')), 'i') for s in subs) or _t(mg)
             RATIO_CAP, QCOLS = 250, ['py_q', 'prior_q', 'target_q', 'next_q']
             pc_vals = [v for v in (pc.get(k, U) for k in COLKEYS) if _num_is_finite(v)] if _t(pc) else []
@@ -2309,7 +2272,7 @@ def main(forced_units=None):
             c = db_cells(lt + '-Q', grf['qq'], QKEYS)
             if _t(c):
                 subs.append({'label': SEQ_LABEL, 'kind': 'growth', 'cells': c})
-                gate_derived(lt + '-Q', c, ['py_q', 'prior_q'])
+                gate_derived(lt + '-Q', c, QKEYS)
         if has_derived(lt + '-M'):
             mn = _or(d_name.get(lt + '-M', U), '')
             m_label = '% of Total Revenue' if _test('^%\\s*Rev', mn, 'i') else 'Margin'
@@ -2345,21 +2308,6 @@ def main(forced_units=None):
              'an improvement even though the percentage cannot say so.')
     bare_row_check()
 
-    ECOLS = [['target_q', _g(Q, 'target_q')], ['next_q', _g(Q, 'next_q')], ['fy0', _g(FY, 'fy0')], ['fy1', _g(FY, 'fy1')]]
-    thin_rows = []
-    for r in sf['rows']:
-        thin = []
-        for key, fp in ECOLS:
-            if r.get(key, U) is None or r.get(key, U) is U:
-                continue
-            row = latest_est_row(r['ltcode'], fp)
-            b = row['brokers'] if row else None
-            if b is not None and b is not U and _le(b, 2):
-                thin.append(_S(fp) + ' (' + _S(b) + ')')
-        if thin:
-            r['thin_cells'] = thin
-            thin_rows.append(_S(r['name']) + ' [' + _S(r['ltcode']) + ']: ' + ', '.join(thin))
-
     V = valuation
 
     def row_at(pred, col):
@@ -2371,8 +2319,6 @@ def main(forced_units=None):
     ebitda = row_at(lambda r: r['group'] == 'fin' and _seq(r['fmt'], '$M') and _test(EBITDA_RE, _S(_or(r['name'], '')), 'i'), fy0)
     rev_fy0 = _or(row_at(lambda r: _seq(r['ltcode'], sf['rev_ltcode']), fy0),
                   row_at(lambda r: _test(REV_RE, _S(_or(r['name'], '')), 'i'), fy0))
-    if _t(sf['eps_ltcode']):
-        row_at(lambda r: _seq(r['ltcode'], sf['eps_ltcode']), fy0)
     fcf_fy0 = row_at(lambda r: _test('^(free cash flow|FCF)\\b', _S(_or(r['name'], '')), 'i'), fy0)
     mc, ev2 = V['market_cap'], V['ev']
     recompute = {
@@ -2553,7 +2499,6 @@ def main(forced_units=None):
         pre, post, inter, lat = (last_on_or_before(s, b_pre), last_on_or_before(s, b_post),
                                  last_on_or_before(s, b_inter), latest_of(s))
         is_pct = _test('%|Margin', m['name'], 'i') or _seq(m['fmt'], '%')
-        rvals = [x['value'] for x in [pre, post, inter, lat] if x]
         delta, delta_unit, raw_delta = None, None, None
         if post and lat:
             if is_pct:
@@ -2579,11 +2524,6 @@ def main(forced_units=None):
             cgap([m['ltcode'], _S(m['ltcode']) + '|revisions'], 'revisions "' + _S(m['name']) + '" (' + _S(m['ltcode']) + '): latest present but ' + gaps +
                  ' bucket(s) empty -> fetch revision_series for ' + _S(m['ltcode']) + ' | ' + _S(_g(Q, 'target_q')) +
                  ' across updatedate ' + '(prior print -10d .. today), paginate fully')
-        cov = [x for x in [['Pre', pre], ['Post', post], ['Inter-Q', inter], ['latest', lat]]
-               if x[1] and x[1]['brokers'] is not None and x[1]['brokers'] is not U]
-        if len(cov) >= 2:
-            thick = max(v['brokers'] for _nm, v in cov)
-            thin = [x for x in cov if x[1]['brokers'] <= 2 and thick >= max(3, x[1]['brokers'] * 3)]
         rev_vals = [x for x in [pre, post, inter, lat] if x and x['value'] is not None and x['value'] is not U]
         if len(rev_vals) < 2:
             rev_dropped.append(_S(m['name']) + ' (' + _S(m['ltcode']) + ', ' + _S(len(rev_vals)) + ' observation' +
@@ -2703,7 +2643,10 @@ def main(forced_units=None):
             span_txt = _trim(tol[2])
             if base is not None:
                 pct = _exec('^([\\d.]+)\\s*%$', span_txt)
-                span = _div(abs(base) * js_parse_float(pct[1]), 100) if pct else parse_value(span_txt)
+                if pct and _test('%', _S(tol[1])):
+                    span = js_parse_float(pct[1])
+                else:
+                    span = _div(abs(base) * js_parse_float(pct[1]), 100) if pct else parse_value(span_txt)
                 if span is not None:
                     return {'lo': scale(base - abs(span)), 'hi': scale(base + abs(span)),
                             'point': None, 'text': t, 'basis': 'cents' if cents_row else None}
@@ -2778,7 +2721,7 @@ def main(forced_units=None):
             warn('[guidance] "' + _S(g['lineitem']) + '" (' + _S(g['target']) + ') contains a number the parser ' +
                  'could not resolve to a point or a range ("' + _S(P['text']) + '"), so the cell prints the ' +
                  'company wording verbatim and NO figure enters the grid. That is the safe outcome; if ' +
-                 'this wording is common for the issuer, extend parseGuide rather than hand-editing.')
+                 'this wording is common for the issuer, extend parse_guide rather than hand-editing.')
 
     def period_rank(p):
         s = _S(p)
@@ -2899,7 +2842,7 @@ def main(forced_units=None):
 
         def same(a, b):
             return len(a) == len(b) and _t(subset(a, b)) and _t(subset(b, a))
-        g_fmt = '%' if (_t(_and(g['parsed'], lambda: g['parsed'].get('unit', U) == '%')) or _test('%', _S(g['lineitem']))) else None
+        g_fmt = '%' if _test('%', _S(g['lineitem'])) else None
 
         def _cand(r):
             rt = toks(r['name'])
@@ -2914,7 +2857,7 @@ def main(forced_units=None):
         if len(cands) != 1:
             continue
         hits2.append({'code': g['ltcode'], 'item': g['lineitem'], 'row': cands[0]['name'], 'rowCode': cands[0]['ltcode'],
-                      'text': _or(_or(_and(g['parsed'], lambda: g['parsed']['text']), g.get('text', U)), '')})
+                      'text': _or(_and(g['parsed'], lambda: g['parsed']['text']), '')})
     if hits2:
         warn('[guidance] SAME CONCEPT, DIFFERENT LTCODE - ' + _S(len(hits2)) + ' live guide(s) name a ' +
              'concept a Summary Financials row already carries, under a different code, so the guide ' +
@@ -2939,7 +2882,7 @@ def main(forced_units=None):
              '`guided_ltcodes` is a TIEBREAK - it re-ranks rows the Step 0.2 search_lineitem batches ' +
              'already returned, and can do nothing for a code none of them found. If the code is ' +
              'absent, add a query that reaches it to the Step 0.2 batches and re-probe. (2) then pass ' +
-             '`guided_ltcodes` to resolve_metricset.js and re-run, and the guided margin wins the slot. ' +
+             '`guided_ltcodes` to resolve_metricset.py and re-run, and the guided margin wins the slot. ' +
              '(3) if the guided margin is an EXPENSE RATIO or a narrow component (a "% Revenue - G&A", ' +
              'a "Margin - Property Expense") do NEITHER: promoting it would displace the headline ' +
              'margin with something less informative. Disclose the guide in prose as a guidance-only ' +
@@ -2965,12 +2908,23 @@ def main(forced_units=None):
             pq, pcd = _g(p, 'q'), _g(p, 'call_date')
             g = next((x for x in guides if _seq(x['ltcode'], item['ltcode']) and _seq(x['target'], pq)), U)
             if y_base:
+                own_snap = snaps.get(_S(item['ltcode']) + '|' + _S(pq))
+                own_cons = _or(last_on_or_before(own_snap, pcd), latest_of(own_snap)) if _t(own_snap) else None
+                own_a = derived(item['ltcode'], pq)
+                if own_a is None:
+                    own_a = actual(item['ltcode'], pq)
                 py_snap = snaps.get(y_base + '|' + _S(pq))
                 base_cons = _or(last_on_or_before(py_snap, pcd), latest_of(py_snap)) if _t(py_snap) else None
                 prev_yr = actual(y_base, prior_year_of(pq))
-                cons = {'value': _round(pct_change(base_cons['value'], prev_yr), 1)} if (base_cons and prev_yr is not None) else None
-                a = _round(pct_change(actual(y_base, pq), prev_yr), 1) if (actual(y_base, pq) is not None and prev_yr is not None) else None
-                if prev_yr is None and (base_cons or actual(y_base, pq) is not None):
+                if own_cons:
+                    cons = {'value': own_cons['value']}
+                else:
+                    cons = {'value': _round(pct_change(base_cons['value'], prev_yr), 1)} if (base_cons and prev_yr is not None) else None
+                if own_a is not None:
+                    a = own_a
+                else:
+                    a = _round(pct_change(actual(y_base, pq), prev_yr), 1) if (actual(y_base, pq) is not None and prev_yr is not None) else None
+                if prev_yr is None and ((base_cons and not own_cons) or (actual(y_base, pq) is not None and own_a is None)):
                     py_gaps.append(prior_year_of(pq))
             else:
                 snap_s = snaps.get(_S(item['ltcode']) + '|' + _S(pq))
@@ -2990,8 +2944,14 @@ def main(forced_units=None):
                             if (a is not None and cons and cv is not None) else None)
             })
         lg = next((x for x in live_target_q if _seq(x['ltcode'], item['ltcode'])), U)
-        setup_cons = _round(pct_change(latest_est(y_base, _g(Q, 'target_q')), actual(y_base, _g(Q, 'py_q'))), 1) \
-            if y_base else latest_est(item['ltcode'], _g(Q, 'target_q'))
+        if y_base:
+            setup_cons = latest_est(item['ltcode'], _g(Q, 'target_q'))
+            if setup_cons is None:
+                setup_cons = derived(item['ltcode'], _g(Q, 'target_q'))
+            if setup_cons is None:
+                setup_cons = _round(pct_change(latest_est(y_base, _g(Q, 'target_q')), actual(y_base, _g(Q, 'py_q'))), 1)
+        else:
+            setup_cons = latest_est(item['ltcode'], _g(Q, 'target_q'))
         block['cols'].append({
             'q': _S(_g(Q, 'target_q')) + 'E',
             'guide_hi': (lg['parsed']['hi'] if lg['parsed']['hi'] is not None else lg['parsed']['point']) if _t(lg) else None,
@@ -3265,7 +3225,7 @@ def main(forced_units=None):
             why = cr.get(ck, U)
             if not _t(why) or not _t(cs) or ac is None or ac is U:
                 continue
-            if _test('^no pre-print consensus$', why) or _test('^thin mark, not a consensus$', why):
+            if _test('^no pre-print consensus$', why):
                 continue
             if _test('^incoherent', why):
                 warn('[beat] ' + _S(p2['q']) + ' ' + _S(lbl) + ': the pre-print vintage is NOT INTERNALLY COHERENT (' +
@@ -3355,113 +3315,6 @@ def main(forced_units=None):
     beat['kpi1_name'] = _g(beat_kpi, 'name') if beat_kpi is not None else None
     beat['kpi1_polarity'] = _or(_g(beat_kpi, 'polarity'), 'higher') if beat_kpi is not None else None
     beat['kpi1_ltcode'] = BK
-
-    P = _or(_g(MS, 'peer_ids'), {})
-    peer_t = js_keys(P) if isinstance(P, dict) else ([_S(i) for i in range(len(P))] if isinstance(P, list) else [])
-    pm = _or(_g(mcp, 'peers'), {})
-    p_mkt = index_market(extract_rows(_or(_g(pm, 'market_current'), [])))
-    p_yr = index_market_summary(extract_rows(_or(_g(pm, 'market_yr'), [])))
-    v_ntm = index_valuation(extract_rows(_or(_g(pm, 'val_ntm'), [])))
-    v_stm = index_valuation(extract_rows(_or(_g(pm, 'val_stm'), [])))
-    cal_rows = extract_rows(_or(_g(pm, 'cal_rev'), [])) + extract_rows(_or(_g(pm, 'cal_rev_actual'), [])) + \
-        extract_rows(_or(_g(pm, 'cal_fcf'), []))
-    cal = {}
-    for r in cal_rows:
-        if not _t(_g(r, 'LTCODE')) or not _t(_g(r, 'CALENDARIZED_FISCALPERIOD')):
-            continue
-        cfp = r['CALENDARIZED_FISCALPERIOD']
-        if not isinstance(cfp, str):
-            raise TypeError('r.CALENDARIZED_FISCALPERIOD.replace is not a function')
-        cal[_S(_g(r, 'TICKER_ID')) + '|' + _S(r['LTCODE']) + '|' + cfp.replace('CY-', '', 1)] = parse_value(_g(r, 'VALUE'))
-    gm_fall = index_valuation(extract_rows(_or(_g(pm, 'gm_fallback'), [])))
-    multi_pref = _g(MS, 'multiples')
-    tickers = [{'t': _g(meta, 'ticker'), 'id': tid, 'subject': True}] + \
-        [{'t': t, 'id': _S(P[t] if isinstance(P, dict) else P[int(t)]), 'subject': False} for t in peer_t]
-
-    def peer_row(o):
-        last_pt = _or(latest_of(p_mkt.get(o['id'])), px if o['subject'] else None)
-        y = _or(p_yr.get(o['id'], U), yr if o['subject'] else {})
-        cy0, cy1, cyp = _g(FY, 'fy0'), _g(FY, 'fy1'), _g(FY, 'fy_prev')
-        ck = o['id'] + '|' + _S(REV) + '|'
-        g26 = pct_change(cal.get(ck + _S(cy0), U), cal.get(ck + _S(cyp), U))
-        g27 = pct_change(cal.get(ck + _S(cy1), U), cal.get(ck + _S(cy0), U))
-        gm_adj, gm_gaap = v_ntm.get(o['id'] + '|Gross_Margin_Adj', U), gm_fall.get(o['id'] + '|Gross_Margin', U)
-
-        def nm(v):
-            return None if (v is U or v is None or _le(v, 0)) else _round(v, 1)
-
-        def mult(mp):
-            ntm_m = _g(mp, 'ntm_metric')
-            stm_m = _g(mp, 'stm_metric')
-            if not _t(stm_m):
-                if not isinstance(ntm_m, str):
-                    raise TypeError("Cannot read properties of undefined (reading 'replace')")
-                stm_m = ntm_m.replace('_Adj_Ratio', '_Ratio', 1)
-            return {'label': _g(mp, 'label'),
-                    'ntm': nm(v_ntm.get(o['id'] + '|' + _S(ntm_m), U)),
-                    'cy1': nm(v_stm.get(o['id'] + '|' + _S(stm_m), U))}
-        gms_adj, gms = v_stm.get(o['id'] + '|Gross_Margin_Adj', U), v_stm.get(o['id'] + '|Gross_Margin', U)
-        em, ems = v_ntm.get(o['id'] + '|EBITDA_Margin', U), v_stm.get(o['id'] + '|EBITDA_Margin', U)
-        return {
-            'ticker': o['t'], 'subject': o['subject'],
-            'price': last_pt['close'] if last_pt else None,
-            'pct_high': _round(pct_change(last_pt['close'], y['max']), 1) if (last_pt and _t(y.get('max', U))) else None,
-            'pct_low': _round(pct_change(last_pt['close'], y['min']), 1) if (last_pt and _t(y.get('min', U))) else None,
-            'mkt_cap': _round(v_ntm.get(o['id'] + '|Market Cap', U), 0), 'ev': _round(v_ntm.get(o['id'] + '|EV', U), 0),
-            'multiples': [mult(mp) for mp in _as_array(multi_pref)],
-            'growth': {'cy0': _round(g26, 0), 'cy1': _round(g27, 0)},
-            'gross_margin': {'v': _round(_mul(gm_adj, 100), 0), 'gaap': False} if gm_adj is not U else
-                            ({'v': _round(_mul(gm_gaap, 100), 0), 'gaap': True} if gm_gaap is not U else None),
-            'ebitda_margin': _round(_mul(em, 100), 0) if em is not U else None,
-            'gross_margin_stm': _round(_mul(gms_adj, 100), 0) if gms_adj is not U else (_round(_mul(gms, 100), 0) if gms is not U else None),
-            'ebitda_margin_stm': _round(_mul(ems, 100), 0) if ems is not U else None
-        }
-    peers = {'order': [_g(m, 'label') for m in _as_array(multi_pref)], 'rows': [peer_row(o) for o in tickers]}
-    peers['stats'] = {
-        'multiples': [{
-            'label': _g(mp, 'label'),
-            'avg_ntm': _round(mean([r['multiples'][i]['ntm'] for r in peers['rows']]), 1),
-            'med_ntm': _round(median([r['multiples'][i]['ntm'] for r in peers['rows']]), 1),
-            'avg_cy1': _round(mean([r['multiples'][i]['cy1'] for r in peers['rows']]), 1),
-            'med_cy1': _round(median([r['multiples'][i]['cy1'] for r in peers['rows']]), 1)
-        } for i, mp in enumerate(_as_array(multi_pref))],
-        'growth': {
-            'avg_cy0': _round(mean([r['growth']['cy0'] for r in peers['rows']]), 0), 'med_cy0': _round(median([r['growth']['cy0'] for r in peers['rows']]), 0),
-            'avg_cy1': _round(mean([r['growth']['cy1'] for r in peers['rows']]), 0), 'med_cy1': _round(median([r['growth']['cy1'] for r in peers['rows']]), 0)
-        }
-    }
-
-    two_yr = []
-    for k in ['revenue', 'ebitda', 'eps', 'kpi1', 'fcf']:
-        code = {'revenue': REV, 'ebitda': _g(_or(fin_m[1] if len(fin_m) > 1 else U, {}), 'ltcode'), 'eps': EPS, 'kpi1': KPI1,
-                'fcf': _or(_g(MS, 'fcf_ltcode'), 'CF_P_110')}[k]
-        if not _t(code):
-            continue
-        a, e0, e1 = actual(code, _g(FY, 'fy_prev')), latest_est(code, _g(FY, 'fy0')), latest_est(code, _g(FY, 'fy1'))
-        two_yr.append({'key': k, 'ltcode': code, 'fy_prev': a, 'fy0': e0, 'fy1': e1,
-                       'g0': _round(pct_change(e0, a), 1), 'g1': _round(pct_change(e1, e0), 1)})
-    irr = None
-    eps_prev, eps_y2 = actual(EPS, _g(FY, 'fy_prev')), latest_est(EPS, _g(FY, 'fy1'))
-    anchor = setup['pe_1yr_avg'] if setup else None
-    price = valuation['price']
-    if eps_y2 is not None and _gt(eps_y2, 0) and _t(anchor) and _t(price):
-        def irr_of(mult_, e):
-            return _round(_mul(_pow(_div(_mul(mult_, e), price), 1 / 2) - 1, 100), 1)
-        req_eps = _round(_div(_mul(price, _pow(1.15, 2)), anchor), 2)
-        mult_axis = [_round(_mul(anchor, s), 1) for s in [0.745, 0.882, 1.0, 1.124, 1.246]]
-        eps_axis = [_round(_mul(eps_y2, s), 2) for s in [1.2, 1.1, 1.0, 0.9, 0.8]]
-        irr = {
-            'anchor_multiple': anchor, 'price': price, 'eps_y2_consensus': eps_y2,
-            'consensus_irr': irr_of(anchor, eps_y2),
-            'required_eps_15': req_eps,
-            'required_vs_cons_pct': _round(pct_change(req_eps, eps_y2), 1),
-            'consensus_cagr': _round((_pow(_div(eps_y2, eps_prev), 1 / 2) - 1) * 100, 1) if _t(eps_prev) else None,
-            'required_cagr': _round((_pow(_div(req_eps, eps_prev), 1 / 2) - 1) * 100, 1) if _t(eps_prev) else None,
-            'multiples_axis': mult_axis, 'eps_axis': eps_axis,
-            'grid': [[irr_of(m, e) for m in mult_axis] for e in eps_axis]
-        }
-    else:
-        warn('[irr] skipped - ' + ('no FY+1 EPS' if eps_y2 is None else ('negative FY+1 EPS (loss-maker)' if _le(eps_y2, 0) else 'no anchor P/E or price')))
 
     def v_(code):
         return latest_est(code, _g(Q, 'target_q'))
@@ -3577,8 +3430,6 @@ def main(forced_units=None):
         for pr in _or(beat['prints'], []):
             for k in ['rev_beat_pct', 'kpi1_beat_pct', 'reaction_pct']:
                 add(pr.get(k, U), 'pct')
-            for k in ['pre', 'post']:
-                add(pr.get(k, U))
         for k in ['avg_rev_beat', 'avg_kpi1_beat', 'avg_reaction']:
             add(beat[k], 'pct')
         add(beat['whisper'])
@@ -3649,7 +3500,7 @@ def main(forced_units=None):
         if is_expr(o['lineitem']) or not _test(FAMILY, o['lineitem'], 'i'):
             continue
         n = norm(o['lineitem'])
-        if not n or len(n.split(' ')) < 1:
+        if not n:
             continue
         row = next((r for r in sf['rows'] if _seq(r['fmt'], '$M') and norm(r['name']) == n and _test(FAMILY, r['name'], 'i')), U)
         if not _t(row) or row['fy0'] is None or row['fy0'] is U:
@@ -3763,12 +3614,11 @@ def main(forced_units=None):
                        'text': g['parsed']['text']} for g in stale_guides],
             'outlook': outlook_rows
         },
-        'peer_comps': peers, 'market_expectations': {'two_year': two_yr, 'irr': irr},
         'warnings': warnings
     }
     js_write(out_path, js_json(computed, 1))
     _log('COMPUTE OK: ' + out_path + ' | rows sf=' + _S(len(sf['rows'])) + ' rev=' + _S(len(revisions['rows'])) +
-         ' evoBlocks=' + _S(len(evolution['blocks'])) + ' peers=' + _S(len(peers['rows'])) + ' warnings=' + _S(len(warnings)))
+         ' evoBlocks=' + _S(len(evolution['blocks'])) + ' warnings=' + _S(len(warnings)))
     for w in warnings:
         _log('WARN ' + w)
 
@@ -3810,12 +3660,6 @@ def _as_list(x):
     if isinstance(x, list):
         return x
     raise TypeError(_S(x) + '.map is not a function')
-
-
-def _as_array(x):
-    if isinstance(x, list):
-        return x
-    raise TypeError("Cannot read properties of " + ('undefined' if x is U else _S(x)) + " (reading 'map')")
 
 
 def _js_min(a, b):

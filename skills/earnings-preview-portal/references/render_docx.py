@@ -7,12 +7,11 @@ Produces a .docx BYTE-IDENTICAL to the earlier JavaScript renderer: raw OOXML pl
 writer (fixed DOS time/date, no compression, no extra fields), so the Word twin is identical
 on every platform with no dependencies. Standard library only, Python 3.9+.
 
-The layout is the LOCKED v11E format (black title band, orange section headings over orange
+The layout is the LOCKED v11E format (white masthead, black section headings over orange
 rules; tables follow InSync PDF house format v1: horizontal rules only, #EDEDED header bands,
 #F5F0E8 zebra, (Estimate)/(Actual) sub-labels; cream callouts with flavor-coloured left
 borders, rows never split, header rows repeat). The logo is read from
-<skill>/assets/insync_logo.png; the chart PNG argument is accepted and ignored (the beat
-chart is a native Word chart part).
+<skill>/assets/insync_logo.png; the beat chart is a native Word chart part.
 
 PORTING RULES. Every value read from computed/narrative JSON goes through G() so a missing key
 is JS `undefined` (UNDEFINED), distinct from JSON null (None) - the renderer branches on that
@@ -33,7 +32,7 @@ import zlib
 from decimal import Decimal, ROUND_HALF_UP, Context
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from jscompat import js_str, js_to_fixed, js_round, js_number, js_stdio, UNDEFINED
+from jscompat import js_str, js_round, js_number, js_stdio, UNDEFINED
 import money_unit as MU
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -342,12 +341,6 @@ def rateDp(values):
     return 2 if nz and max(nz) < 5 else 1
 
 
-def fmtSignedM(n, unit=UNDEFINED):
-    if nn(n) or not jisfinite(n):
-        return MDASH
-    x = jnum(n)
-    return (MINUS if x < 0 else '+') + MU.money_text(abs(x), unit if unit in MU.DIV_M else MONEY_UNIT)
-
 
 def fmtCell(row, v):
     if nn(v) and jt(G(row, 'street_only')):
@@ -527,7 +520,7 @@ def table(rows, grid, o=None):
         pr += '<w:shd w:val="clear" w:color="auto" w:fill="' + o['fill'] + '"/>'
     pr += '<w:tblLayout w:type="fixed"/>'
     body_ = rows
-    if not o.get('noZebra') and not o.get('outerBox') and not o.get('leftAccent'):
+    if not o.get('outerBox') and not o.get('leftAccent'):
         bi = -1
         body_ = []
         for r in rows:
@@ -929,7 +922,6 @@ def thML(l1, l2, w):
 
 body = []
 C = N = V = Q = FY = T = None
-MINOR_LIST = []
 SEQ = 'Q/Q Growth'
 BRAND = {}
 hasLogo = False
@@ -1355,11 +1347,7 @@ def summary():
         growth = G(sf, 'growth')
         if i == 0 and jt(G(growth, 'revenue')):
             rows.extend(growthRows(G(growth, 'revenue'), True, G(r, 'polarity')))
-        epsCode = G(sf, 'eps_ltcode')
-        if not jt(epsCode):
-            epsCode = G(jor(G(jor(G(C, 'meta'), {}), 'metricset'), {}), 'eps_ltcode')
-        isEpsRow = seq(G(r, 'ltcode'), epsCode) if jt(epsCode) else (
-            re.search(r'^EPS', jstr(G(r, 'name')), re.I | re.ASCII) is not None)
+        isEpsRow = seq(G(r, 'ltcode'), G(sf, 'eps_ltcode'))
         if isEpsRow and jt(G(growth, 'eps')):
             rows.extend(growthRows(G(growth, 'eps'), False, G(r, 'polarity')))
         for s in jlist(G(r, 'subs')):
@@ -1451,20 +1439,8 @@ def setupFacts():
 def revisions():
     heading('Earnings Revisions: ' + jstr(G(Q, 'target_q')) + 'E')
     R = G(C, 'revisions')
-    B = G(R, 'buckets')
     Rrows = G(R, 'rows')
-    cols = G(R, 'columns')
-    if isinstance(cols, list) and len(cols):
-        RCOLS = cols
-    else:
-        r0 = gi(Rrows, 0) if isinstance(Rrows, list) else G(Rrows, 0)
-        RCOLS = [
-            {'keys': ['pre'], 'label': 'Pre-' + jstr(G(Q, 'prior_q')), 'date': G(B, 'pre')},
-            {'keys': ['post'], 'label': 'Post-' + jstr(G(Q, 'prior_q')), 'date': G(B, 'post')},
-            {'keys': ['interq'], 'label': 'Inter-Q', 'date': G(B, 'interq')},
-            {'keys': ['latest'], 'label': 'Pre-' + jstr(G(Q, 'target_q')),
-             'date': jor(G(r0, 'latest_date') if jt(r0) else r0, '')}
-        ]
+    RCOLS = G(R, 'columns')
     g = revisions_grid(len(RCOLS))
     wsum = sum(g)
     DCOL, DIRCOL = len(g) - 2, len(g) - 1
@@ -1498,12 +1474,10 @@ def revisions():
                 mag = xlFixed(abs(jnum(dvp)), 1)
                 flat = jnum(mag) == 0
                 dtxt = ('' if flat else (MINUS if jnum(src) < 0 else ('+' if jnum(src) > 0 else ''))) + mag + '%'
-            elif seq(du, 'abs'):
+            else:
                 dtxt = (MINUS if jnum(dvp) < 0 else '+') + (
                     fmtPer(abs(jnum(dvp)), rowLetter(r)) if (seq(G(r, 'fmt'), '$') or seq(G(r, 'fmt'), '#'))
                     else fmtM(abs(jnum(dvp)), rowMoneyUnit(r)))
-            else:
-                dtxt = fmtSignedM(dvp, rowMoneyUnit(r))
         dr = G(r, 'dir')
         dirTxt = '↑' if seq(dr, 'up') else '↓' if seq(dr, 'down') else '→' if seq(dr, 'flat') else MDASH
         cc = clsColor(dvp, G(r, 'polarity'), 0 if seq(du, 'bps') else 1)
@@ -1559,11 +1533,11 @@ def evolution():
                       for c in bcols)
         rows.append(tRow([tdRowhead(jstr(G(b, 'lineitem')) + sfx, len(g), wsum)]))
 
-        def fv(v, d=UNDEFINED, is_pct=is_pct, fnum=fnum, dec=dec):
+        def fv(v, is_pct=is_pct, fnum=fnum, dec=dec):
             if v is None:
                 return MDASH
             if is_pct:
-                return fmtPct(v, dec if d is UNDEFINED else d)
+                return fmtPct(v, dec)
             return fnum(v)
 
         def dataRow(lbl, get, o=UNDEFINED, bcols=bcols):
@@ -1779,13 +1753,12 @@ def documentFooter():
 
 
 def main():
-    global C, N, V, Q, FY, T, CS, CURM, MINOR_LIST, SEQ, hasLogo, FACE_SCALE, BRAND, MK, MONEY_UNIT
+    global C, N, V, Q, FY, T, CS, CURM, SEQ, hasLogo, FACE_SCALE, BRAND, MK, MONEY_UNIT
     js_stdio()
     argv = sys.argv[1:]
     computedPath, narrativePath, outPath = (argv + [None, None, None])[:3]
-    chartPng = argv[3] if len(argv) > 3 else None
     if not computedPath or not narrativePath or not outPath:
-        err('usage: node render_docx.js <computed.json> <narrative.json> <out.docx> [chart.png]')
+        err('usage: python3 render_docx.py <computed.json> <narrative.json> <out.docx>')
         sys.exit(1)
     C = _json_load(computedPath)
     N = _json_load(narrativePath)
@@ -1794,10 +1767,6 @@ def main():
     cur = G(meta, 'currency')
     CURM = jor(G(cur, 'major') if jt(cur) else cur, 'USD')
     CS = jstr(jor(G(cur, 'symbol') if jt(cur) else cur, '$'))
-    mc = jor(G(cur, 'minor_codes') if jt(cur) else cur, [])
-    if not isinstance(mc, (list, str)):
-        raise TypeError('object is not iterable (cannot read property Symbol(Symbol.iterator))')
-    MINOR_LIST = list(mc)
     SEQ = jor(G(meta, 'seq_label'), 'Q/Q Growth')
     mu = G(meta, 'money_unit')
     MONEY_UNIT = mu if (isinstance(mu, str) and mu in MU.DIV_M) else 'M'

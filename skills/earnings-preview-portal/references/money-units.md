@@ -32,9 +32,10 @@
    digits keeps its own letter. Price, the 52-week range and Book Value/Share keep 2 dp in their
    own currency.
 8. **Changes and deltas** print in their row's unit (`+4,180`, `+0.01` in a B report).
-   **Printed changes come from printed levels** (compute `_as_printed`): a Y/Y, Q/Q, margin, % of
-   revenue, revisions Δ or vs-guide % whose two levels are both on the page is computed from them
-   as printed, so the reader can re-derive it; on a small base (money under $1bn or under one
+   **Printed changes come from printed levels** (compute `_as_printed`): a revisions Δ or vs-guide %
+   whose two levels are both on the page is computed from them as printed, so the reader can
+   re-derive it. A Y/Y, Q/Q, margin or % of revenue is InSync's own -Y/-Q/-M value wherever it
+   exists (rule 5); only a cell InSync lacks is calculated this way; on a small base (money under $1bn or under one
    printed unit, per-share under 1.00 or under one printed letter) the full values are used. bps
    come from the full rates. Beat % and the beat-history tests stay on full values. Compute
    decides the units at the end of a first pass and runs a second pass with them whenever they

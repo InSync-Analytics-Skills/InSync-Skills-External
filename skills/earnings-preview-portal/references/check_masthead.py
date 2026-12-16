@@ -9,7 +9,7 @@ long-name behaviour, a logo that shrinks with the company name. Source review ca
 see that drift, because it does not measure the OUTPUT — it passes while the rendered
 page is wrong.
 
-So this checker does not read source. It renders a document, measures the PDF, and
+So this checker does not read source. It measures a rendered PDF and
 fails on what the reader actually sees. That is the only check that catches a
 renderer which hardcodes its own value instead of reading common/brand.json.
 

@@ -81,7 +81,7 @@ written/gross/new-business premium) and the only override is a name that says RE
 A broader allow list breaks a case: a generic `\bsales\b` token lets "Asset Sales" through as
 a revenue component.
 
-**A NEGATIVE share is not a share.** `allNeg` suppresses a row negative in every column; a
+**A NEGATIVE share is not a share.** `all_neg` suppresses a row negative in every column; a
 MIXED row has its negative cells flagged NM per cell (a residual segment line that swings
 negative would otherwise print "−0.3%" beside "+0.2%"). Applied after the cap,
 period-skew and all-negative tests have read the true values, so none of the three is blinded.

@@ -190,7 +190,7 @@ When an issuer's headline FCF is a company-specific definition, put THAT code in
 pairs the chosen profit line with its own `-M` twin, else `IS_P_206` (Efficiency Ratio FTE), else
 a non-FTE one. The plain query returns `IS_P_206` for some banks and not for others — one query,
 two ladders. Naming FTE makes it deterministic. compute raises `[metricset] BASIS
-PAIRING` when a profit line and its margin disagree on FTE; `check_invariants` INV-6 holds it.
+PAIRING` when a profit line and its margin disagree on FTE.
 [R-2.2]
 
 **Batch 7 is the profit line's `-M` twin, UNFILTERED.** Run it whenever the profit slot may
@@ -294,8 +294,11 @@ orders them; never hand-pick. With no usable line the resolver emits a financial
 and still exits 0. It exits non-zero only when the financial spine itself is missing. [R-2.15]
 
 **The base-code `-Y`/`-Q`/`-M` derived series are fetched in Step 2 into `mcp.derived_subrows`,
-for every `$`-format metricset code.** Sub-row values are DB-FIRST: those series win wherever
-they exist, with locally computed cells as a per-cell fallback. [R-2.16]
+for every `$`-format metricset code: `get_actuals` for the historical periods AND `get_estimates` for
+the target quarter, next quarter, FY0 and FY1.** Sub-row values are DB-FIRST: those series win in
+every cell where they exist, with locally computed cells as a per-cell fallback. Compute
+warns `[derived]` for each forward cell it had to calculate: fetch that code for those periods, and
+keep the calculated cells only when InSync returns nothing. [R-2.16]
 
 Set `input.json` `meta.metricset` to `"metricset.json"` (the file; never a copy). **Adjusted priority** is
 applied by the resolver: where Reported and Adjusted variants both exist it takes the
@@ -433,8 +436,10 @@ Last 6 quarters + **the prior-year quarter of EACH of the 6 prints** + growth-ba
 ```json
 {"tool_name":"get_actuals","tool_arguments":{"ticker_id":"<id>","ltcode":"<core+kpi codes>","fiscal_period":"<6 quarters comma-separated>","limit":"100"}}
 ```
-The full prior-year spine is REQUIRED, not optional: `-Y` guidance-evolution blocks derive every
-grid column from the base code vs its prior-year actual.
+The full prior-year spine is REQUIRED, not optional: a `-Y` guidance-evolution block uses the `-Y`
+code's own pre-print snapshot and actual where InSync has them (fetch the `-Y` code in §7 and in
+`derived_subrows` beside its base code) and calculates a column from the base code vs its prior-year
+actual only when it does not.
 
 **RESTATED LABELS STAY AS THEY ARRIVE, `R-` PREFIX INTACT (never edit a saved reply).** An issuer can return `R-2Q25` /
 `R-1Q25` alongside unprefixed 3Q25 / 4Q25. compute resolves restatements itself and warns with both
