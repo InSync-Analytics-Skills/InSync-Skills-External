@@ -166,6 +166,8 @@ def check_row(cells, ltcode=None, unit=None, full=None):
                     rng, tol = ((fa - fp) * 100.0,) * 2, 0.5
                 else:
                     rng, tol = ((a - p) * 100.0,) * 2, 100.0 * (ha + hp) + 0.5
+            elif (full or {}).get("insync_yoy") is not None:
+                rng, tol = ((full or {})["insync_yoy"],) * 2, 0.055
             elif (a >= 0) != (p >= 0):
                 rng, tol = None, 0.0
             elif guard_p and None not in (fa, fp) and fp:

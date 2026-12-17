@@ -777,9 +777,13 @@ def cmd_next(d, st):
             _call("get_valuation", ticker_id=str(tid), mode="NTM", metrics=chain, limit="12"),
             _call("get_guidance", ticker_id=str(tid), start_date="1y", limit="100", offset="0"),
             _call("get_market_data", ticker_id=str(tid), start_date=_iso(today - _dt.timedelta(days=14)),
-                  end_date=_iso(today), limit="100"),
+                  end_date=_iso(today), limit="100")])
+    if _resp(d, "fetch_yoy") is None:
+        ycodes = [c + "-Y" for c in st.get("requested") or [] if not _is_derived(c)]
+        return _print_call("fetch_yoy", "%s %s InSync Y/Y and short interest" % (t, per), [
+            _call("get_actuals", ticker_id=str(tid), ltcode=",".join(ycodes), fiscal_period=per, limit="100"),
             _call("get_short_interest", ticker_id=str(tid), start_date="3m")],
-            "get_short_interest is FINRA data for US listings: an empty or error reply is fine, save it as "
+            "Most -Y codes come back empty; that is fine. get_short_interest is FINRA data for US listings: an empty or error reply is fine, save it as "
             "returned (the page then leaves Short Interest off).")
     i = 2
     while _resp(d, "guidance_page%d" % i) is not None:
@@ -1254,7 +1258,7 @@ def _merge_payloads(*payloads):
 
 
 def cmd_assemble(d, st):
-    need = ["resolve", "probe", "fetch", "fetch2"]
+    need = ["resolve", "probe", "fetch", "fetch_yoy", "fetch2"]
     missing = [n for n in need if _resp(d, n) is None]
     if missing or not (st.get("facts") or {}).get("currency"):
         _die("not all data is in yet (%s). Run: python3 flash.py next" % ", ".join(missing or ["currency"]))
@@ -1262,11 +1266,12 @@ def cmd_assemble(d, st):
     km, _ = kpi_mapping(d, st)
     tiers = [t for t in TIERS if _resp(d, "kpis_" + t.replace("_kpi", "")) is not None]
     mcp = {
-        "get_actuals": _merge_payloads(*[_one(d, n, "get_actuals") for n in _kpi_fetch_names(d)]),
+        "get_actuals": _merge_payloads(*([_one(d, n, "get_actuals") for n in _kpi_fetch_names(d)]
+                                         + [_one(d, "fetch_yoy", "get_actuals")])),
         "get_estimates": _merge_payloads(*[_one(d, n, "get_estimates") for n in _kpi_fetch_names(d)]),
         "get_valuation": _one(d, "fetch", "get_valuation"),
         "get_market_data": _one(d, "fetch", "get_market_data"),
-        "get_short_interest": _one(d, "fetch", "get_short_interest"),
+        "get_short_interest": _one(d, "fetch_yoy", "get_short_interest"),
         "get_call_date": _one(d, "probe", "get_call_date"),
         "get_guidance": _merged_guidance(d),
         "get_document_tree": _one(d, "fetch2", "get_document_tree"),
@@ -1313,7 +1318,7 @@ def cmd_assemble(d, st):
         "document_attempts": [{"path": p["path"], "kind": p["kind"], "result": p["result"]}
                               for p in st.get("parsed") or []],
         "guidance_scope": "assembled by flash.py: every guidance page merged.",
-        "short_interest": {"tool": "get_short_interest", "saved_in": "fetch",
+        "short_interest": {"tool": "get_short_interest", "saved_in": "fetch_yoy",
                            "returned": mcp.get("get_short_interest") is not None},
     }
     prov["ticker_resolution"]["returned_ticker"] = prov["ticker_resolution"].pop("ticker")

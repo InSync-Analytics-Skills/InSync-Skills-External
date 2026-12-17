@@ -1,13 +1,13 @@
 ---
 name: earnings-flash-skill
-version: 11.3.21
+version: 11.3.23
 description: "A one-page earnings flash written minutes after a company reports: the quick first read, or TL;DR, on the print. It shows what beat or missed, what matters, how guidance changed and what to watch next, in Word and PDF. Use it for any short or quick request about a reported quarter. For the full story of a quarter use Earnings Wrap; before results use Earnings Preview."
 ---
 
 # Earnings Flash
 
-**SKILL VERSION: v11.3.21 (InSync Analytics library)**. If asked "what version is this skill",
-reply exactly: `earnings-flash version v11.3.21`.
+**SKILL VERSION: v11.3.23 (InSync Analytics library)**. If asked "what version is this skill",
+reply exactly: `earnings-flash version v11.3.23`.
 
 A one-page first read on a company's quarter: what printed, what beat or missed, what matters
 next. Output is `{TICKER}_DOC_EARNINGS_FLASH_{YYMMDD_HHMMSS}.docx` plus a `.pdf` when LibreOffice
@@ -61,7 +61,7 @@ flash.py start TICKER            # add --period 3Q26 if the user named the quart
   the scripts read them. A file short of its `meta.row_count` is refused: re-run the call.
 - Some steps ask for a fact instead (`flash.py set currency USD`, `set country ...`,
   `set guidance_source ...`) or a document parse (`flash.py parsed ...`). Do what the line says.
-- `fetch` includes `get_short_interest`: save its reply as returned, even if empty.
+- `fetch_yoy` (`-Y` codes, short interest): save it as returned, even if empty.
 - If it prints `WAIT n seconds`, wait before the next MCP call.
 - On "Rate limit exceeded" / `rate_limited`, or a server error (5xx, timeout after a split): wait 60 seconds and resend once. If it still fails, skip that call's optional section with a note and continue; stop and tell the user only if the company lookup or its main financial data cannot be fetched.
 - If it prints `STOP:`, do what it says. A fuzzy ticker means a different company: ask the user.
@@ -166,14 +166,15 @@ skill's code: numbers were not machine-checked.`
    `get_short_interest(start_date="3m")` (newest row, as in the table).
    Use `limit=100`.
 4. Rows: Total Revenue; the first profit code in the list above with an actual and an estimate;
-   its margin (`-M`, else profit/revenue (calc.)); the first EPS code with both, else Net Income (not the profit code), else EPS ungraded.
+   its margin (`-M`, else profit/revenue); the first EPS code with both, else Net Income (not the profit code), else EPS ungraded.
 5. KPIs: `search_lineitem(queries="all", filter="top_kpi")`, in the order returned. Keep only
    those with an actual and a consensus; skip `-Y`, `-Q`, `-M`, `-BY` codes. Five if all five
    qualify, else four.
 6. Beat if the actual is 0.5% or more above consensus, Miss if 0.5% or more below, else
    In-Line (0.25 points for % rows; reversed for costs).
 7. Copy values exactly as returned. Table money in the most common InSync unit. Round each cell first (half-up), then derive
-   Delta, Delta % and Y/Y from the ROUNDED cells (full values on a base under $1B or $1.00; bps from full rates); verdict on full values. Guidance tags: compare with the previous `SOURCE_PERIOD`. At most 5 guides; a guide
+   Delta and Delta % from the ROUNDED cells (full values on a base under $1B or $1.00). Y/Y: InSync's `-Y` value where
+   returned, else from the rounded cells; bps from full rates; verdict on full values. Guidance tags: compare with the previous `SOURCE_PERIOD`. At most 5 guides; a guide
    with no consensus is written alone.
 8. Same sections, writing rules (`references/writing-rules.md`) and rules that never bend.
 

@@ -1078,8 +1078,8 @@ def kpi_admission_gate(kpi_mapping):
         tier = str(km.get(f"top_kpi_{i}_tier") or "").lower()
         if str(lt).endswith(_KPI_DERIVED_SUFFIXES):
             out.append(f"[kpi derived series] '{name}' ({lt}) carries a derived suffix. "
-                       f"-Y/-Q/-M/-BY are Y/Y, Q/Q, margin and bps-change series the flash "
-                       f"computes itself; admitting one duplicates a generated column. "
+                       f"-Y/-Q/-M/-BY are Y/Y, Q/Q, margin and bps-change series that the flash "
+                       f"already shows in its own columns; admitting one duplicates a column. "
                        f"Drop it and backfill from the next qualifying candidate.")
         if tier == "keyword" and not str(lt).startswith(_KPI_ADMISSIBLE_PREFIXES):
             out.append(f"[kpi prefix] '{name}' ({lt}) came from the rung-4 keyword sweep, "
@@ -1299,6 +1299,7 @@ METRIC_REGISTRY = _load_metric_registry()
 
 
 _DIRECTIONS: Dict[str, str] = {}
+_INSYNC_YOY: Dict[str, float] = {}
 _HIGHER_IS_BETTER_PAT = re.compile(
     r"revenue|sales|\bARR\b|bookings|backlog|orders|billings|\bRPO\b|performance obligation|"
     r"subscri|members|\busers\b|\bMAU\b|\bDAU\b|customers|deliveries|shipments|volume|units|"
@@ -1405,6 +1406,9 @@ def _grade(name: str, ltcode: str, is_pct: bool, full, printed, small, small_del
         var.update({k: whole.get(k) for k in (("delta_abs", "delta_pct") if small_delta else ("delta_pct",))})
     if small(prior) or (is_pct and actual is not None and prior is not None):
         var.update({k: whole.get(k) for k in ("yoy_pct", "yoy_bps", "yoy_nm")})
+    if not is_pct and ltcode in _INSYNC_YOY and not var.get("yoy_nm"):
+        var["yoy_pct"] = _INSYNC_YOY[ltcode]
+        var["yoy_insync"] = True
     if (ltcode.startswith(KPI_TIER_PREFIXES) and var.get("beat_miss") in ("Beat", "Miss", "In-Line")
             and not _polarity_declared(name, ltcode)):
         var["beat_miss"] = NOT_APPLICABLE
@@ -1596,6 +1600,9 @@ def build_metric_row(name: str, ltcode: str, actual: Optional[float],
     graded = var.get("beat_miss") in ("Beat", "Miss", "In-Line")
     model_sourced = bool(graded and is_model_sourced(source))
     _lb = bool(_lower_is_better(name, ltcode))
+    _full = {"actual": full[0], "estimate": full[1], "prior": full[2]}
+    if var.get("yoy_insync"):
+        _full["insync_yoy"] = var["yoy_pct"]
     return {
         "lowerIsBetter": _lb,
         "name": name + MODEL_SOURCED_MARK if model_sourced else name,
@@ -1609,7 +1616,7 @@ def build_metric_row(name: str, ltcode: str, actual: Optional[float],
         "deltaPercent":    fmt_pct(var["delta_pct"]) if not is_pct else NOT_APPLICABLE,
         "yoyChange":       fmt_yoy(var),
         "beatMiss":        var["beat_miss"] or "N/A",
-        "full":            {"actual": full[0], "estimate": full[1], "prior": full[2]},
+        "full":            _full,
     }
 
 
@@ -1678,6 +1685,13 @@ def main(in_path: str, out_dir: str, require_estimate: bool = False,
     estimates,     est_names,   est_shapes,   _est_sources = build_period_dict(mcp.get("get_estimates", {}), period)
     prior_actuals, prior_names, prior_shapes, _pri_sources = (
         build_period_dict(mcp.get("get_actuals", {}), prior_period) if prior_period else ({}, {}, {}, {}))
+    _INSYNC_YOY.clear()
+    for _r_row in period_rows(mcp.get("get_actuals", {}), period)[0]:
+        _r_lt = _r_row.get("LTCODE") or _r_row.get("ltcode") or ""
+        _r_v = parse_mcp_value(_r_row.get("YOY_GROWTH", _r_row.get("yoy_growth")))
+        if _r_lt and _r_v is not None:
+            _INSYNC_YOY.setdefault(_r_lt, _r_v)
+    _INSYNC_YOY.update({_lt[:-2]: _v for _lt, _v in cur_actuals.items() if _lt.endswith("-Y")})
     _pm, _pp, _psamp = parse_rate_probe(mcp.get("get_actuals", {}), period)
     if _pm > 0 and _pp == 0:
         print(f"ERROR: [values unparseable] {_pm} get_actuals row(s) matched FISCALPERIOD "
@@ -2707,8 +2721,7 @@ def build_margin_row(cur_actuals: Dict[str, float], estimates: Dict[str, float],
     if p is None:
         p = marg(prior_actuals)
     e = estimates.get(m_lt)
-    e_calc = e is None
-    if e_calc:
+    if e is None:
         rev_e, eb_e = estimates.get(rev_lt), estimates.get(eb_lt)
         e = (eb_e / rev_e * 100.0) if (rev_e and eb_e and rev_e != 0) else None
     _pname = (names or {}).get(eb_lt) or ""
@@ -2716,8 +2729,6 @@ def build_margin_row(cur_actuals: Dict[str, float], estimates: Dict[str, float],
     _suffix = " (adj)" if is_adjusted_basis(eb_lt, _pname) else ""
     _label = (f"{_base} Margin{_suffix}" if _base.lower() != "ebitda"
               else f"EBITDA Margin{_suffix}")
-    if e_calc and e is not None:
-        _label += " (calc.)"
     return build_metric_row(_label, "COMPUTED", a, e, p,
                             {"pct": True, "cur": "", "mag": "", "dec": 1})
 

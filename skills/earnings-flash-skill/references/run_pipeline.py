@@ -1452,7 +1452,7 @@ def main(input_path: str, narrative_path: str, output_docx: str,
             "Do not read 'pages: null' as one page.")
     summary = {
         "status": "success",
-        "skill_version": "v11.3.21",
+        "skill_version": "v11.3.23",
         "renderer": "python" if _use_py else "node",
         "output_docx": os.path.abspath(output_docx),
         "output_pdf": pdf_path,
